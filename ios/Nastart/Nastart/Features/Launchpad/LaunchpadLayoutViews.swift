@@ -632,9 +632,26 @@ struct ProductLaunchpad: View {
     let options: LaunchpadDisplayOptions
     let isConnected: Bool
     let groupDefaultExpanded: (ServiceCategory) -> Bool
+    @State private var showSecondaryToolsSheet = false
+
+    private var primaryCategories: [ServiceCategory] {
+        categories.filter { $0 == .media || $0 == .favorites }
+    }
+
+    private var secondaryCategories: [ServiceCategory] {
+        categories.filter { $0 != .media && $0 != .favorites }
+    }
+
+    private var secondaryServiceCount: Int {
+        services.filter { $0.category != .media && $0.category != .favorites }.count
+    }
+
+    private var drawerTotalCount: Int {
+        secondaryServiceCount + hiddenServices.count
+    }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 20) {
+        LazyVStack(alignment: .leading, spacing: 18) {
             DeviceSummaryPanel(device: device, compact: options.compactMetrics, isConnected: isConnected)
             LaunchpadMediaShortcuts()
 
@@ -647,15 +664,56 @@ struct ProductLaunchpad: View {
                 .buttonStyle(.plain)
             }
 
-            ForEach(categories) { category in
+            ForEach(primaryCategories) { category in
                 let categoryServices = services.filter { $0.category == category }
                 if !categoryServices.isEmpty {
                     ServiceGroupSection(category: category, services: categoryServices, options: options, initiallyExpanded: groupDefaultExpanded(category))
                 }
             }
 
-            if !hiddenServices.isEmpty {
-                OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
+            if drawerTotalCount > 0 {
+                Button {
+                    showSecondaryToolsSheet = true
+                } label: {
+                    HStack(spacing: AppTheme.controlSpacing) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.subheadline.weight(.semibold))
+                        Text("全部工具与已发现容器（\(drawerTotalCount)）")
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    }
+                }
+                .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .tonal, expandsHorizontally: true))
+                .accessibilityIdentifier("launchpad.secondary_tools.open")
+            }
+        }
+        .sheet(isPresented: $showSecondaryToolsSheet) {
+            NavigationStack {
+                NastartHalfSheetShell(title: "工具与已发现容器") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            ForEach(secondaryCategories) { category in
+                                let categoryServices = services.filter { $0.category == category }
+                                if !categoryServices.isEmpty {
+                                    ServiceGroupSection(
+                                        category: category,
+                                        services: categoryServices,
+                                        options: options,
+                                        initiallyExpanded: true
+                                    )
+                                }
+                            }
+                            if !hiddenServices.isEmpty {
+                                OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 24)
+                    }
+                }
+                .toolbar(.hidden, for: .navigationBar)
             }
         }
     }
@@ -826,16 +884,16 @@ private struct ServiceListRow: View {
                     .foregroundStyle(.tertiary)
                     .padding(.leading, 2)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                     .stroke(AppTheme.hairline, lineWidth: 1)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -848,7 +906,7 @@ private struct ServiceListRow: View {
     }
 
     private var rowBackground: some ShapeStyle {
-        AnyShapeStyle(Color(.systemBackground))
+        AnyShapeStyle(AppTheme.secondarySurface)
     }
 }
 
@@ -913,7 +971,7 @@ struct LaunchpadMediaShortcuts: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                .nastartCard(cornerRadius: 18)
+                .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
         }.buttonStyle(.plain).accessibilityIdentifier("launchpad.open.networkLibrary")
     }
     @ViewBuilder private var fileDestination: some View {
@@ -1303,11 +1361,11 @@ private struct OtherDiscoveredServicesDrawer: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                         .stroke(AppTheme.hairline, lineWidth: 1)
                 }
             }

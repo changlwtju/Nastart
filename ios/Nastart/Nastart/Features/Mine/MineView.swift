@@ -12,20 +12,28 @@ struct MineView: View {
     var body: some View {
         NavigationStack {
             List {
+                // Group 1: Account & Cloud Sync
                 Section {
-                    ForEach(NastartSettingsDestination.allCases) { destination in
-                        NavigationLink { settingsDestination(destination) } label: {
-                            HStack {
-                                NastartSettingsItemLabel(destination: destination)
-                                Spacer(minLength: 8)
-                                if destination == .plus && entitlementStore.hasPlus {
-                                    Text(LocalizedStringKey(entitlementStore.isDebugPlusActive
-                                         ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey))
-                                        .font(.caption).foregroundStyle(AppTheme.accent).lineLimit(1)
-                                }
-                            }
-                        }.accessibilityIdentifier("mine.settings." + destination.rawValue)
-                    }
+                    settingsRowLink(destination: .plus)
+                    settingsRowLink(destination: .icloud)
+                } header: {
+                    NastartSectionHeader40(title: "账户与同步")
+                }
+                .nastartListSection()
+
+                // Group 2: Appearance & Player
+                Section {
+                    settingsRowLink(destination: .appearance)
+                    settingsRowLink(destination: .player)
+                } header: {
+                    NastartSectionHeader40(title: "外观与播放")
+                }
+                .nastartListSection()
+
+                // Group 3: Security, Help & Acknowledgements
+                Section {
+                    settingsRowLink(destination: .privacy)
+                    settingsRowLink(destination: .help)
                     NavigationLink {
                         ThirdPartyAcknowledgementsView()
                     } label: {
@@ -34,16 +42,20 @@ struct MineView: View {
                             fallback: "第三方许可与致谢",
                             symbol: "doc.text"
                         )
-                    }.accessibilityIdentifier("mine.settings.licenses")
+                        .frame(minHeight: AppTheme.settingsRowMinHeight)
+                    }
+                    .accessibilityIdentifier("mine.settings.licenses")
                 } header: {
-                    Text("mine.section.settings")
-                }.nastartListSection()
+                    NastartSectionHeader40(title: "mine.section.settings")
+                }
+                .nastartListSection()
 
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         MineSignOutRow(canSignOut: connectionStore.isConnected, message: signOutInfoText) {
                             showSignOutConfirm = true
                         }
+                        .frame(minHeight: AppTheme.settingsRowMinHeight)
 
                         if !connectionStore.isConnected && dataStore.isRestoringConnection {
                             Label("mine.sign_out.restoring", systemImage: "arrow.triangle.2.circlepath")
@@ -56,12 +68,13 @@ struct MineView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-
                     }
-                }.nastartListSection()
+                }
+                .nastartListSection()
             }
-            .padding(.top, -12)
-            .nastartReadableWidth().nastartPageTheme()
+            .listStyle(.insetGrouped)
+            .nastartReadableWidth()
+            .nastartPageTheme()
             .navigationTitle("tab.mine")
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("mine.sign_out.confirm", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
@@ -76,6 +89,27 @@ struct MineView: View {
                 Text("mine.sign_out.message")
             }
         }
+    }
+
+    private func settingsRowLink(destination: NastartSettingsDestination) -> some View {
+        NavigationLink { settingsDestination(destination) } label: {
+            HStack(spacing: AppTheme.controlSpacing) {
+                NastartSettingsItemLabel(destination: destination)
+                Spacer(minLength: 8)
+                if destination == .plus && entitlementStore.hasPlus {
+                    Text(LocalizedStringKey(entitlementStore.isDebugPlusActive
+                         ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 12)
+                        .frame(height: 28)
+                        .background(AppTheme.softAccent, in: Capsule())
+                        .lineLimit(1)
+                }
+            }
+            .frame(minHeight: AppTheme.settingsRowMinHeight)
+        }
+        .accessibilityIdentifier("mine.settings." + destination.rawValue)
     }
 
     @ViewBuilder private func settingsDestination(_ destination: NastartSettingsDestination) -> some View {

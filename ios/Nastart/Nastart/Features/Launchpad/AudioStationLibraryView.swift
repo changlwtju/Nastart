@@ -299,6 +299,7 @@ struct AudioStationLibraryView: View {
     @State private var passwordInput = ""
     @State private var otpInput = ""
     @State private var pendingPlayContext: AudioStationPendingSongSelection?
+    @State private var showMoreMenu = false
 
     init(initialServer: URL? = nil, allowsSelfSignedCertificates: Bool = true) {
         _store = StateObject(wrappedValue: AudioStationStore(
@@ -432,27 +433,22 @@ struct AudioStationLibraryView: View {
 
             if store.isLoadingContent {
                 Section {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在加载 Audio Station 媒体库…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+                    NastartSkeletonRows(rowCount: 3)
                 }
                 .nastartListSection()
-            }
-
-            switch store.selectedTab {
-            case .albums:
-                albumsSection(session: session)
-            case .folders:
-                foldersSection(session: session)
-            case .songs:
-                songsSection(store.songs, title: "全部歌曲", session: session)
-            case .artists:
-                artistsSection(session: session)
-            case .playlists:
-                playlistsSection(session: session)
+            } else {
+                switch store.selectedTab {
+                case .albums:
+                    albumsSection(session: session)
+                case .folders:
+                    foldersSection(session: session)
+                case .songs:
+                    songsSection(store.songs, title: "全部歌曲", session: session)
+                case .artists:
+                    artistsSection(session: session)
+                case .playlists:
+                    playlistsSection(session: session)
+                }
             }
         }
         .nastartReadableWidth()
@@ -465,22 +461,30 @@ struct AudioStationLibraryView: View {
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Menu {
-                    if let version = session.version {
-                        Text("Audio Station \(version)")
-                    }
-                    Button {
-                        Task { await store.loadActiveTab() }
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                    }
-                    Button(role: .destructive) {
-                        store.disconnect()
-                    } label: {
-                        Label("退出 Audio Station", systemImage: "rectangle.portrait.and.arrow.right")
-                    }
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { showMoreMenu.toggle() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("更多操作")
+            }
+        }
+        .overlay {
+            NastartFloatingMenuOverlay(isPresented: $showMoreMenu, topOffset: 10) {
+                if let version = session.version {
+                    Text(verbatim: "Audio Station \(version)")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                NastartFloatingMenuRow(title: "action.refresh", symbol: "arrow.clockwise") {
+                    showMoreMenu = false
+                    Task { await store.loadActiveTab() }
+                }
+                NastartFloatingMenuRow(title: "退出 Audio Station", symbol: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    showMoreMenu = false
+                    store.disconnect()
                 }
             }
         }
@@ -517,7 +521,11 @@ struct AudioStationLibraryView: View {
     private func albumsSection(session: AudioStationSession) -> some View {
         Section("专辑（\(store.albums.count)）") {
             if store.albums.isEmpty && !store.isLoadingContent {
-                Text("暂无匹配专辑").foregroundStyle(.secondary)
+                NastartEmptyStateCard(
+                    symbol: "square.stack",
+                    title: "暂无匹配专辑",
+                    message: "调整搜索关键词或下拉刷新同步曲库专辑"
+                )
             } else {
                 ForEach(store.albums) { album in
                     NavigationLink {
@@ -581,7 +589,11 @@ struct AudioStationLibraryView: View {
                 }
             }
             if store.folderEntries.isEmpty && !store.isLoadingContent {
-                Text("目录为空").foregroundStyle(.secondary)
+                NastartEmptyStateCard(
+                    symbol: "folder",
+                    title: "目录为空",
+                    message: "当前文件夹暂无音频或子目录"
+                )
             } else {
                 let folderSongs = store.folderEntries.compactMap(\.song)
                 ForEach(store.folderEntries) { entry in
@@ -650,7 +662,11 @@ struct AudioStationLibraryView: View {
     private func playlistsSection(session: AudioStationSession) -> some View {
         Section("播放列表（\(store.playlists.count)）") {
             if store.playlists.isEmpty && !store.isLoadingContent {
-                Text("暂无播放列表").foregroundStyle(.secondary)
+                NastartEmptyStateCard(
+                    symbol: "music.note.list",
+                    title: "暂无播放列表",
+                    message: "在群晖 Audio Station 创建播放列表后将显示在这里"
+                )
             } else {
                 ForEach(store.playlists) { playlist in
                     NavigationLink {
@@ -838,9 +854,8 @@ private struct AudioStationTrackCollectionView: View {
     var body: some View {
         List {
             if loading {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("正在读取曲目…").foregroundStyle(.secondary)
+                Section {
+                    NastartSkeletonRows(rowCount: 3)
                 }
                 .nastartListSection()
             } else if let errorMessage {

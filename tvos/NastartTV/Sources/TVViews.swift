@@ -11,9 +11,9 @@ enum TVTheme {
         })
     }
     static let accent = AppTheme.accent
-    static let background = adaptive((0.96, 0.96, 0.97), (0.07, 0.075, 0.085))
-    static let surface = adaptive((1, 1, 1), (0.13, 0.14, 0.16))
-    static let focusSurface = adaptive((0.92, 0.93, 0.94), (0.23, 0.24, 0.26))
+    static let background = adaptive((0.976, 0.976, 0.969), (0.071, 0.071, 0.078))
+    static let surface = adaptive((1, 1, 1), (0.110, 0.110, 0.118))
+    static let focusSurface = adaptive((0.92, 0.93, 0.94), (0.255, 0.255, 0.255))
     static let glassSurface = adaptive((0.98, 0.98, 1), (0.16, 0.17, 0.20))
     static let glassStart = adaptive((0.94, 0.94, 1), (0.10, 0.10, 0.22))
     static let glassMiddle = adaptive((1.0, 0.86, 0.72), (0.23, 0.13, 0.16))
@@ -110,8 +110,9 @@ private struct TVRootTabStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     let selected: Bool
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.foregroundStyle(focused ? Color.black : (selected ? TVTheme.accent : .primary))
-            .background(focused ? TVTheme.accent : (selected ? TVTheme.accent.opacity(0.16) : .clear), in: Capsule())
+        configuration.label
+            .foregroundStyle(focused ? Color.black : (selected ? AppTheme.invertedForeground : .primary))
+            .background(focused ? TVTheme.accent : (selected ? AppTheme.invertedBackground : .clear), in: Capsule())
             .overlay(Capsule().stroke(focused ? TVTheme.accent : .clear, lineWidth: 3))
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
@@ -225,6 +226,34 @@ enum TVLaunchpadTheme: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { switch self { case .cleanGrid: return "清流"; case .commandCenter: return "栈列"; case .glassDeck: return "流光" } }
     var summary: String { switch self { case .cleanGrid: return "清晰分组，轻盈卡片"; case .commandCenter: return "紧凑横列，状态一览"; case .glassDeck: return "柔和渐层，通透层次" } }
+}
+
+/// Uniform full-pill button style for Apple TV top bar actions (Search / More / Back).
+struct TVCapsuleButtonStyle: ButtonStyle {
+    @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(focused ? Color.black : Color.primary.opacity(enabled ? 1 : 0.4))
+            .background {
+                if focused {
+                    Capsule().fill(TVTheme.accent)
+                } else if theme == "glassDeck" {
+                    Capsule().fill(.regularMaterial)
+                } else {
+                    Capsule().fill(TVTheme.surface)
+                }
+            }
+            .overlay(
+                Capsule().stroke(focused ? TVTheme.accent : TVTheme.separator.opacity(1.6), lineWidth: focused ? 3 : 1.5)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+            .shadow(color: .black.opacity(focused ? 0.3 : 0), radius: 14, y: 8)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
 }
 
 /// Shared graphite/amber hierarchy, with a visible remote focus treatment.
@@ -419,7 +448,9 @@ struct TVLoginView: View {
 
 struct TVLibraryView: View {
     @EnvironmentObject private var state: TVAppState
+    @Environment(\.dismiss) private var dismiss
     let client: TVJellyfinClient
+    var canGoBack = false
     var reconnect: (() -> Void)? = nil
     @State private var libraries: [TVMediaItem] = []
     @State private var loading = true
@@ -435,17 +466,36 @@ struct TVLibraryView: View {
     var body: some View {
         Group {
             ScrollView {
-                VStack(alignment: .leading, spacing: 35) {
-                    HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 28) {
+                    HStack(alignment: .bottom, spacing: 18) {
                         TVPageHeading(title: "影音媒体库", subtitle: "Jellyfin · 电影、剧集与音乐")
                         Spacer()
-                        NavigationLink { TVMediaGrid(client: client, title: "搜索", parent: nil, searchMode: true) }
-                            label: { Label("搜索媒体", systemImage: "magnifyingglass").font(.system(size: 26, weight: .medium)).padding(20) }
-                            .buttonStyle(TVTileStyle())
-                        MediaLibraryMenu {
-                            Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
-                                .disabled(loading).accessibilityIdentifier("tv.media.refresh")
-                        }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.media.more")
+                        MediaLibraryToolbar {
+                            if canGoBack {
+                                Button {
+                                    dismiss()
+                                } label: {
+                                    Label("返回", systemImage: "chevron.left")
+                                        .font(.system(size: 26, weight: .medium))
+                                        .padding(.horizontal, 24)
+                                        .frame(height: 58)
+                                }
+                                .buttonStyle(TVCapsuleButtonStyle())
+                            }
+                            NavigationLink { TVMediaGrid(client: client, title: "搜索", parent: nil, searchMode: true) } label: {
+                                Label("搜索媒体", systemImage: "magnifyingglass")
+                                    .font(.system(size: 26, weight: .medium))
+                                    .padding(.horizontal, 24)
+                                    .frame(height: 58)
+                            }
+                            .buttonStyle(TVCapsuleButtonStyle())
+                            MediaLibraryMenu {
+                                Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
+                                    .disabled(loading).accessibilityIdentifier("tv.media.refresh")
+                            }
+                            .buttonStyle(TVCapsuleButtonStyle())
+                            .accessibilityIdentifier("tv.media.more")
+                        }
                     }.focusSection()
                     if loading { ProgressView("正在加载媒体库") }
                     if let error {
@@ -456,19 +506,23 @@ struct TVLibraryView: View {
                         }
                     }
                     Text("我的媒体库").font(TVType.section)
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 32) {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 28) {
                         ForEach(libraries) { library in
                             NavigationLink {
                                 TVMediaGrid(client: client, title: library.Name, parent: library.Id)
                             } label: {
                                 ZStack(alignment: .bottomLeading) {
                                     TVLibraryArtwork(library: library, client: client)
-                                    LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(library.Name).font(.system(size: 37, weight: .semibold))
-                                        Label("浏览媒体库", systemImage: "arrow.right").font(.system(size: 22)).foregroundStyle(.white.opacity(0.7))
-                                    }.foregroundStyle(.white).padding(28)
-                                }.frame(height: 290).clipped().clipShape(RoundedRectangle(cornerRadius: 20))
+                                    LinearGradient(
+                                        colors: [.clear, .black.opacity(0.38), .black.opacity(0.92)],
+                                        startPoint: .center,
+                                        endPoint: .bottom
+                                    )
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(library.Name).font(.system(size: 34, weight: .semibold))
+                                        Label("浏览媒体库", systemImage: "arrow.right").font(.system(size: 22)).foregroundStyle(.white.opacity(0.78))
+                                    }.foregroundStyle(.white).padding(24)
+                                }.frame(height: 220).clipped().clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
                             }.buttonStyle(TVTileStyle())
                         }
                     }.focusSection()
@@ -582,17 +636,17 @@ struct TVMediaGrid: View {
                                 reload = UUID()
                             } label: {
                                 Label(favoritesOnly ? "仅看收藏" : "全部内容", systemImage: favoritesOnly ? "heart.fill" : "heart")
-                                    .font(.system(size: 24, weight: .medium))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
+                                    .font(.system(size: 26, weight: .medium))
+                                    .padding(.horizontal, 24)
+                                    .frame(height: 58)
                             }
-                            .buttonStyle(TVTileStyle())
+                            .buttonStyle(TVCapsuleButtonStyle())
                             .accessibilityIdentifier("tv.media.favorites")
                         }
                         MediaLibraryMenu {
                             Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
                                 .disabled(loading || loadingMore).accessibilityIdentifier("tv.media.refresh")
-                        }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.media.more")
+                        }.buttonStyle(TVCapsuleButtonStyle()).accessibilityIdentifier("tv.media.more")
                     }
                 }.focusSection()
                 if searchMode {
@@ -832,9 +886,18 @@ struct TVMediaShelf: View {
                                     Text(item.Name).font(TVType.body.weight(.medium)).lineLimit(1)
                                 } else { TVMediaCard(item: item, client: client) }
                                 if progress, let duration = item.RunTimeTicks, duration > 0 {
-                                    ProgressView(value: min(1, max(0, item.resumeSeconds / (Double(duration) / 10_000_000))))
-                                        .tint(TVTheme.accent).frame(height: 4)
-                                    Text("已观看 \(Int(item.resumeSeconds / 60)) 分钟").font(TVType.caption).foregroundStyle(.secondary)
+                                    let ratio = min(1, max(0, item.resumeSeconds / (Double(duration) / 10_000_000)))
+                                    GeometryReader { barGeo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(Color.primary.opacity(0.22))
+                                            Capsule().fill(TVTheme.accent)
+                                                .frame(width: max(6, barGeo.size.width * ratio))
+                                        }
+                                    }
+                                    .frame(height: 6)
+                                    Text("已观看 \(Int(item.resumeSeconds / 60)) 分钟")
+                                        .font(TVType.caption)
+                                        .foregroundStyle(.primary.opacity(0.76))
                                 }
                             }.frame(width: progress ? 360 : 300)
                         }.buttonStyle(TVPosterStyle())

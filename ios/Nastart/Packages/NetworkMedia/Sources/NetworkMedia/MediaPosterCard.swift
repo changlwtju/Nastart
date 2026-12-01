@@ -351,7 +351,12 @@ public struct MediaLibraryMenu<Content: View>: View {
     public init(@ViewBuilder content: () -> Content) { self.content = content() }
     public var body: some View {
         #if os(tvOS)
-        Button { presented = true } label: { Label("更多", systemImage: "ellipsis.circle") }
+        Button { presented = true } label: {
+            Label("更多", systemImage: "ellipsis.circle")
+                .font(.system(size: 26, weight: .medium))
+                .padding(.horizontal, 24)
+                .frame(height: 58)
+        }
             .confirmationDialog("媒体库", isPresented: $presented, titleVisibility: .hidden) { content }
         #else
         Menu { content } label: { Image(systemName: "ellipsis.circle") }

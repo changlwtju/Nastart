@@ -32,6 +32,7 @@ struct LaunchpadView: View {
     @State private var showAgentPairing = false
     @State private var showManualServiceEditor = false
     @State private var showServiceManager = false
+    @State private var showMoreMenu = false
     @State private var refreshPulseID = UUID()
     @State private var isToolbarRefreshing = false
 
@@ -111,49 +112,43 @@ struct LaunchpadView: View {
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    // iPhone refreshes by pulling down; four icons push the title off centre there.
-                    if connectionStore.isConnected, UIDevice.current.userInterfaceIdiom != .phone {
-                        Button {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showMoreMenu.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityIdentifier("launchpad.more.menu")
+                    .accessibilityLabel(Text("更多操作"))
+                }
+            }
+            .overlay {
+                NastartFloatingMenuOverlay(isPresented: $showMoreMenu, topOffset: 10) {
+                    if connectionStore.isConnected {
+                        NastartFloatingMenuRow(title: "action.refresh", symbol: "arrow.clockwise") {
+                            showMoreMenu = false
                             refreshPulseID = UUID()
                             Task(priority: .userInitiated) {
                                 await refreshLaunchpad(showToolbarProgress: true)
                             }
-                        } label: {
-                            if isToolbarRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .id(refreshPulseID)
-                                    .transition(.opacity)
-                            }
                         }
-                        .disabled(dataStore.isRefreshing || isToolbarRefreshing)
-                        .accessibilityLabel(Text("action.refresh"))
                     }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
                     if !dataStore.services.isEmpty {
-                        Button {
+                        NastartFloatingMenuRow(title: "launchpad.services.manage", symbol: "slider.horizontal.3") {
+                            showMoreMenu = false
                             showServiceManager = true
-                        } label: {
-                            LaunchpadVisibilityToolbarIcon(hiddenCount: hiddenLaunchpadServices.count)
                         }
-                        .accessibilityLabel(Text("launchpad.services.manage"))
                     }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button("connect.welcome.action") {
-                            showConnectionFlow = true
-                        }
-                        Button("manual.service.add") {
-                            showManualServiceEditor = true
-                        }
-                    } label: {
-                        Image(systemName: "plus")
+                    NastartFloatingMenuRow(title: "connect.welcome.action", symbol: "plus.circle") {
+                        showMoreMenu = false
+                        showConnectionFlow = true
                     }
-                    .accessibilityLabel(Text("launchpad.add.title"))
+                    NastartFloatingMenuRow(title: "manual.service.add", symbol: "server.rack") {
+                        showMoreMenu = false
+                        showManualServiceEditor = true
+                    }
                 }
             }
             .sheet(isPresented: $showConnectionFlow) {
@@ -4915,41 +4910,43 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
     private func playbackControls(isLandscape: Bool) -> some View {
         let fileControls = request.episodeNavigationLoader == nil ? folderControls : nil
-        return VStack(spacing: isLandscape ? 6 : 10) {
-            HStack(spacing: 12) {
-                if fileControls != nil { seekStepButton(forward: false) }
-                PlaybackSeekBar(session: session, canSeek: canSeek, playbackTraceID: request.playbackTraceID,
-                    commit: commitSeek, editingChanged: { revealControls() })
-                if fileControls != nil { seekStepButton(forward: true) }
-            }
+        return VStack(spacing: isLandscape ? 8 : 10) {
+            // Dedicated full-width seek bar above the right-clustered transport & utility row.
+            PlaybackSeekBar(session: session, canSeek: canSeek, playbackTraceID: request.playbackTraceID,
+                commit: commitSeek, editingChanged: { revealControls() })
 
             if let fileControls {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 24) {
+                    HStack(spacing: AppTheme.controlSpacing) {
+                        HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
+                        Spacer(minLength: 8)
                         FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
-                        HStack(spacing: 8) { playbackUtilityButtons(isLandscape: isLandscape) }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    VStack(spacing: 4) {
-                        FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
-                        HStack(spacing: 8) { playbackUtilityButtons(isLandscape: isLandscape) }
+                    VStack(spacing: 6) {
+                        HStack(spacing: AppTheme.controlSpacing) {
+                            Spacer(minLength: 0)
+                            FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
+                        }
+                        HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
                     }
                 }
                 .font(.title3)
             } else {
-                HStack(spacing: isLandscape ? 24 : 8) {
-                    seekStepButton(forward: false)
-                    playPauseButton
-                    seekStepButton(forward: true)
-                    Spacer(minLength: 4)
-                    playbackUtilityButtons(isLandscape: isLandscape)
+                HStack(spacing: AppTheme.controlSpacing) {
+                    HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
+                    Spacer(minLength: 8)
+                    HStack(spacing: AppTheme.controlSpacing) {
+                        seekStepButton(forward: false)
+                        playPauseButton
+                        seekStepButton(forward: true)
+                    }
                 }
                 .font(.title3)
             }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, isLandscape ? 28 : 18)
-        .padding(.top, isLandscape ? 24 : 34)
+        .padding(.top, isLandscape ? 22 : 30)
         .padding(.bottom, (isLandscape ? 8 : 14) + PlaybackSubtitleScreenEdgePolicy.captionBand)
         .background(
             LinearGradient(

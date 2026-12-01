@@ -27,7 +27,7 @@ struct FolderTransportRow<PlayButton: View>: View {
     @ViewBuilder let playButton: () -> PlayButton
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: AppTheme.controlSpacing) {
             button(controls.repeatMode.symbol, label: "player.queue.repeat", id: "playback.queue.repeat",
                    action: controls.cycleRepeat)
                 .foregroundStyle(controls.repeatMode == .off ? .white.opacity(0.45) : AppTheme.accent)

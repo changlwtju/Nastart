@@ -1,5 +1,7 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **路线 A 第一轮全端 UI 重塑（Claude v0.1 规范）与 Agent 四步引导已完成开发与模拟器全绿**：动工前已打本地回退锚点 `checkpoint/pre-claude-ui-2026-12-02`（`c71da95`）。完成暖米白/深黑单色色板与黑白反色胶囊体系、双档胶囊与 `24pt` 卡片、Agent 四步×三选一卡片×`show-config` 引导×6 格 OTP、启动台「一屏一主角」+ 半高 Sheet 收纳、「我的」三分组与第三方许可应用内查验、iPad 侧栏保活、3 行骨架屏/统一空态/浮动 `···` 浮卡、播放器控制条右端收拢以及 Apple TV 顶栏同高满 pill 胶囊与 `220pt` 分类大卡重塑。`iPhone 17e` 53/53、`iPad (A16)` 25/25、`NetworkMediaTests` 63/63 与 `NastartTV` tvOS 编译通过，待真机安装目视定版后接续 T07–T12、T14。 [UI 重塑交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-CLAUDE-UI-AND-AGENT-OVERHAUL.md)
+
 2026-12-02 **音频复播缺陷返工（iPhone 18 `5f5b679a` 会话释放后无响应）已完成源码修复与双端模拟器验证**：定位为有历史断点后再次点击推送子视图曲目或「播放全部」，`.confirmationDialog` 仍挂载于已被遮挡的父视图导致弹窗不出现且起播挂死，并一并修复 `NavidromeLibraryView` 同模式隐患及 `GreenfieldPlaybackPresenter.Coordinator` 在音频 `present`/`dismiss` 动画与弹窗收起竞态下的 `closePending` / 重试保护。`iPhone 17e` 模拟器 24/24 与 `iPad (A16)` 19/19（含 2 项新增复播回归）全过，待 Muse 重签在 iPhone 18 复验复播、断点续播与睡眠定时。 [P0-P3 优化交接](../archive/handoffs/2026-12/GEMINI-2026-12-01-UI-BASELINE-P0-P3-FIXES.md)
 
 2026-12-02 **P2 #6 返工（iPhone 13 启动台 Jellyfin 位于「其他」区）已完成源码修复与模拟器回归**：对照 `caa3a787` 双机实拍确认 13 仅因历史 `serviceVisibilityOverrides` 显式隐藏造成 `9+34=43`，且管理页与抽屉纯字母排序将已手动隐藏 Web UI 埋没于无端点系统服务之后。已在 `LaunchpadDefaultVisibilityPolicy`、`LaunchpadServiceManagementView` 与 `OtherDiscoveredServicesDrawer` 置顶展示并标注「已手动隐藏」服务；`iPhone 17e` 定向 22/22 通过，转 Muse 重签并复验恢复至「媒体」分组。 [P0-P3 优化交接](../archive/handoffs/2026-12/GEMINI-2026-12-01-UI-BASELINE-P0-P3-FIXES.md)

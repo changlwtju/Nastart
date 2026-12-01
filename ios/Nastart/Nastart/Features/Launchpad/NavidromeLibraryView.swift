@@ -632,17 +632,17 @@ private struct NavidromeAlbumDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if !songs.isEmpty {
-                            HStack(spacing: 10) {
+                            HStack(spacing: AppTheme.controlSpacing) {
                                 Button("播放全部") {
                                     if let first = songs.first {
                                         onLaunchPlayback(first, songs, true)
                                     }
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(NastartPillButtonStyle(size: .small, tone: .inverted))
                                 Button("加入队列") {
                                     onAppend(songs)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
                             }
                             .padding(.top, 4)
                         }
@@ -654,7 +654,7 @@ private struct NavidromeAlbumDetailView: View {
 
             if isLoading {
                 Section {
-                    ProgressView("正在加载曲目...")
+                    NastartSkeletonRows(rowCount: 3)
                 }
                 .nastartListSection()
             } else if let errorMessage {

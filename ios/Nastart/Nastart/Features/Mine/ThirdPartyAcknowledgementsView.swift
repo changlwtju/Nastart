@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ThirdPartyAcknowledgementsView: View {
     private let catalog = AcknowledgementCatalog.bundled
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         List {
@@ -13,15 +14,15 @@ struct ThirdPartyAcknowledgementsView: View {
                                 AcknowledgementDetail(dependency: dependency, catalog: catalog)
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(verbatim: dependency.name).font(.headline)
+                                    Text(verbatim: dependency.name).font(AppTheme.rowTitleFont.weight(.medium))
                                     dependency.versionLabel
                                     dependency.licenseLabel
                                     if dependency.resolvedOnly == true {
-                                        Text("mine.licenses.resolved_only").font(.footnote).foregroundStyle(.secondary)
+                                        Text("mine.licenses.resolved_only").font(.footnote).foregroundStyle(AppTheme.secondaryInk)
                                     }
                                 }
-                                .foregroundStyle(.primary)
-                                .padding(.vertical, 3)
+                                .foregroundStyle(AppTheme.primaryInk)
+                                .padding(.vertical, 6)
                             }
                         }
                     } header: {
@@ -30,13 +31,47 @@ struct ThirdPartyAcknowledgementsView: View {
                 }
             } else {
                 Section {
-                    Text("mine.licenses.unavailable")
+                    NastartEmptyStateCard(
+                        symbol: "doc.text",
+                        title: "mine.licenses.unavailable",
+                        message: "未能加载随包开源许可清单"
+                    )
                 }.nastartListSection()
             }
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .listStyle(.insetGrouped)
+        .nastartReadableWidth()
+        .nastartPageTheme()
         .navigationTitle("mine.licenses.title")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    dismiss()
+                } label: {
+                    Label("tab.mine", systemImage: "arrowtriangle.left.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.fill")
+                    .font(.caption2)
+                Text(verbatim: "nastart://licenses · 应用内本地查验")
+                    .font(.caption)
+                Spacer()
+            }
+            .foregroundStyle(AppTheme.secondaryInk)
+            .padding(.horizontal, 18)
+            .frame(height: 38)
+            .background(AppTheme.secondarySurface.opacity(0.95))
+            .overlay(alignment: .top) {
+                Rectangle().fill(AppTheme.hairline).frame(height: 0.5)
+            }
+        }
         .accessibilityIdentifier("mine.licenses.list")
     }
 }

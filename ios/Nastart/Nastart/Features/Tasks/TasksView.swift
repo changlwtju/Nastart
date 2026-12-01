@@ -30,14 +30,16 @@ struct TasksView: View {
     var body: some View {
         NavigationStack {
             List {
-                Picker("tasks.segment.title", selection: $segment) {
-                    ForEach(TaskSegment.allCases) { segment in
-                        Text(segment.titleKey).tag(segment)
+                Section {
+                    Picker("tasks.segment.title", selection: $segment) {
+                        ForEach(TaskSegment.allCases) { segment in
+                            Text(segment.titleKey).tag(segment)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .padding(.vertical, 2)
                 }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                .nastartListSection()
 
                 notificationPermissionSection
 
@@ -197,11 +199,15 @@ struct TasksView: View {
                 }.nastartListSection()
             }
             .listStyle(.insetGrouped)
-            .padding(.top, -12)
             .nastartReadableWidth()
             .nastartPageTheme()
             .navigationTitle("tab.tasks")
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable {
+                await dataStore.refreshNotificationAuthorization()
+                await dataStore.runLiveAutoDetection(using: connectionStore)
+                await dataStore.reconcileReminders(requestsAuthorization: false)
+            }
             .task {
                 if NastartAppDelegate.consumePendingOpenTasksPendingSegment() {
                     segment = .pending
@@ -396,20 +402,11 @@ private struct TaskEmptyView: View {
     let descriptionKey: LocalizedStringKey
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 34, weight: .regular))
-                .foregroundStyle(.secondary)
-            Text(titleKey)
-                .font(.headline)
-            Text(descriptionKey)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-        }
-        .frame(maxWidth: .infinity, minHeight: 176)
-        .padding(.vertical, 20)
+        NastartEmptyStateCard(
+            symbol: symbol,
+            title: titleKey,
+            message: descriptionKey
+        )
     }
 }
 

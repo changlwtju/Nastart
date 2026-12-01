@@ -1018,34 +1018,102 @@ struct NastartPlayerDefaultsRows: View {
 }
 
 enum AppTheme {
-    // Nastart's visual language: graphite surfaces, warm amber actions, and
-    // restrained translucency. Keep the palette semantic so every feature
-    // can share the same hierarchy in light and dark appearance.
-    static let accent = Color(red: 0.96, green: 0.56, blue: 0.19)
-    static let accentDeep = Color(red: 0.72, green: 0.31, blue: 0.08)
-    static let softAccent = Color(red: 1.0, green: 0.94, blue: 0.86)
-    static let primaryAction = Color(red: 0.13, green: 0.14, blue: 0.16)
+    // Claude-inspired warm monochrome visual language: warm paper #F9F9F7 in
+    // light mode, deep obsidian #121214 in dark mode, pure cards, full-pill
+    // capsules, and terracotta #CC7D5F / #D97953 accents.
     #if os(tvOS)
-    private static func adaptiveSurface(light: Double, dark: Double) -> Color {
+    private static func adaptiveRGB(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
         Color(uiColor: UIColor { traits in
-            let value = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(white: value, alpha: 1)
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
         })
     }
-    static let background = adaptiveSurface(light: 0.96, dark: 0.075)
-    static let groupedBackground = background
-    static let secondarySurface = adaptiveSurface(light: 1, dark: 0.14)
-    static let elevatedSurface = secondarySurface
-    static let hairline = Color.primary.opacity(0.08)
     #else
-    static let background = Color(.systemBackground)
-    static let groupedBackground = Color(.systemGroupedBackground)
-    static let secondarySurface = Color(.secondarySystemGroupedBackground)
-    static let elevatedSurface = Color(.secondarySystemBackground)
-    static let hairline = Color(.separator).opacity(0.38)
+    private static func adaptiveRGB(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+    }
     #endif
-    static let cardCornerRadius: CGFloat = 22
+
+    static let accent = adaptiveRGB(
+        light: (0.800, 0.490, 0.373), // #CC7D5F
+        dark: (0.851, 0.475, 0.325)   // #D97953
+    )
+    static let accentDeep = adaptiveRGB(
+        light: (0.651, 0.361, 0.255), // #A65C41
+        dark: (0.910, 0.560, 0.410)
+    )
+    static let softAccent = adaptiveRGB(
+        light: (0.953, 0.890, 0.863),
+        dark: (0.259, 0.165, 0.133)
+    )
+    static let primaryAction = Color(red: 0.122, green: 0.122, blue: 0.122) // #1F1F1F
+    static let primaryInk = adaptiveRGB(
+        light: (0.122, 0.122, 0.122), // #1F1F1F
+        dark: (0.957, 0.957, 0.945)   // #F4F4F1
+    )
+    static let secondaryInk = adaptiveRGB(
+        light: (0.494, 0.490, 0.482), // #7E7D7B
+        dark: (0.612, 0.608, 0.592)   // #9C9B97
+    )
+    static let pillFill = adaptiveRGB(
+        light: (0.941, 0.937, 0.937), // #F0EFEF
+        dark: (0.204, 0.204, 0.204)   // #343434
+    )
+    static let pillFillSubtle = adaptiveRGB(
+        light: (0.933, 0.929, 0.914), // #EEEDE9
+        dark: (0.173, 0.173, 0.180)   // #2C2C2E
+    )
+    static let selectedRowFill = adaptiveRGB(
+        light: (0.937, 0.937, 0.918), // #EFEFEA
+        dark: (0.255, 0.255, 0.255)   // #414141
+    )
+    static let background = adaptiveRGB(
+        light: (0.976, 0.976, 0.969), // #F9F9F7
+        dark: (0.071, 0.071, 0.078)   // #121214
+    )
+    static let groupedBackground = background
+    static let secondarySurface = adaptiveRGB(
+        light: (1.000, 1.000, 1.000), // #FFFFFF
+        dark: (0.110, 0.110, 0.118)   // #1C1C1E
+    )
+    static let elevatedSurface = pillFill
+    static let hairline = adaptiveRGB(
+        light: (0.890, 0.886, 0.875),
+        dark: (0.220, 0.220, 0.235)
+    )
+    static let invertedBackground = adaptiveRGB(
+        light: (0.122, 0.122, 0.122), // #1F1F1F
+        dark: (0.957, 0.957, 0.945)   // #F4F4F1
+    )
+    static let invertedForeground = adaptiveRGB(
+        light: (1.000, 1.000, 1.000), // #FFFFFF
+        dark: (0.071, 0.071, 0.078)   // #121214
+    )
+
+    static let cardCornerRadius: CGFloat = 24
+    static let sheetCornerRadius: CGFloat = 28
+    static let barCornerRadius: CGFloat = 26
     static let actionCornerRadius: CGFloat = 14
+    static let smallCapsuleHeight: CGFloat = 35.7
+    static let mediumCapsuleHeight: CGFloat = 44
+    static let controlSpacing: CGFloat = 8.5
+    static let sectionHeaderHeight: CGFloat = 40
+    static let settingsRowMinHeight: CGFloat = 51.5
+    static let floatingMenuRowHeight: CGFloat = 42
+    static let floatingMenuRightMargin: CGFloat = 14
+    static let grabberWidth: CGFloat = 98
+    static let grabberHeight: CGFloat = 24
+    static let closeButtonSize: CGFloat = 36
+    static let backButtonSize: CGFloat = 44
+
+    static let heroSerifFont = Font.system(size: 24, weight: .regular, design: .serif)
+    static let rowTitleFont = Font.system(size: 17, weight: .regular)
+    static let captionDetailFont = Font.system(size: 15, weight: .regular)
+    static let capsuleFont = Font.system(size: 15, weight: .medium)
+
     static func glassColors(dark: Bool) -> [Color] {
         dark
             ? [Color(red: 0.13, green: 0.16, blue: 0.36), Color(red: 0.32, green: 0.15, blue: 0.24), Color(red: 0.07, green: 0.31, blue: 0.34)]
@@ -1054,7 +1122,7 @@ enum AppTheme {
     static let screenGradient = LinearGradient(
         colors: [
             groupedBackground,
-            accent.opacity(0.035),
+            accent.opacity(0.03),
             groupedBackground
         ],
         startPoint: .topLeading,
@@ -1117,10 +1185,9 @@ struct NastartPrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(foregroundColor)
             .modifier(NastartPrimaryButtonSize())
             .padding(.horizontal, 18)
-            .background(backgroundColor)
-            .clipShape(RoundedRectangle(cornerRadius: AppTheme.actionCornerRadius, style: .continuous))
+            .background(backgroundColor, in: Capsule())
             .overlay {
-                RoundedRectangle(cornerRadius: AppTheme.actionCornerRadius, style: .continuous)
+                Capsule()
                     .stroke(focused ? AppTheme.accent : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0), lineWidth: focused ? 3 : 1)
             }
             .opacity(configuration.isPressed ? 0.82 : 1)
@@ -1132,19 +1199,15 @@ struct NastartPrimaryButtonStyle: ButtonStyle {
     }
 
     private var foregroundColor: Color {
-        guard isEnabled else { return Color(.secondaryLabel) }
-        return focused || colorScheme == .dark ? .black : .white
+        guard isEnabled else { return AppTheme.secondaryInk }
+        return focused ? .black : AppTheme.invertedForeground
     }
 
     private var backgroundColor: Color {
         guard isEnabled else {
-            #if os(tvOS)
-            return Color.gray.opacity(0.3)
-            #else
-            return Color(.systemGray4)
-            #endif
+            return AppTheme.pillFill
         }
-        return focused ? AppTheme.accent : (colorScheme == .dark ? .white : AppTheme.primaryAction)
+        return focused ? AppTheme.accent : AppTheme.invertedBackground
     }
 }
 
@@ -1153,8 +1216,85 @@ private struct NastartPrimaryButtonSize: ViewModifier {
         #if os(tvOS)
         content.frame(minWidth: 220, minHeight: 56)
         #else
-        content.frame(maxWidth: .infinity, minHeight: 50)
+        content.frame(maxWidth: .infinity, minHeight: AppTheme.mediumCapsuleHeight)
         #endif
+    }
+}
+
+/// Full-pill capsule button adhering to Claude v0.1 heights (35.7pt small / 44pt medium)
+/// and automatic black<->white inversion across light and dark mode.
+struct NastartPillButtonStyle: ButtonStyle {
+    enum Size {
+        case small
+        case medium
+
+        var height: CGFloat {
+            switch self {
+            case .small: return AppTheme.smallCapsuleHeight
+            case .medium: return AppTheme.mediumCapsuleHeight
+            }
+        }
+
+        var minWidth: CGFloat {
+            switch self {
+            case .small: return 0
+            case .medium: return 104
+            }
+        }
+    }
+
+    enum Tone {
+        case inverted
+        case tonal
+        case accent
+    }
+
+    var size: Size = .medium
+    var tone: Tone = .inverted
+    var expandsHorizontally = false
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(tvOS)
+    @Environment(\.isFocused) private var focused
+    #else
+    private let focused = false
+    #endif
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(AppTheme.capsuleFont)
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 18)
+            .frame(minWidth: size.minWidth, maxWidth: expandsHorizontally ? .infinity : nil, minHeight: size.height, maxHeight: size.height)
+            .background(backgroundColor, in: Capsule())
+            .overlay {
+                if focused {
+                    Capsule().stroke(AppTheme.accent, lineWidth: 3)
+                } else {
+                    Capsule().stroke(AppTheme.hairline.opacity(tone == .tonal ? 0.85 : 0.25), lineWidth: 1)
+                }
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+    }
+
+    private var foregroundColor: Color {
+        if focused { return .black }
+        switch tone {
+        case .inverted: return AppTheme.invertedForeground
+        case .tonal: return AppTheme.primaryInk
+        case .accent: return .white
+        }
+    }
+
+    private var backgroundColor: Color {
+        if focused { return AppTheme.accent }
+        switch tone {
+        case .inverted: return AppTheme.invertedBackground
+        case .tonal: return AppTheme.pillFill
+        case .accent: return AppTheme.accent
+        }
     }
 }
 
@@ -1169,15 +1309,15 @@ struct NastartSecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(focused && isEnabled ? Color.black : (isEnabled ? AppTheme.accent : .secondary))
-            .frame(minHeight: 42)
-            .padding(.horizontal, 14)
-            .background(focused && isEnabled ? AppTheme.accent : AppTheme.accent.opacity(isEnabled ? 0.10 : 0.05))
+            .font(AppTheme.capsuleFont)
+            .foregroundStyle(focused && isEnabled ? Color.black : (isEnabled ? AppTheme.primaryInk : .secondary))
+            .frame(minHeight: AppTheme.mediumCapsuleHeight)
+            .padding(.horizontal, 18)
+            .background(focused && isEnabled ? AppTheme.accent : AppTheme.pillFill.opacity(isEnabled ? 1 : 0.55))
             .clipShape(Capsule())
             .overlay {
                 Capsule()
-                    .stroke(AppTheme.accent.opacity(focused ? 1 : (isEnabled ? 0.28 : 0.12)), lineWidth: focused ? 3 : 1)
+                    .stroke(focused ? AppTheme.accent : AppTheme.hairline, lineWidth: focused ? 3 : 1)
             }
             .opacity(configuration.isPressed && !reduceMotion ? 0.72 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
@@ -1250,13 +1390,10 @@ struct NastartThemeBackground: View {
 }
 
 private struct NastartPageTheme: ViewModifier {
-    @EnvironmentObject private var appearance: AppearanceStore
-    @EnvironmentObject private var entitlement: EntitlementStore
     @ViewBuilder func body(content: Content) -> some View {
-        if appearance.launchpadTheme != .cleanGrid && entitlement.canUse(.advancedThemes) {
-            content.scrollContentBackground(.hidden)
-                .background { NastartThemeBackground() }
-        } else { content }
+        content
+            .scrollContentBackground(.hidden)
+            .background { NastartThemeBackground() }
     }
 }
 
@@ -1331,6 +1468,295 @@ struct NastartSurfaceBackground: View {
 private struct NastartCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         content.nastartSurface()
+    }
+}
+
+/// 40pt grouped section header matching Claude v0.1 spacing rhythm.
+struct NastartSectionHeader40: View {
+    let title: LocalizedStringKey
+    var trailing: String? = nil
+
+    var body: some View {
+        HStack(alignment: .lastTextBaseline) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(AppTheme.secondaryInk)
+            Spacer()
+            if let trailing {
+                Text(trailing)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
+            }
+        }
+        .frame(height: AppTheme.sectionHeaderHeight, alignment: .bottom)
+        .padding(.bottom, 6)
+    }
+}
+
+/// Three-row skeleton placeholder (circle avatar + long bar + short bar) for loading states.
+struct NastartSkeletonRows: View {
+    var rowCount: Int = 3
+    @State private var shimmer = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(0..<max(1, rowCount), id: \.self) { _ in
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(AppTheme.pillFill)
+                        .frame(width: 42, height: 42)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule()
+                            .fill(AppTheme.pillFill)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 12)
+                            .padding(.trailing, 32)
+                        Capsule()
+                            .fill(AppTheme.pillFillSubtle)
+                            .frame(width: 120, height: 10)
+                    }
+                }
+                .opacity(shimmer ? 0.55 : 0.95)
+            }
+        }
+        .padding(.vertical, 8)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                shimmer = true
+            }
+        }
+    }
+}
+
+/// Unified empty state: centered icon badge + two crisp lines.
+struct NastartEmptyStateCard: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let message: LocalizedStringKey
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(AppTheme.secondaryInk)
+                .frame(width: 56, height: 56)
+                .background(AppTheme.pillFill, in: Circle())
+            Text(title)
+                .font(AppTheme.rowTitleFont.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(AppTheme.captionDetailFont)
+                .foregroundStyle(AppTheme.secondaryInk)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .padding(.horizontal, 20)
+    }
+}
+
+/// Aesthetic/connection mode option card (115x102 proportion from Claude spec).
+struct NastartChoiceCard: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let isSelected: Bool
+    var badge: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.primaryInk)
+                    .frame(width: 36, height: 36)
+                    .background(isSelected ? AppTheme.softAccent : AppTheme.pillFill, in: Circle())
+                Text(title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 102)
+            .padding(.horizontal, 6)
+            .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius - 4, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius - 4, style: .continuous)
+                    .stroke(isSelected ? AppTheme.accent : AppTheme.hairline, lineWidth: isSelected ? 2 : 1)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// My Servers style 6-cell OTP box backed by an accessible TextField for native paste/keypad.
+struct NastartSixDigitOTPEntry: View {
+    @Binding var code: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let digits = Array(code.filter(\.isNumber).prefix(6))
+        ZStack {
+            TextField("", text: Binding(
+                get: { code },
+                set: { code = String($0.filter(\.isNumber).prefix(6)) }
+            ))
+            .keyboardType(.numberPad)
+            .textContentType(.oneTimeCode)
+            .focused($focused)
+            .opacity(0.015)
+            .frame(height: 52)
+            .accessibilityLabel("6 位配对码")
+
+            HStack(spacing: AppTheme.controlSpacing) {
+                ForEach(0..<6, id: \.self) { index in
+                    let charText = index < digits.count ? String(digits[index]) : ""
+                    let isCursor = focused && index == min(digits.count, 5)
+                    Text(charText.isEmpty ? "•" : charText)
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(charText.isEmpty ? AppTheme.secondaryInk.opacity(0.45) : AppTheme.primaryInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(AppTheme.pillFillSubtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(isCursor ? AppTheme.accent : AppTheme.hairline, lineWidth: isCursor ? 2 : 1)
+                        }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+        }
+    }
+}
+
+/// Floating "..." action card (right edge 14pt, row height 42pt, 24pt radius + shadow, tap outside to close).
+struct NastartFloatingMenuOverlay<MenuContent: View>: View {
+    @Binding var isPresented: Bool
+    var topOffset: CGFloat = 58
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    var body: some View {
+        if isPresented {
+            ZStack(alignment: .topTrailing) {
+                Color.black.opacity(0.18)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.16)) { isPresented = false }
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    menuContent()
+                }
+                .padding(8)
+                .frame(width: 236)
+                .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                        .stroke(AppTheme.hairline, lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.16), radius: 22, x: 0, y: 10)
+                .padding(.top, topOffset)
+                .padding(.trailing, AppTheme.floatingMenuRightMargin)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .topTrailing)))
+            }
+            .zIndex(50)
+        }
+    }
+}
+
+struct NastartFloatingMenuRow: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var role: ButtonRole? = nil
+    var isSelected: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            HStack(spacing: AppTheme.controlSpacing) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(role == .destructive ? .red : AppTheme.primaryInk)
+                Spacer()
+                Image(systemName: symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(role == .destructive ? .red : (isSelected ? AppTheme.accent : AppTheme.secondaryInk))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: AppTheme.floatingMenuRowHeight)
+            .background(isSelected ? AppTheme.selectedRowFill : .clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Half-height sheet shell with centered 98x24 grabber and top-left 36x36 close button.
+struct NastartHalfSheetShell<Content: View>: View {
+    let title: LocalizedStringKey
+    @Environment(\.dismiss) private var dismiss
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppTheme.primaryInk)
+                            .frame(width: AppTheme.closeButtonSize, height: AppTheme.closeButtonSize)
+                            .background(AppTheme.pillFill, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭")
+                    Spacer()
+                }
+                Capsule()
+                    .fill(AppTheme.secondaryInk.opacity(0.35))
+                    .frame(width: 40, height: 4)
+                    .frame(width: AppTheme.grabberWidth, height: AppTheme.grabberHeight)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            HStack {
+                Text(title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryInk)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+
+            content()
+        }
+        .background(AppTheme.groupedBackground.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.hidden)
+        .nastartSheetCornerRadius(AppTheme.sheetCornerRadius)
+    }
+}
+
+private extension View {
+    @ViewBuilder func nastartSheetCornerRadius(_ radius: CGFloat) -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationCornerRadius(radius)
+        } else {
+            self
+        }
     }
 }
 

@@ -29,9 +29,9 @@ struct CertificateReminderStrip: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
         .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                 .stroke(AppTheme.hairline, lineWidth: 1)
         }
     }
@@ -114,8 +114,8 @@ struct DeviceSummaryPanel: View {
                 summaryContent
             }
         }
-        .padding(compact ? 14 : 16)
-        .nastartCard(cornerRadius: 18)
+        .padding(compact ? 14 : 18)
+        .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
     }
 
     private func commandMetric(_ metric: LaunchpadNASMetricSpec) -> some View {

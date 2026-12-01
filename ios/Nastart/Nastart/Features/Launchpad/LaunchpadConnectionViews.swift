@@ -1079,8 +1079,19 @@ private extension View {
 }
 
 struct AgentSetupGuideView: View {
+    private enum ConnectionMethod: String, CaseIterable, Identifiable {
+        case lanDiscovery
+        case qrCode
+        case directAddress
+
+        var id: String { rawValue }
+    }
+
+    private static let showConfigCommand = "docker exec nastart-agent nastart-agent show-config 2>/dev/null || nastart-agent show-config"
+
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @EnvironmentObject private var dataStore: AppDataStore
+    @State private var method: ConnectionMethod = .lanDiscovery
     @State private var agentAddress = ""
     @State private var pairingCode = ""
     @State private var allowsSelfSignedCertificates = false
@@ -1088,6 +1099,8 @@ struct AgentSetupGuideView: View {
     @State private var resultMessage: String?
     @State private var errorMessage: String?
     @State private var showInstallWizard = false
+    @State private var copiedShowConfig = false
+    @State private var confirmDisconnect = false
     @StateObject private var agentDiscovery = AgentLANDiscovery()
     @State private var showAgentScanner = false
     @State private var isOpeningAgentScanner = false
@@ -1095,120 +1108,241 @@ struct AgentSetupGuideView: View {
 
     var body: some View {
         List {
+            // My Servers 4-step strip + Install Wizard CTA
             Section {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text("connect.agent.guide")
-                        .font(.title2.weight(.bold))
+                        .font(AppTheme.heroSerifFont)
+                        .foregroundStyle(AppTheme.primaryInk)
                     Text("connect.agent.description")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 8)
-                Button {
-                    showInstallWizard = true
-                } label: {
-                    Label("agent.install.title", systemImage: "shippingbox")
-                }
-            }.nastartListSection()
+                        .font(AppTheme.captionDetailFont)
+                        .foregroundStyle(AppTheme.secondaryInk)
 
-            Section {
-                Button {
-                    agentDiscovery.start()
-                } label: {
-                    HStack {
-                        Label("agent.discovery.action", systemImage: "network")
-                        if agentDiscovery.isSearching { ProgressView() }
+                    HStack(spacing: 6) {
+                        stepChip("① 装服务", active: true)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                        stepChip("② 看码/扫码", active: true)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                        stepChip("③ 选方式配对", active: true)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                        stepChip("④ 本机加密存", active: false)
+                    }
+
+                    HStack(spacing: AppTheme.controlSpacing) {
+                        Button {
+                            showInstallWizard = true
+                        } label: {
+                            Label("agent.install.title", systemImage: "shippingbox")
+                        }
+                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
+
+                        NavigationLink {
+                            MobileSSHAgentInstallerView()
+                        } label: {
+                            Label("手机 SSH 部署", systemImage: "terminal")
+                        }
+                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
                     }
                 }
-                .disabled(agentDiscovery.isSearching)
+                .padding(.vertical, 6)
+            }
+            .nastartListSection()
 
-                ForEach(agentDiscovery.agents) { agent in
-                    Button {
-                        if agentAddress != agent.address { pairingCode = "" }
-                        agentAddress = agent.address
-                        if let host = URLComponents(string: agent.address)?.host,
-                           NetworkHostClassifier.isPrivate(host),
-                           agent.address.lowercased().hasPrefix("https://") {
-                            allowsSelfSignedCertificates = true
+            // Claude 3-choice aesthetic-style connection method cards (115x102 ratio)
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: AppTheme.controlSpacing) {
+                        NastartChoiceCard(
+                            title: "局域网发现",
+                            symbol: "dot.radiowaves.left.and.right",
+                            isSelected: method == .lanDiscovery,
+                            badge: agentDiscovery.agents.isEmpty ? nil : "\(agentDiscovery.agents.count) 台在线"
+                        ) {
+                            method = .lanDiscovery
                         }
-                        scanErrorKey = nil
-                        errorMessage = nil
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(agent.name).foregroundStyle(.primary)
-                            Text(agent.address).font(.footnote).foregroundStyle(.secondary)
-                            if let version = agent.version {
-                                Text(verbatim: version).font(.caption).foregroundStyle(.secondary)
+                        NastartChoiceCard(
+                            title: "扫描二维码",
+                            symbol: "qrcode.viewfinder",
+                            isSelected: method == .qrCode
+                        ) {
+                            method = .qrCode
+                        }
+                        NastartChoiceCard(
+                            title: "地址直连",
+                            symbol: "link",
+                            isSelected: method == .directAddress
+                        ) {
+                            method = .directAddress
+                        }
+                    }
+
+                    // Direct guidance answering where pairing code / QR come from
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("配对码与二维码从哪看？", systemImage: "qrcode")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.primaryInk)
+                            Spacer()
+                            Button(copiedShowConfig ? "已复制命令" : "复制查码命令") {
+                                UIPasteboard.general.string = Self.showConfigCommand
+                                copiedShowConfig = true
+                            }
+                            .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
+                        }
+                        Text(methodHintText)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    }
+                    .padding(12)
+                    .background(AppTheme.pillFillSubtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .padding(.vertical, 4)
+            } header: {
+                NastartSectionHeader40(title: "选择连接方式")
+            }
+            .nastartListSection()
+
+            // Method-specific streamlined pairing workspace
+            Section {
+                if method == .lanDiscovery {
+                    if agentDiscovery.isSearching && agentDiscovery.agents.isEmpty {
+                        NastartSkeletonRows(rowCount: 2)
+                    } else if agentDiscovery.agents.isEmpty {
+                        NastartEmptyStateCard(
+                            symbol: "network",
+                            title: "暂未发现附近 Agent",
+                            message: "确认手机与 NAS 在同一局域网，或先通过安装向导部署 Agent 后重试扫描。"
+                        )
+                    } else {
+                        ForEach(agentDiscovery.agents) { agent in
+                            Button {
+                                if agentAddress != agent.address { pairingCode = "" }
+                                agentAddress = agent.address
+                                if let host = URLComponents(string: agent.address)?.host,
+                                   NetworkHostClassifier.isPrivate(host),
+                                   agent.address.lowercased().hasPrefix("https://") {
+                                    allowsSelfSignedCertificates = true
+                                }
+                                scanErrorKey = nil
+                                errorMessage = nil
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: agentAddress == agent.address ? "checkmark.circle.fill" : "server.rack")
+                                        .foregroundStyle(agentAddress == agent.address ? AppTheme.accent : AppTheme.secondaryInk)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(agent.name)
+                                            .font(AppTheme.rowTitleFont.weight(.medium))
+                                            .foregroundStyle(AppTheme.primaryInk)
+                                        Text(agent.address)
+                                            .font(.footnote)
+                                            .foregroundStyle(AppTheme.secondaryInk)
+                                        if let version = agent.version {
+                                            Text(verbatim: "Agent v\(version)")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondaryInk)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isPairing)
+                        }
+                    }
+
+                    HStack {
+                        Button {
+                            agentDiscovery.start()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if agentDiscovery.isSearching { ProgressView().controlSize(.small) }
+                                Label("agent.discovery.action", systemImage: "arrow.clockwise")
+                            }
+                        }
+                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
+                        .disabled(agentDiscovery.isSearching || isPairing)
+
+                        Spacer()
+                        if !agentAddress.isEmpty {
+                            Text(agentAddress)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(AppTheme.secondaryInk)
+                                .lineLimit(1)
+                        }
+                    }
+                } else if method == .qrCode {
+                    VStack(spacing: 12) {
+                        Button {
+                            isOpeningAgentScanner = true
+                            scanErrorKey = nil
+                            Task {
+                                scanErrorKey = await AgentQRScanner.availabilityError()
+                                isOpeningAgentScanner = false
+                                showAgentScanner = scanErrorKey == nil
+                            }
+                        } label: {
+                            Label("agent.scan.action", systemImage: "qrcode.viewfinder")
+                        }
+                        .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
+                        .disabled(isPairing || isOpeningAgentScanner)
+
+                        if let scanErrorKey {
+                            Text(LocalizedStringKey(scanErrorKey))
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                        if !agentAddress.isEmpty {
+                            HStack {
+                                Text("已识别地址")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                                Spacer()
+                                Text(agentAddress)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(AppTheme.primaryInk)
                             }
                         }
                     }
-                    .disabled(isPairing)
+                    .padding(.vertical, 4)
                 }
-                if let key = agentDiscovery.messageKey {
-                    Text(LocalizedStringKey(key)).font(.footnote).foregroundStyle(.secondary)
-                }
-                Button {
-                    isOpeningAgentScanner = true
-                    scanErrorKey = nil
-                    Task {
-                        scanErrorKey = await AgentQRScanner.availabilityError()
-                        isOpeningAgentScanner = false
-                        showAgentScanner = scanErrorKey == nil
-                    }
-                } label: {
-                    Label("agent.scan.action", systemImage: "qrcode.viewfinder")
-                }
-                .disabled(isPairing || isOpeningAgentScanner)
-                if let scanErrorKey {
-                    Text(LocalizedStringKey(scanErrorKey)).font(.footnote).foregroundStyle(.orange)
-                }
-            }.nastartListSection()
 
-            Section {
-                compactAgentTextField(
-                    titleKey: "agent.address",
-                    placeholderKey: "agent.address.placeholder",
-                    text: $agentAddress,
-                    keyboardType: .URL
-                )
-                compactAgentTextField(
-                    titleKey: "agent.pairing_code",
-                    placeholderKey: "agent.pairing_code.placeholder",
-                    text: $pairingCode,
-                    keyboardType: .numberPad
-                )
+                if method == .directAddress || !agentAddress.isEmpty {
+                    compactAgentTextField(
+                        titleKey: "agent.address",
+                        placeholderKey: "agent.address.placeholder",
+                        text: $agentAddress,
+                        keyboardType: .URL
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("agent.pairing_code")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                    NastartSixDigitOTPEntry(code: $pairingCode)
+                }
+                .padding(.vertical, 4)
+
                 Toggle("connect.trust_self_signed", isOn: $allowsSelfSignedCertificates)
 
                 Button {
                     pairAgent()
                 } label: {
-                    HStack {
-                        if isPairing { ProgressView() }
+                    HStack(spacing: 8) {
+                        if isPairing { ProgressView().controlSize(.small) }
                         Label(
                             connectionStore.usesAgent ? "agent.action.repair" : "agent.action.pair",
                             systemImage: "link"
                         )
                     }
                 }
+                .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
                 .disabled(
                     isPairing
                         || agentAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || pairingCode.count != 6
                 )
-
-                if connectionStore.usesAgent {
-                    LabeledContent("agent.connected_host") {
-                        Text(connectionStore.agentConnection?.hostIdentity ?? "-")
-                            .foregroundStyle(.green)
-                    }
-                    Button(role: .destructive) {
-                        connectionStore.disconnectAgent()
-                        Task { await dataStore.handleAgentDisconnected(using: connectionStore) }
-                        resultMessage = NSLocalizedString("agent.disconnected", comment: "")
-                    } label: {
-                        Label("agent.action.disconnect", systemImage: "link.badge.minus")
-                    }
-                }
 
                 if let resultMessage {
                     Label(resultMessage, systemImage: "checkmark.circle.fill")
@@ -1219,25 +1353,40 @@ struct AgentSetupGuideView: View {
                         .foregroundStyle(.orange)
                 }
             } header: {
-                Text("agent.pairing.section")
+                NastartSectionHeader40(title: "agent.pairing.section")
             } footer: {
                 Text("agent.pairing.footer")
-            }.nastartListSection()
+            }
+            .nastartListSection()
 
-            Section {
-                NavigationLink {
-                    MobileSSHAgentInstallerView()
-                } label: {
-                    Label("agent.mobile_ssh.title", systemImage: "iphone.and.arrow.forward")
+            if connectionStore.usesAgent {
+                Section {
+                    LabeledContent("agent.connected_host") {
+                        Text(connectionStore.agentConnection?.hostIdentity ?? "-")
+                            .foregroundStyle(.green)
+                    }
+                    Button(role: .destructive) {
+                        confirmDisconnect = true
+                    } label: {
+                        Label("agent.action.disconnect", systemImage: "link.badge.minus")
+                    }
+                    .confirmationDialog("确认断开 Nastart Agent？", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                        Button("agent.action.disconnect", role: .destructive) {
+                            connectionStore.disconnectAgent()
+                            Task { await dataStore.handleAgentDisconnected(using: connectionStore) }
+                            resultMessage = NSLocalizedString("agent.disconnected", comment: "")
+                        }
+                        Button("action.cancel", role: .cancel) {}
+                    } message: {
+                        Text("断开后将仅使用 DSM 基础通道，已发现容器与实时主机监控指标会暂时隐藏，可随时重新配对恢复。")
+                    }
                 }
-            } header: {
-                Text("agent.mobile_ssh.section")
-            } footer: {
-                Text("agent.mobile_ssh.footer")
-            }.nastartListSection()
+                .nastartListSection()
+            }
         }
         .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartReadableWidth()
+        .nastartPageTheme()
         .navigationTitle("connect.agent.guide")
         .task {
             agentDiscovery.start()
@@ -1264,7 +1413,16 @@ struct AgentSetupGuideView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("action.cancel") { showInstallWizard = false }
+                        Button {
+                            showInstallWizard = false
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.primaryInk)
+                                .frame(width: AppTheme.closeButtonSize, height: AppTheme.closeButtonSize)
+                                .background(AppTheme.pillFill, in: Circle())
+                        }
+                        .accessibilityLabel("action.cancel")
                     }
                 }
             }
@@ -1300,6 +1458,25 @@ struct AgentSetupGuideView: View {
                 }
             }
         }
+    }
+
+    private var methodHintText: String {
+        switch method {
+        case .lanDiscovery:
+            return "不必去 Docker 分页日志翻找：在 NAS 终端运行 nastart-agent show-config（或打开群晖套件主页），即可直接看到 6 位配对码；点选下方发现的设备后直接输入即可。"
+        case .qrCode:
+            return "在 NAS 终端运行 nastart-agent show-config 后终端会直接绘制二维码；扫描后会自动填入地址、6 位配对码并默认开启内网自签信任。"
+        case .directAddress:
+            return "适用于远程域名、反向代理或 Tailscale 接入，同样通过 nastart-agent show-config 获取 6 位配对码后直连配对。"
+        }
+    }
+
+    private func stepChip(_ title: String, active: Bool) -> some View {
+        Text(title)
+            .font(.caption2.weight(active ? .semibold : .regular))
+            .foregroundStyle(active ? AppTheme.accent : AppTheme.secondaryInk)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 
     private func pairAgent() {

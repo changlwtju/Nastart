@@ -37,6 +37,7 @@ struct TVJellyfinEntry: View {
             if let account = state.account,
                initialServer.map({ MediaServiceEndpoint.matches($0, account.server) }) ?? true {
                 TVLibraryView(client: TVJellyfinClient(account: account, deviceID: state.deviceID),
+                              canGoBack: canGoBack,
                               reconnect: { connect = true })
                     .id(state.jellyfinSessionRevision)
             } else {

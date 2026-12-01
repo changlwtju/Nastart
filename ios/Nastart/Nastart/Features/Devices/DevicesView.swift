@@ -70,7 +70,7 @@ struct DevicesView: View {
                         Label("devices.resource.network", systemImage: "network")
                     }
                 } header: {
-                    Text("devices.section.resources")
+                    NastartSectionHeader40(title: "devices.section.resources")
                 }.nastartListSection()
 
                 Section {
@@ -119,15 +119,21 @@ struct DevicesView: View {
                         Label("devices.maintenance.agent", systemImage: "antenna.radiowaves.left.and.right")
                     }
                 } header: {
-                    Text("devices.section.maintenance")
+                    NastartSectionHeader40(title: "devices.section.maintenance")
                 }.nastartListSection()
             }
             .listStyle(.insetGrouped)
-            .padding(.top, -12)
             .nastartReadableWidth()
             .nastartPageTheme()
             .navigationTitle("tab.devices")
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable {
+                if let session = connectionStore.dsmSession {
+                    _ = await dataStore.refreshDSM(session: session, useAgent: connectionStore.usesAgent, force: true)
+                } else {
+                    dataStore.refreshAll()
+                }
+            }
             .alert("devices.discovery.result", isPresented: $showRediscoverHint) {
                 Button("action.ok", role: .cancel) {}
             } message: {

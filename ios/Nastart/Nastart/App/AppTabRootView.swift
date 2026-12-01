@@ -31,15 +31,26 @@ struct AppTabRootView: View {
                 NavigationSplitView {
                     List(AppSection.allCases, selection: $selectedSection) { section in
                         Label(LocalizedStringKey(section.titleKey), systemImage: section.symbolName)
+                            .font(AppTheme.rowTitleFont)
+                            .frame(minHeight: 48)
                             .tag(section)
                     }
+                    .scrollContentBackground(.hidden)
+                    .background { NastartThemeBackground() }
                     .navigationTitle("Nastart")
-                    .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 300)
                 } detail: {
                     VStack(spacing: 0) {
-                        resolvedSectionContent(selectedSection ?? .launchpad)
-                            .id(selectedSection ?? .launchpad)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ZStack {
+                            ForEach(AppSection.allCases) { section in
+                                let isActive = (selectedSection ?? .launchpad) == section
+                                resolvedSectionContent(section)
+                                    .opacity(isActive ? 1 : 0)
+                                    .allowsHitTesting(isActive)
+                                    .accessibilityHidden(!isActive)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         miniPlayer
                     }
                 }
