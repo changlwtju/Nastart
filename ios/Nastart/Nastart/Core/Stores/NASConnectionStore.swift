@@ -45,6 +45,11 @@ final class NASConnectionStore: ObservableObject {
         agentConnection = nil
         isOfflineFixture = true
     }
+
+    @MainActor
+    func setTestingAgentConnection(_ connection: StoredAgentConnection?) {
+        agentConnection = connection
+    }
     #endif
 
     var usesAgent: Bool {
@@ -59,6 +64,14 @@ final class NASConnectionStore: ObservableObject {
         actualRoute = session?.actualRoute
         isConnected = true
         session?.recordAuthenticationStage(.connectionPublished)
+    }
+
+    @MainActor
+    func updateDSMSession(_ session: DSMSession) {
+        guard dsmSession?.authenticationGeneration == session.authenticationGeneration else { return }
+        dsmSession = session
+        connectionEndpoints = session.endpoints
+        actualRoute = session.actualRoute
     }
 
     @MainActor

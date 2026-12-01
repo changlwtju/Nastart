@@ -2,18 +2,35 @@ import CoreGraphics
 
 /// Shared screen/video and authored-canvas geometry. Server-burned subtitles
 /// remain part of the video pixels.
+public enum SubtitlePictureMode: String, CaseIterable, Sendable {
+    case fit
+    case fill
+    case stretch
+}
+
 public enum SubtitleViewportGeometry {
     public static func videoRect(viewport: CGSize, video: CGSize, fillsScreen: Bool = false) -> CGRect? {
-        videoFrame(viewport: viewport, video: video, fillsScreen: fillsScreen)?
+        videoRect(viewport: viewport, video: video, pictureMode: fillsScreen ? .fill : .fit)
+    }
+
+    public static func videoRect(viewport: CGSize, video: CGSize, pictureMode: SubtitlePictureMode) -> CGRect? {
+        videoFrame(viewport: viewport, video: video, pictureMode: pictureMode)?
             .intersection(CGRect(origin: .zero, size: viewport))
     }
 
     /// Keep the uncropped frame for authored coordinates when aspect-fill clips
     /// the video. Mapping into only its visible intersection changes the scale.
     public static func videoFrame(viewport: CGSize, video: CGSize, fillsScreen: Bool = false) -> CGRect? {
+        videoFrame(viewport: viewport, video: video, pictureMode: fillsScreen ? .fill : .fit)
+    }
+
+    public static func videoFrame(viewport: CGSize, video: CGSize, pictureMode: SubtitlePictureMode) -> CGRect? {
         guard [viewport.width, viewport.height, video.width, video.height]
             .allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
-        let scale = fillsScreen ? max(viewport.width / video.width, viewport.height / video.height)
+        if pictureMode == .stretch {
+            return CGRect(origin: .zero, size: viewport)
+        }
+        let scale = pictureMode == .fill ? max(viewport.width / video.width, viewport.height / video.height)
             : min(viewport.width / video.width, viewport.height / video.height)
         let size = CGSize(width: video.width * scale, height: video.height * scale)
         guard size.width.isFinite, size.height.isFinite else { return nil }

@@ -90,7 +90,7 @@ fi
 echo NASTART_AGENT_READY
 REMOTE
 )
-COPYFILE_DISABLE=1 tar -C "$agent_dir" -cf - nastart_agent.py Dockerfile compose.yaml compose.sh |
+COPYFILE_DISABLE=1 tar -C "$agent_dir" -cf - nastart_agent.py docker_socket_proxy.py qrencoder.py qrencoder-LICENSE.txt Dockerfile compose.yaml compose.sh |
   ssh "${ssh_options[@]}" "$target" "$remote_command"
 
 echo "Nastart Agent deployed. Pair it in the app at https://$host:8787 using your pairing code."

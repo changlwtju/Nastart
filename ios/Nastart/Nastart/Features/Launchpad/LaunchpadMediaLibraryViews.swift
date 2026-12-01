@@ -9,8 +9,52 @@ struct MediaLibraryView: View {
 
     var body: some View {
         Group {
-            if service.isJellyfin,
-               let endpoint = effectiveJellyfinEndpoint {
+            if service.isAudioStation {
+                AudioStationLibraryView(
+                    initialServer: effectiveEndpoint,
+                    allowsSelfSignedCertificates: effectiveEndpoint.map {
+                        ServiceCertificatePolicy.allowsBypass(for: $0, session: connectionStore.dsmSession)
+                    } ?? true
+                )
+            } else if service.isEmby {
+                if let endpoint = effectiveEndpoint {
+                    EmbyLibraryView(title: service.name, endpoint: endpoint,
+                        acceptsPinnedCertificate: ServiceCertificatePolicy.allowsBypass(
+                            for: endpoint, session: connectionStore.dsmSession))
+                        .id(endpoint)
+                } else {
+                    Text("service.detail.endpoint_unavailable").foregroundStyle(.secondary)
+                }
+            } else if service.isSubsonic {
+                if let endpoint = effectiveEndpoint {
+                    NavidromeLibraryView(
+                        title: service.name,
+                        endpoint: endpoint,
+                        allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(
+                            for: endpoint, session: connectionStore.dsmSession
+                        ),
+                        dsmSession: connectionStore.dsmSession
+                    )
+                    .id(endpoint)
+                } else {
+                    Text("service.detail.endpoint_unavailable").foregroundStyle(.secondary)
+                }
+            } else if service.isPlex {
+                if let endpoint = effectiveEndpoint {
+                    PlexLibraryView(
+                        title: service.name,
+                        endpoint: endpoint,
+                        allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(
+                            for: endpoint, session: connectionStore.dsmSession
+                        ),
+                        dsmSession: connectionStore.dsmSession
+                    )
+                    .id(endpoint)
+                } else {
+                    Text("service.detail.endpoint_unavailable").foregroundStyle(.secondary)
+                }
+            } else if service.isJellyfin,
+               let endpoint = effectiveEndpoint {
                 JellyfinLibraryView(
                     service: service,
                     endpoint: endpoint,
@@ -32,12 +76,13 @@ struct MediaLibraryView: View {
         .nastartPageTheme()
         .navigationTitle(service.name)
         .onAppear {
+            guard !service.isEmby && !service.isAudioStation && !service.isSubsonic && !service.isPlex else { return }
             DiagnosticLogStore.shared.record(
                 .info,
                 categoryKey: "diagnostics.category.media",
                 messageKey: "diagnostics.jellyfin.library_entry_presented",
                 details: [
-                    "target": effectiveJellyfinEndpoint.map(DiagnosticLogStore.redactedURL) ?? "-",
+                    "target": effectiveEndpoint.map(DiagnosticLogStore.redactedURL) ?? "-",
                     "service": service.name,
                     "profile": service.webProfileName,
                     "isJellyfin": service.isJellyfin ? "yes" : "no",
@@ -47,16 +92,20 @@ struct MediaLibraryView: View {
         }
     }
 
-    private var effectiveJellyfinEndpoint: URL? {
+    private var effectiveEndpoint: URL? {
         ServiceEndpointOverrides.load(
             service: service,
-            deviceHost: connectionStore.dsmSession?.baseURL.host
+            session: connectionStore.dsmSession,
+            agentConnection: connectionStore.agentConnection
         ) ?? service.preferredEndpoint(for: connectionStore.dsmSession?.baseURL)
     }
 
     private var jellyfinEndpointCandidates: [URL] {
         JellyfinSessionEndpointPolicy.configuredEndpoints(
-            for: service, dsmBaseURL: connectionStore.dsmSession?.baseURL)
+            for: service,
+            dsmBaseURL: connectionStore.dsmSession?.baseURL,
+            session: connectionStore.dsmSession
+        )
     }
 
     private var dsmSharedFolderRootPaths: [String] {

@@ -138,4 +138,23 @@ final class MediaServiceDiscoveryTests: XCTestCase {
             do { _ = try await PublicMediaServiceHTTP().send(request); XCTFail() } catch { XCTAssertEqual(error as? NetworkMediaError,.invalidAddress) }
         }
     }
+    func testVerifiedNavidromeAndSubsonicExposeNativeEndpointAcrossSubsonicFamily() throws {
+        let navi = candidate(.navidrome, saved: [])
+        let naviObs = MediaServiceObservation(
+            reachability: .reachable,
+            identity: .init(product: .navidrome, serverID: nil),
+            endpoint: navi.endpoints[0],
+            requiresAuthorization: true
+        )
+        XCTAssertEqual(naviObs.nativeEndpoint(for: navi), navi.endpoints[0])
+
+        let subObs = MediaServiceObservation(
+            reachability: .reachable,
+            identity: .init(product: .subsonic, serverID: nil),
+            endpoint: navi.endpoints[0],
+            requiresAuthorization: true
+        )
+        XCTAssertEqual(subObs.nativeEndpoint(for: navi), navi.endpoints[0])
+        XCTAssertNil(MediaServiceObservation(reachability: .reachable, identity: .init(product: .jellyfin, serverID: "j"), endpoint: navi.endpoints[0]).nativeEndpoint(for: navi))
+    }
 }

@@ -76,14 +76,16 @@ public struct BoundedWebDAVTransport: WebDAVMetadataTransport, WebDAVArtworkTran
     public init() {}
     public func propfind(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
         guard request.httpMethod == "PROPFIND", request.value(forHTTPHeaderField: "Depth") == "1" else { throw NetworkMediaError.invalidResponse }
-        let operation = DAVRequestOperation(request: request, credential: credential)
+        let operation = DAVRequestOperation(request: request, credential: credential,
+                                            certificateAnchor: DAVCertificateAnchor(request.url))
         return try await withTaskCancellationHandler(operation: { try await operation.run() }, onCancel: { operation.cancel() })
     }
     public func readNFO(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
         guard request.httpMethod == "GET", let url = request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               url.pathExtension.lowercased() == "nfo", request.httpBody == nil else { throw NetworkMediaError.outsideRoot }
-        let operation = DAVRequestOperation(request: request, credential: credential, limit: NFOReader.maxBytes, status: 200)
+        let operation = DAVRequestOperation(request: request, credential: credential, limit: NFOReader.maxBytes,
+                                            status: 200, certificateAnchor: DAVCertificateAnchor(url))
         return try await withTaskCancellationHandler(operation: { try await operation.run() }, onCancel: { operation.cancel() })
     }
     public func readArtwork(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
@@ -91,8 +93,59 @@ public struct BoundedWebDAVTransport: WebDAVMetadataTransport, WebDAVArtworkTran
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               LocalArtworkReference.isSupported(url.lastPathComponent), request.httpBody == nil else { throw NetworkMediaError.outsideRoot }
-        let operation = DAVRequestOperation(request: request, credential: credential, limit: LocalArtworkReference.maximumBytes, status: 200)
+        let operation = DAVRequestOperation(request: request, credential: credential,
+                                            limit: LocalArtworkReference.maximumBytes, status: 200,
+                                            certificateAnchor: DAVCertificateAnchor(url))
         return try await withTaskCancellationHandler(operation: { try await operation.run() }, onCancel: { operation.cancel() })
+    }
+}
+
+struct DAVCertificateAnchor: Sendable {
+    private let host: String
+    private let port: Int
+    private let data: Data
+
+    init?(_ url: URL?) {
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host,
+              let data = NetworkMediaTLSAnchorRegistry.anchor(for: url) else { return nil }
+        self.host = host
+        port = url.port ?? 443
+        self.data = data
+    }
+
+    func credential(for space: URLProtectionSpace) -> URLCredential? {
+        #if canImport(Security)
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              space.host.caseInsensitiveCompare(host) == .orderedSame, space.port == port,
+              let trust = space.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first, (SecCertificateCopyData(leaf) as Data) == data,
+              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString)) == errSecSuccess,
+              SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
+              SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+              SecTrustEvaluateWithError(trust, nil) else { return nil }
+        return URLCredential(trust: trust)
+        #else
+        return nil
+        #endif
+    }
+}
+
+private final class DAVPlaybackTrustDelegate: NSObject, URLSessionDelegate {
+    let anchor: DAVCertificateAnchor
+
+    init(anchor: DAVCertificateAnchor) {
+        self.anchor = anchor
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let credential = anchor.credential(for: challenge.protectionSpace)
+        completionHandler(credential == nil ? .cancelAuthenticationChallenge : .useCredential, credential)
     }
 }
 
@@ -100,13 +153,16 @@ public struct BoundedWebDAVTransport: WebDAVMetadataTransport, WebDAVArtworkTran
 /// round trip per window, which dominated reads over a slow route. It dies with its reader.
 final class DAVPlaybackTransport: @unchecked Sendable {
     let session: URLSession
+    let certificateAnchor: DAVCertificateAnchor?
     private let lock = NSLock()
     private var acceptsBasic = false
-    init() {
+    init(certificateAnchor: DAVCertificateAnchor? = nil) {
+        self.certificateAnchor = certificateAnchor
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 25
         config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
-        session = URLSession(configuration: config)
+        session = URLSession(configuration: config,
+                             delegate: certificateAnchor.map(DAVPlaybackTrustDelegate.init), delegateQueue: nil)
     }
     deinit { session.invalidateAndCancel() }
     /// Set only after this server asked for Basic, so a Digest server never receives Basic credentials.
@@ -123,6 +179,7 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
     let limit: Int
     let status: Int
     let allowsSelfSignedCertificates: Bool
+    let certificateAnchor: DAVCertificateAnchor?
     let validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)?
     let exactBodyLength: Int?
     private let lock = NSLock()
@@ -133,8 +190,10 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
     private var buffer = Data()
     private var failure: Error?
     init(request: URLRequest, credential: WebDAVCredential?, limit: Int = 4 * 1024 * 1024, status: Int = 207, allowsSelfSignedCertificates: Bool = false,
+         certificateAnchor: DAVCertificateAnchor? = nil,
          exactBodyLength: Int? = nil, transport: DAVPlaybackTransport? = nil, validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)? = nil) {
         self.transport = transport
+        self.certificateAnchor = certificateAnchor
         self.request = request; self.credential = credential; self.limit = limit; self.status = status; self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
         self.exactBodyLength = exactBodyLength; self.validateResponse = validateResponse
     }
@@ -193,14 +252,31 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
             if space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic { transport?.sendsBasicUpFront = true }
             completionHandler(.useCredential, URLCredential(user: credential.username, password: credential.password, persistence: .none))
         } else {
+            handleTrustChallenge(challenge, completionHandler: completionHandler)
+        }
+    }
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        handleTrustChallenge(challenge, completionHandler: completionHandler)
+    }
+    private func handleTrustChallenge(_ challenge: URLAuthenticationChallenge,
+                                      completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            if let certificateAnchor {
+                let credential = certificateAnchor.credential(for: space)
+                completionHandler(credential == nil ? .cancelAuthenticationChallenge : .useCredential, credential)
+                return
+            }
             #if canImport(Security)
-            if space.authenticationMethod == NSURLAuthenticationMethodServerTrust, allowsSelfSignedCertificates,
+            if allowsSelfSignedCertificates, let url = request.url,
                space.host.lowercased() == url.host?.lowercased(), space.port == (url.port ?? 443), let trust = space.serverTrust {
-                completionHandler(.useCredential, URLCredential(trust: trust)); return
+                completionHandler(.useCredential, URLCredential(trust: trust))
+                return
             }
             #endif
-            completionHandler(.performDefaultHandling, nil)
         }
+        completionHandler(.performDefaultHandling, nil)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock(); let continuation = continuation; self.continuation = nil

@@ -70,6 +70,7 @@ import SwiftUI
                     if let error = error as? NetworkMediaPlaybackError { self.error = error.errorDescription }
                     else if let error = error as? FTPReadError { self.error = error.errorDescription }
                     else if let error = error as? SMBReadError { self.error = error.errorDescription }
+                    else if let error = error as? SFTPError { self.error = error.errorDescription }
                     else if case NetworkMediaError.http(401) = error { self.error = (error as? NetworkMediaError)?.errorDescription }
                     else if error is NetworkMediaError { self.error = networkL("无法准备此文件，请检查连接或重新整理媒体库。") }
                     else { self.error = networkL("播放准备未完成，请返回后重试。") }

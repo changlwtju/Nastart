@@ -138,6 +138,7 @@
 "media.library.description" = "Browse the library, then play a direct stream in Nastart or hand it off to another player.";
 "media.library.sections" = "Library";
 "media.continue.title" = "Continue Watching";
+"audio.player.continue" = "Continue Playing";
 "media.movies.title" = "Movies";
 "media.albums.title" = "Albums";
 "media.search.title" = "Search Library";
@@ -154,6 +155,10 @@
 "connect.title" = "Connect NAS";
 "connect.subtitle" = "Discover a NAS on the local network, or enter a domain or IP address. Nastart will use the best available route.";
 "connect.section.target" = "NAS address";
+"connect.section.quick_import" = "Quick Import";
+"connect.quick_import.hint" = "Discover on LAN, scan a QR code, or enter a pairing code; manual entries show a live access URL preview below.";
+"connect.preview.address" = "Access URL";
+"connect.section.advanced" = "Advanced options";
 "connect.section.route" = "Connection";
 "connect.section.account" = "Login details";
 "connect.section.security" = "Security and saving";
@@ -193,7 +198,7 @@
 "connect.remember.account" = "Remember username";
 "connect.remember.filled" = "Remember filled details";
 "connect.remember.password" = "Remember password";
-"connect.remember.hint" = "Passwords stay in the system Keychain. Turning password saving off removes saved DSM auto-login credentials.";
+"connect.remember.hint" = "Passwords stay in the system Keychain. If Remember password is off, saved DSM auto-login credentials are removed after a successful connection.";
 "connect.scan.title" = "Discover on LAN";
 "connect.scan.card_hint" = "Search for DSM devices on the current Wi-Fi";
 "connect.scan.description" = "Local discovery verifies the actual DSM protocol and port. If both HTTP and HTTPS work, the HTTPS endpoint is shown first.";
@@ -431,7 +436,9 @@
 "manual.service.delete.confirm" = "Delete this manual service?";
 "launchpad.services.manage" = "Manage Services";
 "launchpad.services.visible" = "Shown on Launchpad";
+"launchpad.services.manually_hidden" = "Manually Hidden";
 "launchpad.services.hidden" = "Hidden Services";
+"launchpad.visibility.manually_hidden_badge" = "Hidden by You";
 "launchpad.services.search" = "Search detected services";
 "launchpad.services.reset" = "Restore Recommended Visibility";
 "launchpad.services.footer" = "By default, the launchpad shows confirmed user destinations: core NAS controls, media/download services, and recognized reachable Web UIs. System, internal, and unknown services stay hidden but can be enabled here.";
@@ -441,9 +448,18 @@
 "launchpad.visibility.reason.core_nas" = "Core NAS";
 "launchpad.visibility.reason.synology_app" = "Recommended app";
 "launchpad.visibility.reason.web_ui" = "Recognized Web UI";
+"launchpad.visibility.reason.sniffed_web_ui" = "Auto-detected Web UI";
 "launchpad.visibility.reason.no_endpoint" = "No reachable endpoint";
 "launchpad.visibility.reason.manual" = "Manual";
 "launchpad.visibility.reason.system_unknown" = "System or unknown";
+"launchpad.other_services.title" = "Other Discovered Services & Containers";
+"launchpad.other_services.subtitle" = "Backend, stopped, or unrecognized items (%d)";
+"launchpad.other_services.subtitle_with_manual" = "%d manually hidden; %d backend, stopped, or unrecognized";
+"launchpad.other_services.pin" = "Pin to Launchpad";
+"launchpad.service.sniffed_badge" = "Sniffed Web";
+"launchpad.service.sniffed_title_label" = "Web Page Title";
+"service.action.copy_fingerprint" = "Copy Redacted Fingerprint";
+"service.action.fingerprint_copied" = "Redacted service fingerprint copied";
 "launchpad.service.hidden" = "Service hidden from Launchpad";
 "launchpad.service.shown" = "Service shown on Launchpad";
 "launchpad.empty.title" = "No services on Launchpad";
@@ -475,11 +491,15 @@
 "tasks.watch.status.not_configured" = "Not configured";
 "tasks.watch.status.connected" = "Connected";
 "tasks.watch.status.not_connected" = "Not connected";
+"tasks.watch.status.not_paired" = "Not paired";
+"tasks.watch.status.stale" = "Needs refresh";
 "tasks.watch.status.unknown" = "Unknown";
 "tasks.watch.certificate.days" = "%lld days remaining";
 "tasks.watch.certificate.detail_unknown" = "Certificate details unavailable";
 "tasks.watch.domain.detail_unknown" = "No primary domain configured";
 "tasks.watch.agent.detail" = "Pair an Agent to monitor its status";
+"tasks.watch.agent.detail_unpaired" = "Each device pairs separately. Tap to pair Agent.";
+"tasks.watch.agent.detail_disconnected" = "%@ · Disconnected. Refresh or re-pair in Devices.";
 "task.cert.title" = "Certificate expires in 19 days";
 "task.cert.subtitle" = "Current NAS · renewal suggested";
 "task.domain.title" = "Domain renews in 42 days";
@@ -498,6 +518,8 @@
 "reminder.kind.certificate" = "Certificate";
 "reminder.kind.domain" = "Domain";
 "reminder.kind.service" = "Service";
+"tasks.watch.title.agent" = "Agent Pairing";
+"tasks.watch.title.storage" = "Storage";
 "reminder.kind.subscription" = "Subscription";
 "reminder.section.basic" = "Basic";
 "reminder.title.placeholder" = "Reminder title";
@@ -505,6 +527,7 @@
 "reminder.section.notify" = "Notification";
 "reminder.days_before" = "Remind Before";
 "reminder.days_value %lld" = "%lld days";
+"reminder.days_same_day" = "Same day (triggers in 60s)";
 "reminder.save" = "Save Reminder";
 "reminder.create.title" = "New Reminder";
 "reminder.default.certificate.title" = "Review NAS certificate";
@@ -531,7 +554,7 @@
 "mine.sync.title" = "iCloud Sync";
 "mine.privacy.title" = "Privacy";
 "plus.description" = "Unlock sync, themes, reminders, and larger launchpads.";
-"plus.pricing" = "Internal Preview";
+"plus.pricing" = "Choose a subscription";
 "plus.plan.monthly" = "Monthly";
 "plus.plan.monthly.price" = "¥8 / month";
 "plus.plan.monthly.detail" = "Flexible monthly billing";
@@ -539,7 +562,7 @@
 "plus.plan.yearly.price" = "¥58 / year";
 "plus.plan.yearly.detail" = "Save about 40%";
 "plus.plan.yearly.badge" = "Best value";
-"plus.pricing.note" = "Pricing is a product preview until StoreKit is connected.";
+"plus.pricing.note" = "Prices are shown for your App Store region.";
 "plus.includes" = "Included";
 "plus.feature.cards" = "More launchpad cards";
 "plus.feature.icloud" = "iCloud sync across devices";
@@ -548,9 +571,25 @@
 "plus.status.free" = "Free";
 "plus.status.active" = "Plus Active";
 "plus.status.expired" = "Plus Expired";
-"plus.purchase.unavailable" = "Purchases are unavailable during internal testing";
+"plus.purchase.unavailable" = "Subscription options are currently unavailable. Try again later.";
 "plus.action.manage" = "Manage Subscription";
-"plus.subscription.footer" = "Purchases are not open during internal testing. Subscription management will be enabled after StoreKit is connected.";
+"plus.subscription.footer" = "Subscriptions renew automatically unless canceled. Manage or cancel your subscription in the App Store.";
+"plus.status.unavailable" = "Unable to verify membership";
+"plus.status.debug_active" = "Debug · Simulated Plus access";
+"plus.plan.monthly.display_price %@" = "%@ / month";
+"plus.plan.yearly.display_price %@" = "%@ / year";
+"plus.pricing.loading" = "Loading subscription options…";
+"plus.purchase.processing" = "Contacting the App Store";
+"plus.purchase.pending" = "Purchase pending approval or payment. Plus activates after it completes.";
+"plus.action.restore" = "Restore Purchases";
+"plus.action.retry" = "Try Again";
+"plus.restore.success" = "Your Plus subscription was restored.";
+"plus.restore.empty" = "No active Plus subscription was found for this Apple Account.";
+"plus.error.verification" = "The App Store transaction could not be verified. Try restoring purchases.";
+"plus.error.purchase" = "The purchase could not be completed. Try again later.";
+"plus.error.restricted" = "Purchases are restricted on this device.";
+"plus.error.restore" = "Purchases could not be restored. Try again later.";
+"plus.error.network" = "Could not reach the App Store. Check your connection and try again.";
 "plus.locked.icloud" = "Plus required for iCloud";
 "plus.locked.themes" = "Plus required for advanced themes";
 "mine.appearance.launchpad" = "Launchpad";
@@ -655,6 +694,18 @@
 "privacy.cache.offline_result" = "Offline preview: no cache, web data, or files were removed.";
 "mine.about.compatibility" = "Best Compatibility";
 "mine.about.feedback" = "Feedback";
+"mine.licenses.title" = "Third-Party Licenses";
+"mine.licenses.swift_packages" = "Swift packages";
+"mine.licenses.cocoapods" = "CocoaPods";
+"mine.licenses.native_components" = "Bundled components";
+"mine.licenses.version %@" = "Version %@";
+"mine.licenses.version_unverified" = "Version unverified";
+"mine.licenses.license %@" = "License %@";
+"mine.licenses.license_unverified" = "License unverified";
+"mine.licenses.first_party" = "Nastart-maintained source";
+"mine.licenses.resolved_only" = "Resolved package, excluded from the iOS build";
+"mine.licenses.unavailable" = "Third-party acknowledgements could not be loaded.";
+"mine.licenses.notice_unavailable" = "License text unavailable.";
 "mine.sign_out" = "Disconnect NAS";
 "mine.sign_out.footer" = "This removes the current NAS session from this device. Plus remains tied to your App Store purchase.";
 "mine.sign_out.confirm" = "Disconnect NAS?";
@@ -706,6 +757,36 @@
 "agent.pairing.section" = "Pair with Agent";
 "agent.pairing.footer" = "HTTP is allowed only for private LAN addresses. Use HTTPS for remote access. The Agent token stays in this device's Keychain.";
 "agent.pairing.success" = "Agent paired and verified";
+"agent.discovery.action" = "Find Agents on the local network";
+"agent.discovery.empty" = "No Agent found. Check that your phone and NAS are on the same network and the Agent is advertising, or enter its address below.";
+"agent.discovery.unavailable" = "Local discovery is unavailable. Check Nastart’s Local Network permission in Settings, or enter the address below.";
+"agent.scan.action" = "Scan Agent pairing QR code";
+"agent.scan.permission" = "Allow Camera access for Nastart in Settings, or enter the address and code below.";
+"agent.scan.unavailable" = "QR scanning is unavailable. Enter the Agent address and code below.";
+"agent.scan.invalid" = "This QR code does not contain a supported Nastart Agent pairing configuration. Scan the Agent’s pairing QR code or enter the details below.";
+"agent.install.title" = "Install Nastart Agent";
+"agent.install.brand" = "NAS brand";
+"agent.install.brand.synology" = "Synology";
+"agent.install.brand.linux" = "Generic Linux";
+"agent.install.spk.download" = "Download the Synology package";
+"agent.install.spk.download.detail" = "Save the .spk file. It is ready when the download finishes.";
+"agent.install.spk.link" = "Download Nastart Agent SPK";
+"agent.install.spk.apply" = "Install in Package Center";
+"agent.install.spk.apply.detail" = "Make sure Container Manager is installed. In Package Center, choose Manual Install and select the SPK. Wait for Nastart Agent to appear under Installed.";
+"agent.install.spk.check" = "Confirm the package is running";
+"agent.install.spk.check.detail" = "Check that Package Center reports Running. Use show-config in the Agent container to view the current pairing code or QR code.";
+"agent.install.ssh.title" = "Connect over SSH";
+"agent.install.qnap.ssh" = "Enable SSH under Control Panel → Network & File Services → Telnet/SSH. Sign in as a NAS administrator and wait for the shell prompt.";
+"agent.install.truenas.ssh" = "Enable SSH in System Settings → Services on TrueNAS SCALE. Sign in to the Linux host with an administrator account and wait for the shell prompt.";
+"agent.install.unraid.ssh" = "Enable SSH under Settings → Management Access. Sign in to the Unraid host as an administrator and wait for the shell prompt.";
+"agent.install.linux.ssh" = "Sign in to the Linux host over SSH with an account that can use Docker or sudo. Start once you see the shell prompt.";
+"agent.install.command.title" = "Run the installation command";
+"agent.install.command.detail" = "Paste the command into the SSH terminal. Installation is ready when the script reports that the Agent passed its HTTPS check.";
+"agent.install.command.copy" = "Copy installation command";
+"agent.install.command.copied" = "Command copied";
+"agent.install.result.title" = "View the pairing details";
+"agent.install.result.detail" = "Run the show-config command printed by the installer. Use your NAS LAN address. Continue once the address and current pairing code or QR code are visible.";
+"agent.install.done" = "Installed. Continue to pairing";
 "agent.desktop_ssh.section" = "Install from Mac over SSH";
 "agent.desktop_ssh.footer" = "Run the command from this repository on your Mac. OpenSSH verifies and saves the NAS host key before deployment.";
 "agent.mobile_ssh.title" = "Install over SSH from This Device";
@@ -896,7 +977,7 @@
 "diagnostics.snapshot.started" = "Started NAS snapshot";
 "diagnostics.snapshot.initial_timeout" = "Initial NAS data load timed out; entering basic mode first";
 "diagnostics.snapshot.completed" = "NAS snapshot loaded";
-"diagnostics.certificate.pin_rotated" = "Trusted HTTPS certificate fingerprint updated";
+"diagnostics.certificate.pin_mismatch" = "Connection rejected because the trusted HTTPS certificate changed";
 "diagnostics.package.status_summary" = "Package status parsing completed";
 "diagnostics.refresh.applied" = "Refresh snapshot applied";
 "diagnostics.refresh.inventory_preserved" = "Incomplete refresh kept existing services";
@@ -910,6 +991,7 @@
 "diagnostics.files.preview_download_succeeded" = "In-app file preview became ready";
 "diagnostics.files.preview_download_failed" = "In-app file preview preparation failed";
 "diagnostics.files.preview_stream_started" = "DSM media streaming started";
+"diagnostics.files.thumbnail_response" = "DSM video thumbnail response";
 "diagnostics.media.probe_started" = "Media response check started";
 "diagnostics.media.probe_succeeded" = "Media response check passed";
 "diagnostics.media.probe_invalid_response" = "Media URL returned non-media content";
@@ -920,6 +1002,8 @@
 "diagnostics.media.seek_requested" = "Player seek requested";
 "diagnostics.media.seek_ready" = "Player recovered after seeking";
 "diagnostics.media.brightness_changed" = "Player brightness changed";
+"diagnostics.media.volume_changed" = "Player volume changed";
+"diagnostics.media.picture_mode_changed" = "Player aspect ratio changed";
 "diagnostics.media.buffer_recovered" = "Player recovered from buffering";
 "diagnostics.media.player_failed" = "Built-in player failed to load or decode";
 "diagnostics.media.player_state" = "Built-in player state changed";
@@ -1086,11 +1170,38 @@
 "mine.privacy.reset_certificates_hint" = "Saved self-signed certificate fingerprints were cleared. Nastart will trust and save the next certificate presented by each server.";
 
 "player.timeline" = "Playback position";
-"player.picture_mode" = "Picture mode";
-"player.picture_fit" = "Fit to screen";
-"player.picture_fill" = "Fill and crop";
-"player.picture_fill_hint" = "Fill preserves the aspect ratio and crops content outside the screen.";
-"player.gesture_hint" = "Tap to show or hide controls. Double-tap to pause or play. Drag horizontally to preview a time, then release to seek.";
+"player.picture_mode" = "Aspect ratio";
+"player.picture_fit" = "Fit";
+"player.picture_fill" = "Fill";
+"player.picture_stretch" = "Stretch";
+"player.picture_fit_hint" = "Preserve aspect ratio and show the entire frame.";
+"player.picture_fill_hint" = "Preserve aspect ratio and fill the screen, cropping overflow.";
+"player.picture_stretch_hint" = "Stretch the video to fill the screen without preserving aspect ratio.";
+"player.sleep_timer" = "Sleep Timer";
+"player.sleep_timer.off" = "Off";
+"player.sleep_timer.after_current" = "Stop after current";
+"player.sleep_timer.minutes" = "%d min";
+"action.reset" = "Reset";
+"player.subtitles.tab.tracks" = "Tracks";
+"player.subtitles.tab.tuning" = "Appearance & Sync";
+"player.subtitles.size" = "Subtitle size";
+"player.subtitles.size.small" = "Small";
+"player.subtitles.size.standard" = "Standard";
+"player.subtitles.size.large" = "Large";
+"player.subtitles.size.extra_large" = "Extra large";
+"player.subtitles.position" = "Vertical position";
+"player.subtitles.position.standard" = "Standard";
+"player.subtitles.position.up %lld" = "Up %lld%%";
+"player.subtitles.position.down %lld" = "Down %lld%%";
+"player.subtitles.position.lower" = "Lower";
+"player.subtitles.position.raise" = "Raise";
+"player.subtitles.delay" = "Subtitle timing";
+"player.subtitles.delay.sync" = "In sync";
+"player.subtitles.delay.earlier %0.1f" = "%.1f s earlier";
+"player.subtitles.delay.later %0.1f" = "%.1f s later";
+"player.subtitles.delay.step_earlier" = "-0.5s Earlier";
+"player.subtitles.delay.step_later" = "+0.5s Later";
+"player.gesture_hint" = "Tap to show or hide controls. Double-tap left or right to seek 10s. Drag vertically on the left for brightness, right for volume, or horizontally to seek.";
 "player.diagnostics" = "Playback diagnostics";
 
 "player.architecture.title" = "Playback architecture";
@@ -1123,6 +1234,11 @@
 "audio.player.speed" = "Playback speed";
 
 "audio.player.lyrics" = "Lyrics";
+"audio.player.lyrics_provider" = "Lyrics from LRCLIB.net";
+"audio.player.no_lyrics" = "No lyrics";
+"audio.player.credit.lyricist %@" = "Lyrics by %@";
+"audio.player.credit.composer %@" = "Music by %@";
+"audio.player.credit.arranger %@" = "Arranged by %@";
 
 "audio.player.artwork" = "Artwork";
 
@@ -1213,7 +1329,7 @@
 "help.remote.keyboard.body" = "After selecting a text field and opening the Apple TV system keyboard, you can type using the Apple TV keyboard notification on iPhone. The notification is provided by the system; remote text entry remains available.";
 
 /* Shared Plus overview; purchase availability is unchanged. */
-"plus.overview.unavailable_status" = "Membership not yet available";
+"plus.overview.unavailable_status" = "Unable to verify membership";
 "plus.overview.intro" = "More room for your devices, services and everyday management.";
 "plus.overview.purchase_title" = "Purchases are not available yet";
 "plus.overview.purchase_detail" = "Purchases and restoration are not available in this version. Pricing and purchase options will appear when they become available.";
@@ -1228,6 +1344,7 @@
 
 /* Shared privacy scope and certificate reset confirmation. */
 "privacy.summary.title" = "Data storage";
+"mine.privacy.policy" = "Privacy Policy";
 "privacy.summary.credentials.title" = "Sign-in credentials";
 "privacy.summary.credentials.detail" = "Stored in the system keychain on this device";
 "privacy.summary.local.title" = "On-device content";
@@ -1687,3 +1804,43 @@
 "主演：%@" = "Starring: %@";
 "继续观看" = "Continue Watching";
 "从头播放" = "Play from Beginning";
+
+"emby.authorization" = "Authorization";
+"emby.password" = "Password";
+"emby.api_key" = "API Key";
+"emby.select_user" = "Choose a user";
+"emby.load_users" = "Load users";
+"emby.user" = "User";
+"emby.connect" = "Connect";
+"emby.disconnect" = "Disconnect";
+"emby.libraries" = "Libraries";
+"emby.continue" = "Continue Watching";
+"emby.load_more" = "Load more";
+"emby.empty" = "No videos or folders";
+"emby.play" = "Play";
+"emby.from_beginning" = "Play from Beginning";
+"emby.error.wrong_server" = "This address could not be verified as the expected Emby server.";
+"emby.error.authorization" = "Emby refused authorization. Check the password or API key and the selected user's access.";
+"emby.error.connection" = "Emby could not be reached or returned an invalid response.";
+"emby.error.playback" = "Emby could not provide a playable stream.";
+"emby.playback.report_failed" = "Emby playback check-in failed";
+"可返回存储与媒体，从影音媒体库添加 Emby 连接。" = "Go back to Storage & Media and add an Emby connection from Media Library.";
+
+"player.queue.previous" = "Previous Track";
+"player.queue.next" = "Next Track";
+"player.queue.title" = "Now Playing Queue";
+"player.queue.repeat" = "Repeat";
+"player.queue.repeat.off" = "Off";
+"player.queue.repeat.all" = "Repeat All";
+"player.queue.repeat.one" = "Repeat One";
+"player.queue.shuffle" = "Shuffle";
+"player.queue.remove" = "Remove";
+"player.queue.clear" = "Clear Queue";
+
+"audio.player.minimize" = "Minimize Player";
+"audio.player.mini.expand %@" = "Open Now Playing, %@";
+"audio.player.mini.close" = "Stop and Close Player";
+"devices.files.truncated" = "Showing the first 25,000 items in this folder. Narrow down with search or subfolders.";
+"devices.diagnosis.unreachable" = "Unreachable";
+"devices.diagnosis.checking" = "Checking";
+"diagnostics.route.lan_pruned_off_wifi" = "Cleared cached LAN route after leaving local Wi-Fi";

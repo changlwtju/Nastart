@@ -138,6 +138,7 @@
 "media.library.description" = "浏览服务资源库后，可在 Nastart 中播放直链媒体，也可交给其他播放器。";
 "media.library.sections" = "资源库";
 "media.continue.title" = "继续观看";
+"audio.player.continue" = "继续播放";
 "media.movies.title" = "电影";
 "media.albums.title" = "专辑";
 "media.search.title" = "搜索资源库";
@@ -154,6 +155,10 @@
 "connect.title" = "连接 NAS";
 "connect.subtitle" = "自动发现局域网 NAS，或输入域名与 IP 地址。Nastart 会根据当前网络选择合适的访问链路。";
 "connect.section.target" = "NAS 地址";
+"connect.section.quick_import" = "快速导入";
+"connect.quick_import.hint" = "局域网扫描、扫码或配对码导入；手动输入地址时会在下方实时预览完整链接。";
+"connect.preview.address" = "访问地址";
+"connect.section.advanced" = "高级选项";
 "connect.section.route" = "连接方式";
 "connect.section.account" = "登录信息";
 "connect.section.security" = "安全与保存";
@@ -193,7 +198,7 @@
 "connect.remember.account" = "记住用户名";
 "connect.remember.filled" = "记住填写内容";
 "connect.remember.password" = "记住密码";
-"connect.remember.hint" = "密码只保存在系统钥匙串中；关闭保存密码会移除自动登录凭据。";
+"connect.remember.hint" = "密码只保存在系统钥匙串中。关闭「记住密码」后，连接成功时才会移除已有的 DSM 自动登录凭据。";
 "connect.scan.title" = "局域网发现";
 "connect.scan.card_hint" = "搜索当前 Wi-Fi 中可用的 DSM";
 "connect.scan.description" = "局域网发现会验证 DSM 的实际协议和端口；HTTP 与 HTTPS 均可用时优先显示 HTTPS。";
@@ -431,7 +436,9 @@
 "manual.service.delete.confirm" = "删除这个手动服务？";
 "launchpad.services.manage" = "管理启动页服务";
 "launchpad.services.visible" = "启动页显示";
+"launchpad.services.manually_hidden" = "已手动隐藏";
 "launchpad.services.hidden" = "已隐藏服务";
+"launchpad.visibility.manually_hidden_badge" = "已手动隐藏";
 "launchpad.services.search" = "搜索已识别服务";
 "launchpad.services.reset" = "恢复推荐显示";
 "launchpad.services.footer" = "启动台默认显示已确认有用户操作价值的入口：NAS 核心控制、媒体/下载服务，以及已识别且可访问的 Web 界面。系统、内部和未知服务默认隐藏，但可在这里手动启用。";
@@ -441,9 +448,18 @@
 "launchpad.visibility.reason.core_nas" = "NAS 核心入口";
 "launchpad.visibility.reason.synology_app" = "推荐套件";
 "launchpad.visibility.reason.web_ui" = "已识别 Web UI";
+"launchpad.visibility.reason.sniffed_web_ui" = "自动嗅探 · Web";
 "launchpad.visibility.reason.no_endpoint" = "无可访问入口";
 "launchpad.visibility.reason.manual" = "手动添加";
 "launchpad.visibility.reason.system_unknown" = "系统或未知服务";
+"launchpad.other_services.title" = "其他已发现服务与容器";
+"launchpad.other_services.subtitle" = "未识别网页、后端组件或已停止项目 (%d)";
+"launchpad.other_services.subtitle_with_manual" = "含 %d 项已手动隐藏及 %d 项未识别/后端/已停止项目";
+"launchpad.other_services.pin" = "置顶显示";
+"launchpad.service.sniffed_badge" = "自动嗅探";
+"launchpad.service.sniffed_title_label" = "网页标题";
+"service.action.copy_fingerprint" = "复制脱敏适配指纹";
+"service.action.fingerprint_copied" = "已复制脱敏服务指纹";
 "launchpad.service.hidden" = "服务已从启动页隐藏";
 "launchpad.service.shown" = "服务已显示在启动页";
 "launchpad.empty.title" = "启动页暂无服务";
@@ -475,11 +491,15 @@
 "tasks.watch.status.not_configured" = "未配置";
 "tasks.watch.status.connected" = "已连接";
 "tasks.watch.status.not_connected" = "未连接";
+"tasks.watch.status.not_paired" = "未配对";
+"tasks.watch.status.stale" = "待刷新";
 "tasks.watch.status.unknown" = "未知";
 "tasks.watch.certificate.days" = "剩余 %lld 天";
 "tasks.watch.certificate.detail_unknown" = "暂时无法读取证书详情";
 "tasks.watch.domain.detail_unknown" = "尚未配置主域名";
 "tasks.watch.agent.detail" = "配对 Agent 后可监测状态";
+"tasks.watch.agent.detail_unpaired" = "每台设备需单独配对，点击前往配对 Agent";
+"tasks.watch.agent.detail_disconnected" = "%@ · 连接异常，请在设备页重新配对或刷新";
 "task.cert.title" = "证书 19 天后到期";
 "task.cert.subtitle" = "当前 NAS · 建议续期";
 "task.domain.title" = "域名 42 天后续费";
@@ -498,6 +518,8 @@
 "reminder.kind.certificate" = "证书";
 "reminder.kind.domain" = "域名";
 "reminder.kind.service" = "服务";
+"tasks.watch.title.agent" = "Agent 配对";
+"tasks.watch.title.storage" = "存储空间";
 "reminder.kind.subscription" = "订阅";
 "reminder.section.basic" = "基础";
 "reminder.title.placeholder" = "提醒标题";
@@ -505,6 +527,7 @@
 "reminder.section.notify" = "通知";
 "reminder.days_before" = "提前提醒";
 "reminder.days_value %lld" = "%lld 天";
+"reminder.days_same_day" = "当天提醒（60 秒后试触）";
 "reminder.save" = "保存提醒";
 "reminder.create.title" = "新建提醒";
 "reminder.default.certificate.title" = "检查 NAS 证书";
@@ -531,7 +554,7 @@
 "mine.sync.title" = "iCloud 同步";
 "mine.privacy.title" = "隐私与安全";
 "plus.description" = "Plus 保持 Nastart 本地优先，同时解锁最适合跨设备延续体验的能力。";
-"plus.pricing" = "内测预览";
+"plus.pricing" = "选择订阅方案";
 "plus.plan.monthly" = "月度会员";
 "plus.plan.monthly.price" = "¥8 / 月";
 "plus.plan.monthly.detail" = "按月续订，随时可取消";
@@ -539,7 +562,7 @@
 "plus.plan.yearly.price" = "¥58 / 年";
 "plus.plan.yearly.detail" = "相较月付节省约 40%";
 "plus.plan.yearly.badge" = "推荐";
-"plus.pricing.note" = "当前价格仅作为产品预览，正式购买将在接入 StoreKit 后开放。";
+"plus.pricing.note" = "价格以当前 App Store 地区显示为准。";
 "plus.includes" = "包含";
 "plus.feature.cards" = "更多启动台卡片";
 "plus.feature.icloud" = "跨设备 iCloud 同步";
@@ -548,9 +571,25 @@
 "plus.status.free" = "免费版";
 "plus.status.active" = "Plus 已开通";
 "plus.status.expired" = "Plus 已过期";
-"plus.purchase.unavailable" = "内测期间暂未开放购买";
+"plus.purchase.unavailable" = "暂时无法加载订阅方案，请稍后重试。";
 "plus.action.manage" = "管理订阅";
-"plus.subscription.footer" = "内测期间暂未开放购买；接入 StoreKit 后会开放订阅管理。";
+"plus.subscription.footer" = "订阅将在取消前自动续订。可在 App Store 管理或取消订阅。";
+"plus.status.unavailable" = "暂时无法验证会员状态";
+"plus.status.debug_active" = "调试模式 · 模拟 Plus 权益";
+"plus.plan.monthly.display_price %@" = "%@ / 月";
+"plus.plan.yearly.display_price %@" = "%@ / 年";
+"plus.pricing.loading" = "正在加载订阅方案…";
+"plus.purchase.processing" = "正在连接 App Store";
+"plus.purchase.pending" = "购买正在等待批准或付款，完成后将开通 Plus。";
+"plus.action.restore" = "恢复购买";
+"plus.action.retry" = "重试";
+"plus.restore.success" = "已恢复 Plus 订阅。";
+"plus.restore.empty" = "此 Apple 账户没有可恢复的有效 Plus 订阅。";
+"plus.error.verification" = "App Store 交易验证失败，请尝试恢复购买。";
+"plus.error.purchase" = "无法完成购买，请稍后重试。";
+"plus.error.restricted" = "此设备限制了购买。";
+"plus.error.restore" = "无法恢复购买，请稍后重试。";
+"plus.error.network" = "无法连接 App Store，请检查网络后重试。";
 "plus.locked.icloud" = "iCloud 需要 Plus";
 "plus.locked.themes" = "高级主题需要 Plus";
 "mine.appearance.launchpad" = "启动台";
@@ -655,6 +694,18 @@
 "privacy.cache.offline_result" = "离线预览：未清理任何缓存、网页数据或文件。";
 "mine.about.compatibility" = "最佳兼容";
 "mine.about.feedback" = "反馈";
+"mine.licenses.title" = "第三方许可与致谢";
+"mine.licenses.swift_packages" = "Swift 软件包";
+"mine.licenses.cocoapods" = "CocoaPods";
+"mine.licenses.native_components" = "内嵌组件";
+"mine.licenses.version %@" = "版本 %@";
+"mine.licenses.version_unverified" = "版本待核实";
+"mine.licenses.license %@" = "许可 %@";
+"mine.licenses.license_unverified" = "许可待核实";
+"mine.licenses.first_party" = "Nastart 自有源码";
+"mine.licenses.resolved_only" = "已解析，未进入 iOS 构建";
+"mine.licenses.unavailable" = "无法加载第三方致谢。";
+"mine.licenses.notice_unavailable" = "许可正文暂不可用。";
 "mine.sign_out" = "断开 NAS";
 "mine.sign_out.footer" = "这只会移除本设备上的 NAS 会话。Plus 仍然绑定你的 App Store 购买记录。";
 "mine.sign_out.confirm" = "断开 NAS？";
@@ -706,6 +757,36 @@
 "agent.pairing.section" = "与 Agent 配对";
 "agent.pairing.footer" = "HTTP 仅允许用于局域网私有地址；远程访问必须使用 HTTPS。Agent 令牌只保存在本机钥匙串中。";
 "agent.pairing.success" = "Agent 已配对并验证";
+"agent.discovery.action" = "发现局域网 Agent";
+"agent.discovery.empty" = "未发现 Agent。请确认手机与 NAS 在同一局域网，且 Agent 已开启广播，也可以在下方手动输入地址。";
+"agent.discovery.unavailable" = "局域网发现暂不可用。请在设置中检查 Nastart 的本地网络权限，或在下方手动输入地址。";
+"agent.scan.action" = "扫描 Agent 配对二维码";
+"agent.scan.permission" = "请在设置中允许 Nastart 使用相机，或在下方手动输入地址和配对码。";
+"agent.scan.unavailable" = "扫码暂不可用，可在下方手动输入 Agent 地址和配对码。";
+"agent.scan.invalid" = "无法识别此 Nastart Agent 配对二维码。请扫描 Agent 的配对二维码，或在下方手动输入。";
+"agent.install.title" = "安装 Nastart Agent";
+"agent.install.brand" = "NAS 品牌";
+"agent.install.brand.synology" = "群晖 Synology";
+"agent.install.brand.linux" = "通用 Linux";
+"agent.install.spk.download" = "下载群晖安装包";
+"agent.install.spk.download.detail" = "下载完成后，确认本地有一个 .spk 文件。";
+"agent.install.spk.link" = "下载 Nastart Agent SPK";
+"agent.install.spk.apply" = "在套件中心手动安装";
+"agent.install.spk.apply.detail" = "确认已安装 Container Manager。在套件中心点「手动安装」并选择 SPK，等 Nastart Agent 出现在「已安装」列表中。";
+"agent.install.spk.check" = "确认套件已运行";
+"agent.install.spk.check.detail" = "套件中心显示「运行中」即安装完成。在 Agent 容器中运行 show-config 命令，查看当前配对码或二维码。";
+"agent.install.ssh.title" = "通过 SSH 连接 NAS";
+"agent.install.qnap.ssh" = "在「控制台 → 网络和文件服务 → Telnet/SSH」启用 SSH。用 NAS 管理员账号登录，看到终端提示符即可。";
+"agent.install.truenas.ssh" = "在 TrueNAS SCALE 的「系统设置 → 服务」启用 SSH。用管理员账号登录 Linux 主机，看到终端提示符即可。";
+"agent.install.unraid.ssh" = "在「设置 → 管理访问」启用 SSH。登录 Unraid 主机，看到终端提示符即可。";
+"agent.install.linux.ssh" = "用可操作 Docker 或 sudo 的账号登录 Linux 主机。看到终端提示符后即可执行安装。";
+"agent.install.command.title" = "执行安装命令";
+"agent.install.command.detail" = "将命令粘贴到 SSH 终端。脚本打印「已通过 HTTPS 自检」后，Agent 就可以配对。";
+"agent.install.command.copy" = "复制安装命令";
+"agent.install.command.copied" = "安装命令已复制";
+"agent.install.result.title" = "查看配对信息";
+"agent.install.result.detail" = "执行脚本输出的 show-config 命令，将示例地址换成 NAS 局域网地址。看到地址与配对码或二维码后，继续配对。";
+"agent.install.done" = "我装好了，去配对";
 "agent.desktop_ssh.section" = "从 Mac 通过 SSH 安装";
 "agent.desktop_ssh.footer" = "请在 Mac 上从本项目运行该命令。OpenSSH 会先验证并保存 NAS 主机密钥，再执行部署。";
 "agent.mobile_ssh.title" = "从本机通过 SSH 安装";
@@ -896,7 +977,7 @@
 "diagnostics.snapshot.started" = "开始读取 NAS 快照";
 "diagnostics.snapshot.initial_timeout" = "首次 NAS 数据读取超时，已先进入基础模式";
 "diagnostics.snapshot.completed" = "NAS 快照读取完成";
-"diagnostics.certificate.pin_rotated" = "已更新受信任 HTTPS 证书指纹";
+"diagnostics.certificate.pin_mismatch" = "受信任的 HTTPS 证书已变化，连接被拒绝";
 "diagnostics.package.status_summary" = "套件状态解析完成";
 "diagnostics.refresh.applied" = "刷新快照已应用";
 "diagnostics.refresh.inventory_preserved" = "刷新数据不完整，已保留原服务";
@@ -910,6 +991,7 @@
 "diagnostics.files.preview_download_succeeded" = "App 内文件预览准备完成";
 "diagnostics.files.preview_download_failed" = "App 内文件预览准备失败";
 "diagnostics.files.preview_stream_started" = "开始流式播放 DSM 媒体文件";
+"diagnostics.files.thumbnail_response" = "DSM 视频缩略图响应";
 "diagnostics.media.probe_started" = "开始检查媒体响应";
 "diagnostics.media.probe_succeeded" = "媒体响应检查通过";
 "diagnostics.media.probe_invalid_response" = "媒体地址返回了非媒体内容";
@@ -920,6 +1002,8 @@
 "diagnostics.media.seek_requested" = "播放器已请求快进或回退";
 "diagnostics.media.seek_ready" = "播放器快进回退后已恢复";
 "diagnostics.media.brightness_changed" = "播放器亮度已调整";
+"diagnostics.media.volume_changed" = "播放器音量已调整";
+"diagnostics.media.picture_mode_changed" = "播放器画面比例已切换";
 "diagnostics.media.buffer_recovered" = "播放器已从缓冲中恢复";
 "diagnostics.media.player_failed" = "内置播放器解码或加载失败";
 "diagnostics.media.player_state" = "内置播放器状态变化";
@@ -1086,11 +1170,38 @@
 "mine.privacy.reset_certificates_hint" = "已清除保存的自签名证书指纹。下次连接各服务器时，Nastart 将重新信任并记录其证书。";
 
 "player.timeline" = "播放进度";
-"player.picture_mode" = "画面显示";
-"player.picture_fit" = "适应屏幕";
-"player.picture_fill" = "裁剪铺满";
-"player.picture_fill_hint" = "裁剪铺满保持画面比例，会裁掉屏幕之外的部分内容。";
-"player.gesture_hint" = "单击显示或隐藏控制栏；双击暂停或继续；横向滑动预览时间，松手后跳转。";
+"player.picture_mode" = "画面比例";
+"player.picture_fit" = "适应";
+"player.picture_fill" = "填充";
+"player.picture_stretch" = "拉伸";
+"player.picture_fit_hint" = "保持原始比例完整显示，屏幕边缘可能留黑边。";
+"player.picture_fill_hint" = "保持原始比例铺满屏幕，会裁掉屏幕之外的部分画面。";
+"player.picture_stretch_hint" = "拉伸画面至填满屏幕，会改变原始宽高比。";
+"player.sleep_timer" = "睡眠定时";
+"player.sleep_timer.off" = "关闭";
+"player.sleep_timer.after_current" = "播完当前后停止";
+"player.sleep_timer.minutes" = "%d 分钟";
+"action.reset" = "重置";
+"player.subtitles.tab.tracks" = "轨道";
+"player.subtitles.tab.tuning" = "样式与微调";
+"player.subtitles.size" = "字幕大小";
+"player.subtitles.size.small" = "偏小";
+"player.subtitles.size.standard" = "标准";
+"player.subtitles.size.large" = "放大";
+"player.subtitles.size.extra_large" = "特大";
+"player.subtitles.position" = "垂直位置";
+"player.subtitles.position.standard" = "标准";
+"player.subtitles.position.up %lld" = "上移 %lld%%";
+"player.subtitles.position.down %lld" = "下移 %lld%%";
+"player.subtitles.position.lower" = "下移";
+"player.subtitles.position.raise" = "上移";
+"player.subtitles.delay" = "时间微调";
+"player.subtitles.delay.sync" = "同步";
+"player.subtitles.delay.earlier %0.1f" = "提前 %.1f 秒";
+"player.subtitles.delay.later %0.1f" = "延后 %.1f 秒";
+"player.subtitles.delay.step_earlier" = "提前 0.5s";
+"player.subtitles.delay.step_later" = "延后 0.5s";
+"player.gesture_hint" = "单击显示或隐藏控制栏；双击左/右半屏快退或快进 10 秒；左滑亮度、右滑音量、横滑定位进度。";
 "player.diagnostics" = "播放诊断";
 
 "player.architecture.title" = "播放架构";
@@ -1123,6 +1234,11 @@
 "audio.player.speed" = "播放速度";
 
 "audio.player.lyrics" = "歌词";
+"audio.player.lyrics_provider" = "歌词来自 LRCLIB.net";
+"audio.player.no_lyrics" = "暂无歌词";
+"audio.player.credit.lyricist %@" = "作词 %@";
+"audio.player.credit.composer %@" = "作曲 %@";
+"audio.player.credit.arranger %@" = "编曲 %@";
 
 "audio.player.artwork" = "封面";
 
@@ -1213,7 +1329,7 @@
 "help.remote.keyboard.body" = "选中输入框并进入 Apple TV 系统键盘后，可使用 iPhone 的 Apple TV 键盘通知输入。通知由系统提供，电视仍保留遥控器输入方式。";
 
 /* Shared Plus overview; purchase availability is unchanged. */
-"plus.overview.unavailable_status" = "会员暂未开放";
+"plus.overview.unavailable_status" = "暂时无法验证会员状态";
 "plus.overview.intro" = "为常用的设备、服务与日常管理，留出更多可能。";
 "plus.overview.purchase_title" = "购买暂未开放";
 "plus.overview.purchase_detail" = "当前版本尚未开放购买与恢复。正式价格和购买方式将在开放时展示。";
@@ -1228,6 +1344,7 @@
 
 /* Shared privacy scope and certificate reset confirmation. */
 "privacy.summary.title" = "数据保存";
+"mine.privacy.policy" = "隐私政策";
 "privacy.summary.credentials.title" = "登录凭据";
 "privacy.summary.credentials.detail" = "保存在当前设备的系统钥匙串中";
 "privacy.summary.local.title" = "本机内容";
@@ -1275,3 +1392,42 @@
 "devices.files.show_system" = "显示系统文件夹";
 "connect.trust_self_signed.public_warning" = "这是公网地址，跳过验证后密码可能被截获。证书有效时请关闭。";
 "data.refresh.cache_cleared" = "缓存已清理";
+
+"emby.authorization" = "授权方式";
+"emby.password" = "密码";
+"emby.api_key" = "API 密钥";
+"emby.select_user" = "选择用户";
+"emby.load_users" = "读取用户";
+"emby.user" = "用户";
+"emby.connect" = "连接";
+"emby.disconnect" = "断开连接";
+"emby.libraries" = "媒体库";
+"emby.continue" = "继续观看";
+"emby.load_more" = "加载更多";
+"emby.empty" = "暂无视频或文件夹";
+"emby.play" = "播放";
+"emby.from_beginning" = "从头播放";
+"emby.error.wrong_server" = "无法确认此地址对应的 Emby 服务器。";
+"emby.error.authorization" = "Emby 拒绝授权，请检查密码、API 密钥或所选用户权限。";
+"emby.error.connection" = "无法连接 Emby，或服务器返回了无效响应。";
+"emby.error.playback" = "Emby 未返回可播放的视频流。";
+"emby.playback.report_failed" = "Emby 播放进度上报失败";
+
+"player.queue.previous" = "上一曲";
+"player.queue.next" = "下一曲";
+"player.queue.title" = "正在播放列表";
+"player.queue.repeat" = "循环模式";
+"player.queue.repeat.off" = "关闭";
+"player.queue.repeat.all" = "全部循环";
+"player.queue.repeat.one" = "单曲循环";
+"player.queue.shuffle" = "随机播放";
+"player.queue.remove" = "删除";
+"player.queue.clear" = "清空";
+
+"audio.player.minimize" = "收起播放器";
+"audio.player.mini.expand %@" = "展开正在播放：%@";
+"audio.player.mini.close" = "停止并关闭播放器";
+"devices.files.truncated" = "此文件夹条目过多，当前仅展示前 25,000 项，建议进入子目录或使用搜索筛选。";
+"devices.diagnosis.unreachable" = "不可达";
+"devices.diagnosis.checking" = "检查中";
+"diagnostics.route.lan_pruned_off_wifi" = "已离开局域网 Wi-Fi，已清除缓存的内网地址";

@@ -1934,7 +1934,7 @@ enum PlaybackPlanningPolicy {
             return fileExtensionHint == "m3u8" ? .localHLS : .localRangeProxy
         }
         if fileExtensionHint == "m3u8" {
-            return sourceKind == .jellyfin ? .serverHLS : .directHTTP
+            return sourceKind == .jellyfin || sourceKind == .emby ? .serverHLS : .directHTTP
         }
         return .directHTTP
     }
@@ -1946,7 +1946,9 @@ enum PlaybackPlanningPolicy {
     ) -> PlaybackMethod {
         switch routeKind {
         case .serverHLS:
-            return sourceKind == .jellyfin ? .serverTranscode : .directStream
+            return sourceKind == .jellyfin || sourceKind == .emby ? .serverTranscode : .directStream
+        case .localHLS where sourceKind == .emby:
+            return .serverTranscode
         case .localHLS, .remuxedHLS:
             return .localRemux
         case .directHTTP, .localRangeProxy, .localFile:

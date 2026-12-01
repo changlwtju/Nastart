@@ -19,12 +19,22 @@ struct MineView: View {
                                 NastartSettingsItemLabel(destination: destination)
                                 Spacer(minLength: 8)
                                 if destination == .plus && entitlementStore.hasPlus {
-                                    Text(LocalizedStringKey(entitlementStore.plusStatus.titleKey))
+                                    Text(LocalizedStringKey(entitlementStore.isDebugPlusActive
+                                         ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey))
                                         .font(.caption).foregroundStyle(AppTheme.accent).lineLimit(1)
                                 }
                             }
                         }.accessibilityIdentifier("mine.settings." + destination.rawValue)
                     }
+                    NavigationLink {
+                        ThirdPartyAcknowledgementsView()
+                    } label: {
+                        NastartSettingsItemLabel(
+                            titleKey: "mine.licenses.title",
+                            fallback: "第三方许可与致谢",
+                            symbol: "doc.text"
+                        )
+                    }.accessibilityIdentifier("mine.settings.licenses")
                 } header: {
                     Text("mine.section.settings")
                 }.nastartListSection()
@@ -144,14 +154,21 @@ private struct PlusView: View {
         case .free: return .free
         case .active: return .active
         case .expired: return .expired
+        case .unavailable: return .unavailable
         }
     }
     var body: some View {
         ScrollView {
-            NastartPlusOverview(membership: membership, surface: AnyView(NastartSurfaceBackground()))
+            NastartPlusOverview(membership: membership, surface: AnyView(NastartSurfaceBackground()),
+                                subscriptionStore: entitlementStore)
                 .padding(16).padding(.bottom, 12)
         }.background { NastartThemeBackground() }.nastartReadableWidth().nastartPageTheme()
             .navigationTitle("mine.plus.title").navigationBarTitleDisplayMode(.inline)
+            .task {
+                async let catalog: Void = entitlementStore.loadProducts()
+                await entitlementStore.refreshEntitlements()
+                await catalog
+            }
     }
 }
 
@@ -893,7 +910,8 @@ private struct PrivacySecurityView: View {
 
     var body: some View {
         Form {
-            Section { NastartPrivacyDataRows() } header: { Text("privacy.summary.title") }.nastartListSection()
+            Section { NastartPrivacyDataRows(showsPolicyLink: true) }
+                header: { Text("privacy.summary.title") }.nastartListSection()
             Section {
                 NavigationLink {
                     KeychainSettingsView()
@@ -967,11 +985,13 @@ private struct PrivacySecurityView: View {
 }
 
 private extension PrivacyCacheCleaner {
-    /// 正式清理步骤，顺序与以往一致：快照 → URLCache → 临时文件 → 网页数据。
+    /// 清理快照、文件缩略图、在线歌词、URLCache、临时文件和网页数据。
     @MainActor
     static func live(dataStore: AppDataStore) -> PrivacyCacheCleaner {
         PrivacyCacheCleaner(steps: [
             Step(name: "snapshot") { dataStore.clearCachedSnapshot() },
+            Step(name: "fileThumbnails") { try await FileThumbnailCache.shared.clear() },
+            Step(name: "audioLyrics") { try await AudioLyricsCache.shared.clear() },
             Step(name: "urlCache") { URLCache.shared.removeAllCachedResponses() },
             Step(name: "temporaryFiles") {
                 try PrivacyCacheCleaner.removeTemporaryDirectories(

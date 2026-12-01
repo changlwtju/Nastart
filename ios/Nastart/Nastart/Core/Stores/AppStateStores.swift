@@ -1,9 +1,12 @@
 import Foundation
 import Combine
 import CryptoKit
+import NetworkMedia
 import Security
 import UserNotifications
 import Darwin
+import StoreKit
+import UIKit
 
 enum DSMURLBuilder {
     static func url(baseURL: URL, appending path: String) -> URL? {
@@ -17,17 +20,28 @@ enum DSMURLBuilder {
         components.fragment = nil
         return components.url
     }
+
+    static func formEncodedQuery(_ items: [URLQueryItem]) -> String? {
+        var components = URLComponents()
+        components.queryItems = items
+        // DSM uses form decoding for both GET queries and POST bodies.
+        return components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    }
 }
 
-final class CertificatePinStore {
+final class CertificatePinStore: @unchecked Sendable {
     static let shared = CertificatePinStore()
 
-    private let service = "com.nastart.app.certificate-pins"
-    private let certificateService = "com.nastart.app.trusted-certificates"
+    private let service: String
+    private let certificateService: String
     private let account = "trusted-hosts"
     private let lock = NSLock()
+    private var untrustedTargets: Set<String> = []
 
-    private init() {}
+    init(servicePrefix: String = "com.nastart.app") {
+        service = servicePrefix + ".certificate-pins"
+        certificateService = servicePrefix + ".trusted-certificates"
+    }
 
     func credential(
         for challenge: URLAuthenticationChallenge,
@@ -44,40 +58,79 @@ final class CertificatePinStore {
         }
 
         let certificateData = SecCertificateCopyData(leafCertificate) as Data
-        let fingerprint = SHA256.hash(data: certificateData)
-            .map { String(format: "%02x", $0) }
-            .joined()
-        let key = "\(challenge.protectionSpace.host.lowercased()):\(challenge.protectionSpace.port)"
+        let systemTrusted = SecTrustEvaluateWithError(trust, nil)
+        guard acceptPresentedCertificate(certificateData, host: challenge.protectionSpace.host,
+                                         port: challenge.protectionSpace.port, systemTrusted: systemTrusted)
+        else { return nil }
+        return URLCredential(trust: trust)
+    }
 
+    func acceptPresentedCertificate(_ data: Data, host: String, port: Int, systemTrusted: Bool) -> Bool {
+        let fingerprint = Self.fingerprint(data)
+        let key = "\(host.lowercased()):\(port)"
         lock.lock()
         defer { lock.unlock() }
-        var pins = loadPins()
-        if let storedFingerprint = pins[key] {
-            if storedFingerprint != fingerprint {
-                pins[key] = fingerprint
-                guard savePins(pins) else { return nil }
-                DiagnosticLogStore.shared.record(
-                    .warning,
-                    categoryKey: "diagnostics.category.connection",
-                    messageKey: "diagnostics.certificate.pin_rotated",
-                    details: ["target": "\(challenge.protectionSpace.host):\(challenge.protectionSpace.port)"]
-                )
-            }
-        } else {
+        guard var pins = loadPins() else { return false }
+        if let storedFingerprint = pins[key], storedFingerprint != fingerprint {
+            untrustedTargets.insert(key)
+            DiagnosticLogStore.shared.record(
+                .warning,
+                categoryKey: "diagnostics.category.connection",
+                messageKey: "diagnostics.certificate.pin_mismatch",
+                details: ["target": key]
+            )
+            return false
+        }
+        // Publish the fingerprint only once its self-signed anchor can be read.
+        // A certificate left by a failed fingerprint write is ignored by readers.
+        if !systemTrusted,
+           trustedCertificateData(key: key, fingerprint: fingerprint) == nil,
+           !saveCertificate(data, key: key) {
+            return false
+        }
+        if pins[key] == nil {
             pins[key] = fingerprint
-            guard savePins(pins) else { return nil }
+            guard savePins(pins) else { return false }
         }
-        if SecTrustEvaluateWithError(trust, nil) {
-            deleteCertificate(key: key)
-        } else {
-            saveCertificate(certificateData, key: key)
-        }
-        return URLCredential(trust: trust)
+        if systemTrusted { deleteCertificate(key: key) }
+        untrustedTargets.remove(key)
+        return true
+    }
+
+    func noteUntrustedCertificate(host: String?, port: Int?) {
+        guard let host, !host.isEmpty else { return }
+        let key = "\(host.lowercased()):\(port ?? 443)"
+        lock.lock()
+        untrustedTargets.insert(key)
+        lock.unlock()
+    }
+
+    func clearUntrustedCertificate(host: String?, port: Int?) {
+        guard let host, !host.isEmpty else { return }
+        let key = "\(host.lowercased()):\(port ?? 443)"
+        lock.lock()
+        untrustedTargets.remove(key)
+        lock.unlock()
+    }
+
+    func hasUntrustedCertificate(host: String?, port: Int?) -> Bool {
+        guard let host, !host.isEmpty else { return false }
+        let key = "\(host.lowercased()):\(port ?? 443)"
+        lock.lock()
+        defer { lock.unlock() }
+        return untrustedTargets.contains(key)
     }
 
     func trustedCertificateData(host: String?, port: Int?) -> Data? {
         guard let host, !host.isEmpty else { return nil }
         let key = "\(host.lowercased()):\(port ?? 443)"
+        lock.lock()
+        defer { lock.unlock() }
+        guard let fingerprint = loadPins()?[key] else { return nil }
+        return trustedCertificateData(key: key, fingerprint: fingerprint)
+    }
+
+    private func trustedCertificateData(key: String, fingerprint: String) -> Data? {
         var query = certificateQuery(key: key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -85,12 +138,14 @@ final class CertificatePinStore {
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else {
             return nil
         }
-        return result as? Data
+        guard let data = result as? Data, Self.fingerprint(data) == fingerprint else { return nil }
+        return data
     }
 
     func clearAll() {
         lock.lock()
         defer { lock.unlock() }
+        untrustedTargets.removeAll()
         SecItemDelete(baseQuery() as CFDictionary)
         let certificatesQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -99,19 +154,19 @@ final class CertificatePinStore {
         SecItemDelete(certificatesQuery as CFDictionary)
     }
 
-    private func loadPins() -> [String: String] {
+    private static func fingerprint(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func loadPins() -> [String: String]? {
         var query = baseQuery()
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard
-            SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-            let data = result as? Data,
-            let pins = try? JSONDecoder().decode([String: String].self, from: data)
-        else {
-            return [:]
-        }
-        return pins
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [:] }
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode([String: String].self, from: data)
     }
 
     private func savePins(_ pins: [String: String]) -> Bool {
@@ -130,17 +185,18 @@ final class CertificatePinStore {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    private func saveCertificate(_ data: Data, key: String) {
+    private func saveCertificate(_ data: Data, key: String) -> Bool {
         let query = certificateQuery(key: key)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        guard updateStatus == errSecItemNotFound else { return }
+        if updateStatus == errSecSuccess { return true }
+        guard updateStatus == errSecItemNotFound else { return false }
         var item = query
         attributes.forEach { item[$0.key] = $0.value }
-        SecItemAdd(item as CFDictionary, nil)
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
     private func deleteCertificate(key: String) {
@@ -234,18 +290,25 @@ struct DSMNASDataSource: NASDataSource {
         let dsmSnapshot = await client.loadSnapshot(session: session, useAgent: false)
         guard
             useAgent,
-            let connection = KeychainStore.shared.loadAgentConnection(),
-            let baseURL = connection.baseURL
+            let connection = KeychainStore.shared.loadAgentConnection()
         else {
             return dsmSnapshot
         }
+        let candidates = AgentClient.candidateURLs(for: connection, sessionEndpoints: session.endpoints)
+        guard !candidates.isEmpty else {
+            return dsmSnapshot.withAgentHealth(AgentHealthSnapshot(connection: connection, failure: .invalidAddress))
+        }
+
         do {
-            let agentClient = try AgentClient(
-                baseURL: baseURL,
-                allowsSelfSignedCertificates: connection.allowsSelfSignedCertificates
-            )
-            let handshake = try await agentClient.handshake(connection: connection)
-            let agentSnapshot = try await agentClient.snapshot(connection: connection)
+            let (result, baseURL) = try await AgentClient.performWithCandidates(
+                connection: connection,
+                sessionEndpoints: session.endpoints
+            ) { agentClient, _ in
+                let handshake = try await agentClient.handshake(connection: connection)
+                let agentSnapshot = try await agentClient.snapshot(connection: connection)
+                return (handshake, agentSnapshot)
+            }
+            let (handshake, agentSnapshot) = result
             DiagnosticLogStore.shared.record(
                 .info,
                 categoryKey: "diagnostics.category.agent",
@@ -255,12 +318,15 @@ struct DSMNASDataSource: NASDataSource {
                     "host": DiagnosticLogStore.redactedHost(baseURL.host)
                 ]
             )
-            return AgentSnapshotMerger.merge(
+            let merged = AgentSnapshotMerger.merge(
                 dsm: dsmSnapshot,
                 agent: agentSnapshot,
                 agentBaseURL: baseURL,
                 health: AgentHealthSnapshot(handshake: handshake)
             )
+            return await AgentSnapshotMerger.sniffUnknownServices(in: merged)
+        } catch is CancellationError {
+            return dsmSnapshot
         } catch let error as AgentClientError {
             DiagnosticLogStore.shared.record(
                 .warning,
@@ -268,7 +334,9 @@ struct DSMNASDataSource: NASDataSource {
                 messageKey: "diagnostics.agent.refresh_failed",
                 details: ["error": String(describing: error)]
             )
-            return dsmSnapshot.withAgentHealth(AgentHealthSnapshot(connection: connection, failure: error))
+            return dsmSnapshot.withAgentHealth(
+                AgentHealthSnapshot(connection: connection, failure: error)
+            )
         } catch {
             DiagnosticLogStore.shared.record(
                 .warning,
@@ -286,8 +354,70 @@ struct DSMNASDataSource: NASDataSource {
         await client.isDSMEndpoint()
     }
 
+    func probeReachability() async -> DSMReachabilityProbeResult {
+        await client.probeDSMEndpoint()
+    }
+
     func loadFolder(path: String) async throws -> [FileItem] {
         try await client.listFolder(session: session, folderPath: path)
+    }
+
+    func loadFolderListing(path: String) async throws -> DSMFolderListing {
+        try await client.listFolderListing(session: session, folderPath: path)
+    }
+}
+
+struct AgentOnlyNASDataSource: NASDataSource {
+    let connection: StoredAgentConnection
+    let sessionEndpoints: DSMConnectionEndpoints?
+
+    var kind: NASDataSourceKind { .agent }
+
+    func loadSnapshot() async -> AppDataProviding {
+        do {
+            let (result, baseURL) = try await AgentClient.performWithCandidates(
+                connection: connection,
+                sessionEndpoints: sessionEndpoints
+            ) { agentClient, _ in
+                let handshake = try await agentClient.handshake(connection: connection)
+                let snapshot = try await agentClient.snapshot(connection: connection)
+                return (handshake, snapshot)
+            }
+            let (handshake, agentSnapshot) = result
+            DiagnosticLogStore.shared.record(
+                .info,
+                categoryKey: "diagnostics.category.agent",
+                messageKey: "diagnostics.agent.refresh_succeeded",
+                details: [
+                    "containers": "\(agentSnapshot.containers.count)",
+                    "host": DiagnosticLogStore.redactedHost(baseURL.host)
+                ]
+            )
+            let base = AgentSnapshotMerger.agentOnlySnapshot(
+                from: agentSnapshot,
+                agentBaseURL: baseURL,
+                health: AgentHealthSnapshot(handshake: handshake)
+            )
+            return await AgentSnapshotMerger.sniffUnknownServices(in: base)
+        } catch is CancellationError {
+            return DisconnectedAppDataProvider()
+        } catch let error as AgentClientError {
+            DiagnosticLogStore.shared.record(
+                .warning,
+                categoryKey: "diagnostics.category.agent",
+                messageKey: "diagnostics.agent.refresh_failed",
+                details: ["error": String(describing: error)]
+            )
+            return DisconnectedAppDataProvider()
+        } catch {
+            DiagnosticLogStore.shared.record(
+                .warning,
+                categoryKey: "diagnostics.category.agent",
+                messageKey: "diagnostics.agent.refresh_failed",
+                details: ["error": String(describing: error)]
+            )
+            return DisconnectedAppDataProvider()
+        }
     }
 }
 
@@ -500,14 +630,14 @@ struct DSMSession {
         else {
             return nil
         }
-        components.queryItems = [
+        components.percentEncodedQuery = DSMURLBuilder.formEncodedQuery([
             URLQueryItem(name: "api", value: "SYNO.FileStation.Download"),
             URLQueryItem(name: "version", value: "2"),
             URLQueryItem(name: "method", value: "download"),
             URLQueryItem(name: "path", value: pathParameter),
             URLQueryItem(name: "mode", value: modeParameter),
             URLQueryItem(name: "_sid", value: fileStationSID ?? sid)
-        ]
+        ])
         return components.url
     }
 }
@@ -612,6 +742,16 @@ struct DSMDataSnapshot: AppDataProviding, Codable {
     let agentHealth: AgentHealthSnapshot?
 }
 
+struct DSMFolderListing: Sendable {
+    let items: [FileItem]
+    let isTruncated: Bool
+
+    init(items: [FileItem], isTruncated: Bool = false) {
+        self.items = items
+        self.isTruncated = isTruncated
+    }
+}
+
 /// A session-scoped directory cache. Credentials stay private and are never logged.
 /// The random generation also changes on explicit clearing of the same session.
 final class DSMFolderCache {
@@ -631,12 +771,12 @@ final class DSMFolderCache {
         }
     }
     private struct Entry {
-        let items: [FileItem]
+        let listing: DSMFolderListing
         let loadedAt: Date
     }
     private struct Pending {
         let id: UUID
-        let task: Task<[FileItem], Error>
+        let task: Task<DSMFolderListing, Error>
     }
     private var identity: Identity?
     private static let folderCacheLifetime: TimeInterval = 5 * 60
@@ -665,19 +805,31 @@ final class DSMFolderCache {
 
     @MainActor
     func freshItems(for path: String) -> [FileItem]? {
+        freshListing(for: path)?.items
+    }
+
+    @MainActor
+    func freshListing(for path: String) -> DSMFolderListing? {
         guard let entry = entries[path], Date().timeIntervalSince(entry.loadedAt) < Self.folderCacheLifetime else { return nil }
-        return entry.items
+        return entry.listing
     }
 
     @MainActor
     func load(path: String, operation: @escaping () async throws -> [FileItem]) async throws -> [FileItem] {
+        try await loadListing(path: path) {
+            DSMFolderListing(items: try await operation(), isTruncated: false)
+        }.items
+    }
+
+    @MainActor
+    func loadListing(path: String, operation: @escaping () async throws -> DSMFolderListing) async throws -> DSMFolderListing {
         let requestGeneration = generation
         if let existing = pending[path] {
             do {
-                let items = try await existing.task.value
+                let listing = try await existing.task.value
                 try Task.checkCancellation()
                 guard requestGeneration == generation else { throw CancellationError() }
-                return items
+                return listing
             } catch {
                 guard requestGeneration == generation else { throw CancellationError() }
                 throw error
@@ -688,12 +840,12 @@ final class DSMFolderCache {
         let task = Task { try await operation() }
         pending[path] = Pending(id: id, task: task)
         do {
-            let items = try await task.value
+            let listing = try await task.value
             try Task.checkCancellation()
             guard requestGeneration == generation else { throw CancellationError() }
             if pending[path]?.id == id { pending[path] = nil }
-            entries[path] = Entry(items: items, loadedAt: Date())
-            return items
+            entries[path] = Entry(listing: listing, loadedAt: Date())
+            return listing
         } catch {
             // Check the generation BEFORE cleanup: a newer task can use this path.
             guard requestGeneration == generation else { throw CancellationError() }
@@ -704,7 +856,7 @@ final class DSMFolderCache {
                 clear()
                 throw error
             }
-            if let staleEntry { return staleEntry.items }
+            if let staleEntry { return staleEntry.listing }
             throw error
         }
     }
@@ -714,6 +866,7 @@ final class DSMFolderCache {
 @MainActor
 final class FolderBrowserLoader: ObservableObject {
     @Published private(set) var items: [FileItem] = []
+    @Published private(set) var isTruncated = false
     @Published private(set) var didLoad = false
     @Published private(set) var isLoading = false
     @Published private(set) var errorKey: String?
@@ -722,21 +875,37 @@ final class FolderBrowserLoader: ObservableObject {
     private var requestID: UUID?
 
     func invalidate() {
+        let hadInFlightOrInterruptedLoad = requestID != nil || isLoading
         requestID = nil
         isLoading = false
-        needsRetry = false
+        if hadInFlightOrInterruptedLoad && !didLoad {
+            needsRetry = true
+        } else if didLoad {
+            needsRetry = false
+        }
     }
 
     func load(sourceID: UUID, forceRefresh: Bool = false,
               isConnected: () -> Bool,
               operation: () async throws -> [FileItem]) async {
+        await loadListing(sourceID: sourceID, forceRefresh: forceRefresh, isConnected: isConnected) {
+            DSMFolderListing(items: try await operation(), isTruncated: false)
+        }
+    }
+
+    func loadListing(sourceID: UUID, forceRefresh: Bool = false,
+                     isConnected: () -> Bool,
+                     operation: () async throws -> DSMFolderListing) async {
         guard !Task.isCancelled else { return }
         if self.sourceID != sourceID {
-            invalidate()
+            requestID = nil
+            isLoading = false
             self.sourceID = sourceID
             items = []
+            isTruncated = false
             didLoad = false
             errorKey = nil
+            needsRetry = false
         }
         guard forceRefresh || !didLoad else { return }
         let id = UUID()
@@ -745,12 +914,13 @@ final class FolderBrowserLoader: ObservableObject {
         errorKey = nil
         needsRetry = false
         do {
-            let result = try await operation()
+            let listing = try await operation()
             try Task.checkCancellation()
             guard requestID == id, self.sourceID == sourceID else { return }
-            items = result
+            items = listing.items
+            isTruncated = listing.isTruncated
             didLoad = true
-            if result.isEmpty && !isConnected() { errorKey = "devices.files.dsm_disconnected" }
+            if listing.items.isEmpty && !isConnected() { errorKey = "devices.files.dsm_disconnected" }
         } catch {
             guard requestID == id, self.sourceID == sourceID else { return }
             if error is CancellationError || Task.isCancelled {
@@ -758,6 +928,7 @@ final class FolderBrowserLoader: ObservableObject {
             } else {
                 if case DSMClientError.apiFailed(code: 119) = error {
                     items = []
+                    isTruncated = false
                     didLoad = false
                 }
                 errorKey = "devices.files.folder_load_failed"
@@ -772,7 +943,13 @@ final class FolderBrowserLoader: ObservableObject {
 /// Injectable I/O for deterministic connection lifecycle tests; live calls retain existing routes.
 struct DSMConnectionOperations {
     var currentTime: @MainActor () -> Date = { Date() }
+    var isOnLocalWiFi: @MainActor () -> Bool = { PlaybackNetworkObserver.shared.connectionKind() == .wifi }
+    var networkConnectionKind: @MainActor () -> PlaybackConnectionKind = { PlaybackNetworkObserver.shared.connectionKind() }
     var isReachable: @MainActor (DSMNASDataSource) async -> Bool = { await $0.isReachable() }
+    var probeReachability: (@MainActor (DSMNASDataSource) async -> DSMReachabilityProbeResult)? = nil
+    var probeEndpoint: @MainActor (URL, Bool) async -> DSMReachabilityProbeResult = { url, allowsSelfSigned in
+        await DSMClient(baseURL: url, allowsSelfSignedCertificates: allowsSelfSigned).probeDSMEndpoint()
+    }
     var loadRefreshSnapshot: @MainActor (DSMNASDataSource) async -> AppDataProviding = { await $0.loadSnapshot() }
     var refreshServiceHealth: @MainActor (AppDataStore) async -> Void = { await $0.refreshServiceHealth() }
     var loadCredential: @MainActor () -> StoredNASCredential? = { KeychainStore.shared.loadNASCredential() }
@@ -814,6 +991,9 @@ final class AppDataStore: ObservableObject {
     @Published private(set) var tasks: [TaskItem]
     @Published private(set) var completedTasks: [TaskItem]
     private var deletedTasks: [DeletedTask]
+    private var notifiedTaskCycles: Set<String>
+    @Published private(set) var notificationAuthorization: TaskAuthorizationState = .unknown
+    @Published private(set) var lastAutoDetectionAt: Date?
     @Published private(set) var videoLibraryItems: [MediaItem]
     @Published private(set) var audioLibraryItems: [MediaItem]
     @Published private(set) var discoveredDevices: [DiscoveredNASDevice]
@@ -824,6 +1004,11 @@ final class AppDataStore: ObservableObject {
     var isRestoringConnection: Bool { connectionRecoveryState == .restoring }
     @Published private(set) var isForegroundRefreshing = false
     @Published private(set) var isDSMReachable = false
+    @Published private(set) var hasUntrustedCertificate = false
+    private var untrustedActiveDSMCertificate = false
+    private var untrustedDomainCertificate = false
+    private var probedDomainHost: String?
+    private var probedDomainReachable: Bool?
     @Published private(set) var serviceHealth: [UUID: ServiceHealthSnapshot] = [:]
     @Published private(set) var cachedDSMSnapshotSavedAt: Date?
     @Published private(set) var agentHealth: AgentHealthSnapshot?
@@ -874,6 +1059,7 @@ final class AppDataStore: ObservableObject {
             return provider is DisconnectedAppDataProvider ? .unavailable : .localPreview
         }
         if isDSMReachable { return .current }
+        if sourceKind == .agent, agentHealth?.state == .connected { return .current }
         if hasCachedDSMSnapshot {
             return isCachedDSMSnapshotStale ? .stale : .cached
         }
@@ -932,6 +1118,8 @@ final class AppDataStore: ObservableObject {
     private let isOfflineFixture: Bool
     private var preservedContainerInventoryOnLastMerge = false
     private var consecutiveDSMReachabilityFailures = 0
+    private var consecutiveAgentFailures = 0
+    private static let agentFailureThreshold = 2
     private var lastSuccessfulDSMContactAt: Date?
     private var lastForegroundRefreshAt: Date?
     private var serviceHealthRefreshID: UUID?
@@ -978,6 +1166,20 @@ final class AppDataStore: ObservableObject {
         AppDataStore(provider: MockAppDataProvider(), defaults: defaults, isOfflineFixture: true,
                      cancelTaskReminder: cancelReminder, cloudSyncStore: cloudSyncStore)
     }
+
+    @MainActor
+    static func isolatedTestingStore(
+        provider: AppDataProviding = DisconnectedAppDataProvider(),
+        defaults: UserDefaults
+    ) -> AppDataStore {
+        AppDataStore(
+            provider: provider,
+            defaults: defaults,
+            isOfflineFixture: false,
+            cancelTaskReminder: { _ in },
+            cloudSyncStore: nil
+        )
+    }
     #endif
 
     @MainActor
@@ -1017,6 +1219,7 @@ final class AppDataStore: ObservableObject {
         tasks = persistedTasks?.pending ?? initialProvider.tasks
         completedTasks = persistedTasks?.history ?? []
         deletedTasks = persistedTasks?.deletedTasks ?? []
+        notifiedTaskCycles = persistedTasks?.notifiedCycles ?? []
         videoLibraryItems = initialProvider.videoLibraryItems
         audioLibraryItems = initialProvider.audioLibraryItems
         discoveredDevices = initialProvider.discoveredDevices
@@ -1031,8 +1234,16 @@ final class AppDataStore: ObservableObject {
         let previousServices = services
         let previousContainers = containers
         self.provider = provider
-        sourceKind = provider is DSMDataSnapshot ? .dsm : .mock
-        agentHealth = provider.agentHealth
+        if let dsmSnapshot = provider as? DSMDataSnapshot {
+            sourceKind = dsmSnapshot.device.mode == .agentOnly ? .agent : .dsm
+        } else {
+            sourceKind = .mock
+        }
+        agentHealth = resolvedAgentHealth(
+            for: provider.agentHealth,
+            isDSMSnapshot: provider is DSMDataSnapshot,
+            now: Date()
+        )
         device = provider is DSMDataSnapshot
             ? Self.mergedDevice(fresh: provider.device, fallback: device)
             : provider.device
@@ -1083,7 +1294,11 @@ final class AppDataStore: ObservableObject {
         audioLibraryItems = provider.audioLibraryItems
         discoveredDevices = provider.discoveredDevices
         lastRefreshSummaryKey = provider is DSMDataSnapshot ? "data.refresh.dsm_done" : "data.refresh.mock_done"
-        if !isOfflineFixture, let snapshot = dsmSnapshotForPersistence(), persistSnapshot, !Self.isProvisionalDSMSnapshot(snapshot) {
+        if !isOfflineFixture,
+           let snapshot = dsmSnapshotForPersistence(),
+           snapshot.device.mode != .agentOnly,
+           persistSnapshot,
+           !Self.isProvisionalDSMSnapshot(snapshot) {
             cachedDSMSnapshotSavedAt = Date()
             Self.persistDSMSnapshot(snapshot, savedAt: cachedDSMSnapshotSavedAt ?? Date())
         } else if !(provider is DSMDataSnapshot) {
@@ -1108,8 +1323,48 @@ final class AppDataStore: ObservableObject {
             containerInventoryAvailable: snapshot.containerInventoryAvailable,
             packageInventoryAvailable: snapshot.packageInventoryAvailable,
             reverseProxyInventoryAvailable: snapshot.reverseProxyInventoryAvailable,
-            agentHealth: snapshot.agentHealth
+            agentHealth: agentHealth ?? snapshot.agentHealth
         )
+    }
+
+    /// Requires two consecutive transient failures before flipping a recently connected Agent
+    /// to `.failed`, avoiding Launchpad/Task flapping on a single wake-up hiccup.
+    @MainActor
+    private func resolvedAgentHealth(
+        for fresh: AgentHealthSnapshot?,
+        isDSMSnapshot: Bool,
+        now: Date
+    ) -> AgentHealthSnapshot? {
+        guard isDSMSnapshot else {
+            consecutiveAgentFailures = 0
+            return fresh
+        }
+        guard let fresh else {
+            consecutiveAgentFailures = 0
+            return nil
+        }
+        if fresh.failureReasonKey == nil {
+            consecutiveAgentFailures = 0
+            return fresh
+        }
+
+        consecutiveAgentFailures += 1
+        let matchingPrevious = agentHealth?.agentID == fresh.agentID ? agentHealth : nil
+        let previousSeenAt = matchingPrevious?.lastSeenAt
+
+        guard fresh.isTransientConnectivityFailure else {
+            return fresh.preservingLastSeen(previousSeenAt)
+        }
+
+        if consecutiveAgentFailures < Self.agentFailureThreshold,
+           let matchingPrevious,
+           matchingPrevious.failureReasonKey == nil,
+           let seenAt = matchingPrevious.lastSeenAt,
+           now.timeIntervalSince(seenAt) < AgentHealthSnapshot.staleInterval {
+            return matchingPrevious
+        }
+
+        return fresh.preservingLastSeen(previousSeenAt)
     }
 
     private struct PersistedDSMSnapshot: Codable {
@@ -1342,7 +1597,10 @@ final class AppDataStore: ObservableObject {
     }
 
     private static func mergedDevice(fresh: NASDevice, fallback: NASDevice) -> NASDevice {
-        NASDevice(
+        guard fresh.mode != .agentOnly, fallback.mode != .agentOnly else {
+            return fresh
+        }
+        return NASDevice(
             id: fresh.id,
             name: fresh.name,
             subtitle: fresh.subtitle,
@@ -1373,20 +1631,56 @@ final class AppDataStore: ObservableObject {
     }
 
     @MainActor
-    func refreshServiceHealth() async {
+    func displayedStatus(for service: LaunchpadService) -> ServiceStatus {
+        if service.source == .dsm,
+           service.name == "DSM",
+           !isDSMReachable,
+           !isRestoringConnection {
+            return .warning
+        }
+        return service.status
+    }
+
+    @MainActor
+    func displayedStatusTitleKey(for service: LaunchpadService) -> String {
+        if service.source == .dsm,
+           service.name == "DSM",
+           !isDSMReachable,
+           !isRestoringConnection {
+            return "service.dsm.login_required"
+        }
+        return displayedStatus(for: service).titleKey
+    }
+
+    @MainActor
+    func refreshServiceHealth(
+        defaults: UserDefaults = .standard,
+        agentConnection: StoredAgentConnection? = nil
+    ) async {
         guard !isOfflineFixture else { return }
         guard serviceHealthRefreshID == nil else { return }
+        let session = (activeDataSource as? DSMNASDataSource)?.session
+        let overrideScope = ServiceEndpointOverrides.scope(session: session, agentConnection: agentConnection)
+            ?? agentHealth.map { "agent:\($0.agentID.lowercased())" }
+        let legacyHosts = ServiceEndpointOverrides.legacyHosts(session: session)
         let candidates = services.compactMap { service -> ServiceHealthTarget? in
+            let overridden = ServiceEndpointOverrides.load(
+                service: service,
+                deviceScope: overrideScope,
+                legacyHosts: legacyHosts,
+                defaults: defaults
+            )
             guard
-                let endpoint = service.preferredEndpoint(for: (activeDataSource as? DSMNASDataSource)?.session.baseURL),
+                let endpoint = overridden ?? service.preferredEndpoint(for: session?.baseURL),
                 UserConfiguredServiceURLPolicy.allows(endpoint)
             else {
                 return nil
             }
-            let session = (activeDataSource as? DSMNASDataSource)?.session
-            return ServiceHealthTarget(id: service.id, url: endpoint,
-                allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true
-                    && endpoint.host?.lowercased() == session?.baseURL.host?.lowercased())
+            return ServiceHealthTarget(
+                id: service.id,
+                url: endpoint,
+                allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(for: endpoint, session: session)
+            )
         }
         guard !candidates.isEmpty else {
             serviceHealth.removeAll()
@@ -1466,6 +1760,11 @@ final class AppDataStore: ObservableObject {
         reload(from: MockAppDataProvider())
         sourceKind = .mock
         isDSMReachable = false
+        untrustedActiveDSMCertificate = false
+        untrustedDomainCertificate = false
+        hasUntrustedCertificate = false
+        probedDomainHost = nil
+        probedDomainReachable = nil
         resetDSMReachabilityHistory()
     }
 
@@ -1479,6 +1778,11 @@ final class AppDataStore: ObservableObject {
         reload(from: DisconnectedAppDataProvider())
         sourceKind = .mock
         isDSMReachable = false
+        untrustedActiveDSMCertificate = false
+        untrustedDomainCertificate = false
+        hasUntrustedCertificate = false
+        probedDomainHost = nil
+        probedDomainReachable = nil
         cachedDSMSnapshotSavedAt = nil
         serviceHealth.removeAll()
         resetDSMReachabilityHistory()
@@ -1497,6 +1801,11 @@ final class AppDataStore: ObservableObject {
         if !isDSMReachable {
             reload(from: DisconnectedAppDataProvider())
             sourceKind = .mock
+            untrustedActiveDSMCertificate = false
+            untrustedDomainCertificate = false
+            hasUntrustedCertificate = false
+            probedDomainHost = nil
+            probedDomainReachable = nil
             resetDSMReachabilityHistory()
         }
         lastRefreshSummaryKey = "data.refresh.cache_cleared"
@@ -1506,26 +1815,346 @@ final class AppDataStore: ObservableObject {
     func reconnectDSM(using connectionStore: NASConnectionStore) async {
         guard !isOfflineFixture else { return }
         if let session = connectionStore.dsmSession {
-            _ = await refreshDSM(session: session, useAgent: connectionStore.usesAgent)
+            _ = await refreshDSM(session: session, useAgent: connectionStore.usesAgent, force: true)
         } else {
             await restoreDSMConnection(using: connectionStore)
         }
     }
 
+    @MainActor
+    @discardableResult
+    func pruneStaleLANAddressIfNeeded(
+        using connectionStore: NASConnectionStore,
+        isOnLocalWiFi: Bool
+    ) -> DSMSession? {
+        guard !isOnLocalWiFi else { return connectionStore.dsmSession }
+        guard let currentSession = connectionStore.dsmSession ?? (activeDataSource as? DSMNASDataSource)?.session else {
+            return nil
+        }
+        let pruned = Self.sessionByClearingStaleLANIfNeeded(currentSession)
+        guard pruned.endpoints != currentSession.endpoints else { return currentSession }
+        connectionStore.updateDSMSession(pruned)
+        if let currentSource = activeDataSource as? DSMNASDataSource,
+           currentSource.session.authenticationGeneration == pruned.authenticationGeneration {
+            activeDataSource = DSMNASDataSource(session: pruned, useAgent: currentSource.useAgent)
+        }
+        DiagnosticLogStore.shared.record(
+            .info,
+            categoryKey: "diagnostics.category.connection",
+            messageKey: "diagnostics.route.lan_pruned_off_wifi"
+        )
+        return pruned
+    }
+
     /// Lightweight foreground monitoring, separate from the expensive inventory refresh.
     @MainActor
-    func monitorConnectivity(using connectionStore: NASConnectionStore) async {
+    func monitorConnectivity(
+        using connectionStore: NASConnectionStore,
+        operations: DSMConnectionOperations = DSMConnectionOperations()
+    ) async {
         guard !isOfflineFixture else { return }
         let generation = connectionGeneration
+        _ = pruneStaleLANAddressIfNeeded(using: connectionStore, isOnLocalWiFi: operations.isOnLocalWiFi())
         if let session = connectionStore.dsmSession {
-            let reachable = await DSMClient(baseURL: session.baseURL,
-                allowsSelfSignedCertificates: session.allowsSelfSignedCertificates).isDSMEndpoint()
+            let probeResult = await DSMClient(baseURL: session.baseURL,
+                allowsSelfSignedCertificates: session.allowsSelfSignedCertificates).probeDSMEndpoint()
             guard !Task.isCancelled, generation == connectionGeneration,
                   connectionStore.dsmSession?.sid == session.sid else { return }
-            if reachable { recordSuccessfulDSMContact() }
-            else { handleDSMReachabilityFailure(target: session.baseURL) }
+            switch probeResult {
+            case .reachable:
+                untrustedActiveDSMCertificate = false
+                markDSMReachableFromHeartbeat()
+            case .certificateUntrusted:
+                untrustedActiveDSMCertificate = true
+                handleDSMReachabilityFailure(target: session.baseURL)
+            case .unreachable:
+                untrustedActiveDSMCertificate = false
+                handleDSMReachabilityFailure(target: session.baseURL)
+            }
+            updateHasUntrustedCertificate()
+        }
+        let previousAgentState = agentHealth?.state
+        if connectionStore.dsmSession == nil, connectionStore.usesAgent, sourceKind != .agent {
+            await refreshAgentOnlySnapshot(using: connectionStore, force: true)
+        } else {
+            await refreshAgentHealthIfNeeded(using: connectionStore, force: false)
         }
         await refreshServiceHealth()
+        if agentHealth?.state != previousAgentState {
+            runTaskAutoDetection(connectionStore: connectionStore)
+        }
+    }
+
+    @MainActor
+    func runLiveAutoDetection(
+        using connectionStore: NASConnectionStore,
+        operations: DSMConnectionOperations = DSMConnectionOperations(),
+        now: Date = Date()
+    ) async {
+        guard !isOfflineFixture else { return }
+        guard connectionStore.isConnected,
+              connectionStore.dsmSession != nil || connectionStore.usesAgent else {
+            return
+        }
+        guard operations.networkConnectionKind() != .offline else { return }
+
+        probedDomainHost = nil
+        probedDomainReachable = nil
+
+        if let session = connectionStore.dsmSession {
+            let dsmRefreshed = await refreshDSM(
+                session: session,
+                useAgent: connectionStore.usesAgent,
+                force: true,
+                operations: operations
+            )
+            await refreshAgentStatusOrSnapshot(using: connectionStore, force: true)
+
+            let effectiveDomainURL = connectionStore.connectionEndpoints?.primaryDomain
+                ?? (activeDataSource as? DSMNASDataSource)?.session.endpoints.primaryDomain
+            let activeBaseURL = (activeDataSource as? DSMNASDataSource)?.session.baseURL ?? session.baseURL
+
+            if dsmRefreshed {
+                if let domainURL = effectiveDomainURL,
+                   let domainHost = domainURL.host {
+                    let activeHost = activeBaseURL.host ?? ""
+                    if domainHost.caseInsensitiveCompare(activeHost) != .orderedSame {
+                        probedDomainHost = domainHost
+                        let domainProbe = await operations.probeEndpoint(domainURL, session.allowsSelfSignedCertificates)
+                        switch domainProbe {
+                        case .reachable:
+                            probedDomainReachable = true
+                            untrustedDomainCertificate = false
+                        case .certificateUntrusted:
+                            probedDomainReachable = nil
+                            untrustedDomainCertificate = true
+                        case .unreachable:
+                            probedDomainReachable = false
+                            untrustedDomainCertificate = false
+                        }
+                        updateHasUntrustedCertificate()
+                    } else {
+                        probedDomainHost = domainHost
+                        probedDomainReachable = true
+                        untrustedDomainCertificate = false
+                        updateHasUntrustedCertificate()
+                    }
+                }
+                runTaskAutoDetection(connectionStore: connectionStore, now: now)
+                await reconcileReminders(requestsAuthorization: false, now: now)
+                return
+            }
+
+            if hasUntrustedCertificate {
+                runTaskAutoDetection(connectionStore: connectionStore, now: now)
+                await reconcileReminders(requestsAuthorization: false, now: now)
+                return
+            }
+
+            if let domainHost = effectiveDomainURL?.host,
+               let activeHost = activeBaseURL.host,
+               domainHost.caseInsensitiveCompare(activeHost) == .orderedSame {
+                probedDomainHost = domainHost
+                probedDomainReachable = false
+                runTaskAutoDetection(connectionStore: connectionStore, now: now)
+                await reconcileReminders(requestsAuthorization: false, now: now)
+                return
+            }
+
+            if connectionStore.usesAgent, sourceKind == .agent {
+                runTaskAutoDetection(connectionStore: connectionStore, now: now)
+                await reconcileReminders(requestsAuthorization: false, now: now)
+            }
+            return
+        }
+
+        await refreshAgentStatusOrSnapshot(using: connectionStore, force: true)
+        guard sourceKind == .agent || agentHealth != nil else { return }
+        runTaskAutoDetection(connectionStore: connectionStore, now: now)
+        await reconcileReminders(requestsAuthorization: false, now: now)
+    }
+
+    @MainActor
+    func refreshAgentStatusOrSnapshot(
+        using connectionStore: NASConnectionStore,
+        force: Bool
+    ) async {
+        guard !isOfflineFixture else { return }
+        if connectionStore.dsmSession == nil, connectionStore.usesAgent {
+            await refreshAgentOnlySnapshot(using: connectionStore, force: force)
+        } else {
+            await refreshAgentHealthIfNeeded(using: connectionStore, force: force)
+        }
+    }
+
+    @MainActor
+    func refreshAgentOnlySnapshot(
+        using connectionStore: NASConnectionStore,
+        force: Bool,
+        now: Date = Date(),
+        fetcher: (@Sendable (StoredAgentConnection, DSMConnectionEndpoints?) async throws -> (AgentHandshake, AgentSnapshot, URL))? = nil
+    ) async {
+        guard !isOfflineFixture else { return }
+        guard let connection = connectionStore.agentConnection else {
+            consecutiveAgentFailures = 0
+            if agentHealth != nil { agentHealth = nil }
+            if sourceKind == .agent { clearConnectionData() }
+            return
+        }
+        let endpoints = connectionStore.connectionEndpoints ?? (activeDataSource as? DSMNASDataSource)?.session.endpoints
+        let currentHealth = agentHealth?.agentID == connection.agentID ? agentHealth : nil
+        let needsRefresh: Bool = {
+            if force || sourceKind != .agent { return true }
+            guard let currentHealth else { return true }
+            if currentHealth.state(at: now) != .connected { return true }
+            guard let lastSeenAt = currentHealth.lastSeenAt else { return true }
+            return now.timeIntervalSince(lastSeenAt) >= Self.foregroundFreshnessInterval
+        }()
+        guard needsRefresh else { return }
+
+        do {
+            let handshake: AgentHandshake
+            let agentSnapshot: AgentSnapshot
+            let baseURL: URL
+            if let fetcher {
+                (handshake, agentSnapshot, baseURL) = try await fetcher(connection, endpoints)
+            } else {
+                let (result, resolvedURL) = try await AgentClient.performWithCandidates(
+                    connection: connection,
+                    sessionEndpoints: endpoints
+                ) { agentClient, _ in
+                    let hs = try await agentClient.handshake(connection: connection)
+                    let snap = try await agentClient.snapshot(connection: connection)
+                    return (hs, snap)
+                }
+                (handshake, agentSnapshot) = result
+                baseURL = resolvedURL
+            }
+            guard !Task.isCancelled, connectionStore.agentConnection?.agentID == connection.agentID else { return }
+            let health = AgentHealthSnapshot(handshake: handshake, seenAt: now)
+            let rawSnapshot = AgentSnapshotMerger.agentOnlySnapshot(
+                from: agentSnapshot,
+                agentBaseURL: baseURL,
+                health: health
+            )
+            let finalSnapshot = fetcher == nil
+                ? await AgentSnapshotMerger.sniffUnknownServices(in: rawSnapshot)
+                : rawSnapshot
+            guard !Task.isCancelled, connectionStore.agentConnection?.agentID == connection.agentID else { return }
+            consecutiveAgentFailures = 0
+            reload(from: finalSnapshot, persistSnapshot: false)
+            await refreshServiceHealth()
+        } catch is CancellationError {
+            return
+        } catch let error as AgentClientError {
+            guard !Task.isCancelled, connectionStore.agentConnection?.agentID == connection.agentID else { return }
+            let measured = AgentHealthSnapshot(connection: connection, failure: error)
+            agentHealth = resolvedAgentHealth(for: measured, isDSMSnapshot: true, now: now)
+        } catch {
+            guard !Task.isCancelled, connectionStore.agentConnection?.agentID == connection.agentID else { return }
+            let measured = AgentHealthSnapshot(connection: connection, failure: .invalidResponse)
+            agentHealth = resolvedAgentHealth(for: measured, isDSMSnapshot: true, now: now)
+        }
+    }
+
+    @MainActor
+    func applyPairedAgentConnection(
+        _ connection: StoredAgentConnection,
+        handshake: AgentHandshake,
+        using connectionStore: NASConnectionStore,
+        operations: DSMConnectionOperations = DSMConnectionOperations(),
+        agentOnlyFetcher: (@Sendable (StoredAgentConnection, DSMConnectionEndpoints?) async throws -> (AgentHandshake, AgentSnapshot, URL))? = nil
+    ) async {
+        guard !isOfflineFixture else { return }
+        consecutiveAgentFailures = 0
+        agentHealth = AgentHealthSnapshot(handshake: handshake)
+        if let session = connectionStore.dsmSession {
+            _ = await refreshDSM(session: session, useAgent: true, force: true, operations: operations)
+        } else {
+            await refreshAgentOnlySnapshot(
+                using: connectionStore,
+                force: true,
+                fetcher: agentOnlyFetcher
+            )
+            runTaskAutoDetection(connectionStore: connectionStore)
+        }
+    }
+
+    @MainActor
+    func handleAgentDisconnected(
+        using connectionStore: NASConnectionStore,
+        operations: DSMConnectionOperations = DSMConnectionOperations()
+    ) async {
+        guard !isOfflineFixture else { return }
+        consecutiveAgentFailures = 0
+        agentHealth = nil
+        if let session = connectionStore.dsmSession {
+            if let dsmSnapshot = provider as? DSMDataSnapshot {
+                reload(from: AgentSnapshotMerger.withoutAgent(from: dsmSnapshot), persistSnapshot: true)
+            }
+            _ = await refreshDSM(session: session, useAgent: false, force: true, operations: operations)
+        } else if sourceKind == .agent {
+            clearConnectionData()
+            runTaskAutoDetection(connectionStore: connectionStore)
+        }
+    }
+
+    @MainActor
+    func refreshAgentHealthIfNeeded(
+        using connectionStore: NASConnectionStore,
+        force: Bool,
+        now: Date = Date(),
+        probe: (@Sendable (StoredAgentConnection, DSMConnectionEndpoints?) async throws -> AgentHandshake)? = nil
+    ) async {
+        guard !isOfflineFixture else { return }
+        guard let connection = connectionStore.agentConnection else {
+            consecutiveAgentFailures = 0
+            if agentHealth != nil { agentHealth = nil }
+            return
+        }
+        let endpoints = connectionStore.connectionEndpoints ?? (activeDataSource as? DSMNASDataSource)?.session.endpoints
+        let currentHealth = agentHealth?.agentID == connection.agentID ? agentHealth : nil
+        let needsRefresh: Bool = {
+            if force { return true }
+            guard let currentHealth else { return true }
+            if currentHealth.state(at: now) != .connected { return true }
+            guard let lastSeenAt = currentHealth.lastSeenAt else { return true }
+            return now.timeIntervalSince(lastSeenAt) >= Self.foregroundFreshnessInterval
+        }()
+        guard needsRefresh else { return }
+
+        let measured: AgentHealthSnapshot
+        do {
+            let handshake: AgentHandshake
+            if let probe {
+                handshake = try await probe(connection, endpoints)
+            } else {
+                handshake = try await Self.fetchAgentHandshake(connection: connection, sessionEndpoints: endpoints)
+            }
+            measured = AgentHealthSnapshot(handshake: handshake, seenAt: now)
+        } catch is CancellationError {
+            return
+        } catch let error as AgentClientError {
+            measured = AgentHealthSnapshot(connection: connection, failure: error)
+        } catch {
+            measured = AgentHealthSnapshot(connection: connection, failure: .invalidResponse)
+        }
+
+        guard !Task.isCancelled, connectionStore.agentConnection?.agentID == connection.agentID else { return }
+        agentHealth = resolvedAgentHealth(for: measured, isDSMSnapshot: true, now: now)
+    }
+
+    private static func fetchAgentHandshake(
+        connection: StoredAgentConnection,
+        sessionEndpoints: DSMConnectionEndpoints?
+    ) async throws -> AgentHandshake {
+        let (handshake, _) = try await AgentClient.performWithCandidates(
+            connection: connection,
+            sessionEndpoints: sessionEndpoints
+        ) { client, _ in
+            try await client.handshake(connection: connection)
+        }
+        return handshake
     }
 
     @MainActor
@@ -1541,6 +2170,10 @@ final class AppDataStore: ObservableObject {
         lastForegroundRefreshAt = now
 
         if let session = connectionStore.dsmSession {
+            let activeSession = pruneStaleLANAddressIfNeeded(
+                using: connectionStore,
+                isOnLocalWiFi: operations.isOnLocalWiFi()
+            ) ?? session
             let secondsSinceContact = lastSuccessfulDSMContactAt.map {
                 now.timeIntervalSince($0)
             } ?? .infinity
@@ -1554,11 +2187,14 @@ final class AppDataStore: ObservableObject {
             defer {
                 if foregroundRefreshID == foregroundID { foregroundRefreshID = nil; isForegroundRefreshing = false }
             }
-            _ = await refreshDSM(session: session, useAgent: connectionStore.usesAgent, operations: operations)
+            _ = await refreshDSM(session: activeSession, useAgent: connectionStore.usesAgent, operations: operations)
             return
         }
 
         guard operations.loadCredential() != nil else {
+            if connectionStore.usesAgent {
+                await refreshAgentOnlySnapshot(using: connectionStore, force: false)
+            }
             return
         }
         // DSM counts each refused login toward auto block. Returning to the
@@ -1576,10 +2212,15 @@ final class AppDataStore: ObservableObject {
     @MainActor
     @discardableResult
     func refreshDSM(session: DSMSession, useAgent: Bool,
+                    force: Bool = false,
                     operations: DSMConnectionOperations = DSMConnectionOperations()) async -> Bool {
         guard !isOfflineFixture else { return false }
         guard !Task.isCancelled else { return false }
-        guard !isRefreshing else { return isDSMReachable }
+        if isRefreshing {
+            guard force else { return isDSMReachable }
+            activeRefreshID = nil
+            isRefreshing = false
+        }
         isRefreshing = true
         let refreshID = UUID()
         activeRefreshID = refreshID
@@ -1590,16 +2231,39 @@ final class AppDataStore: ObservableObject {
             }
         }
 
-        let dataSource = DSMNASDataSource(session: session, useAgent: useAgent)
+        let effectiveSession = operations.isOnLocalWiFi()
+            ? session
+            : Self.sessionByClearingStaleLANIfNeeded(session)
+        let dataSource = DSMNASDataSource(session: effectiveSession, useAgent: useAgent)
         prepareFolderCache(for: dataSource)
         activeDataSource = dataSource
-        let reachable = await operations.isReachable(dataSource)
+        let probeResult: DSMReachabilityProbeResult
+        if let probeReachability = operations.probeReachability {
+            probeResult = await probeReachability(dataSource)
+        } else if await operations.isReachable(dataSource) {
+            probeResult = .reachable
+        } else {
+            let port = effectiveSession.baseURL.port
+                ?? (effectiveSession.baseURL.scheme?.lowercased() == "https" ? 443 : nil)
+            if CertificatePinStore.shared.hasUntrustedCertificate(
+                host: effectiveSession.baseURL.host,
+                port: port
+            ) {
+                probeResult = .certificateUntrusted
+            } else {
+                probeResult = .unreachable
+            }
+        }
         guard !Task.isCancelled, activeRefreshID == refreshID else { return false }
-        guard reachable else {
+        guard probeResult == .reachable else {
+            untrustedActiveDSMCertificate = (probeResult == .certificateUntrusted)
+            updateHasUntrustedCertificate()
             handleDSMReachabilityFailure(target: session.baseURL)
             return false
         }
 
+        untrustedActiveDSMCertificate = false
+        updateHasUntrustedCertificate()
         recordSuccessfulDSMContact()
         let snapshot = await operations.loadRefreshSnapshot(dataSource)
         guard !Task.isCancelled, activeRefreshID == refreshID else { return false }
@@ -1650,6 +2314,11 @@ final class AppDataStore: ObservableObject {
         connectionGeneration = UUID()
         serviceHealthRefreshID = nil
         serviceHealth.removeAll()
+        untrustedActiveDSMCertificate = false
+        untrustedDomainCertificate = false
+        hasUntrustedCertificate = false
+        probedDomainHost = nil
+        probedDomainReachable = nil
         services = services.map { $0.replacing(status: .unknown) }
         let dataSource = DSMNASDataSource(session: session, useAgent: useAgent)
         prepareFolderCache(for: dataSource)
@@ -1757,23 +2426,75 @@ final class AppDataStore: ObservableObject {
     }
 
     @MainActor
-    func loadFolder(path: String, forceRefresh: Bool = false) async throws -> [FileItem] {
+    func loadFileThumbnail(_ item: FileItem, sourceID: UUID) async -> CGImage? {
+        guard !isOfflineFixture, sourceID == folderSourceID,
+              item.kind == .image || item.kind == .video,
+              let dataSource = activeDataSource as? DSMNASDataSource else { return nil }
+        let session = dataSource.session
+        let key = FileThumbnailKey(endpoint: session.baseURL, account: session.account, path: item.path,
+                                   modifiedAt: item.modifiedAt, sizeBytes: item.sizeBytes)
+        let generate: (@Sendable () async -> CGImage?)?
+        if item.kind == .video {
+            generate = {
+                guard let upstreamURL = session.fileStationOpenURL(path: item.path) else { return nil }
+                let proxy = AuthenticatedMediaStreamProxy.shared
+                return await FileVideoThumbnail.image(openStream: {
+                    try await proxy.registerOriginalStream(upstreamURL: upstreamURL, filename: item.name,
+                        allowsSelfSignedCertificates: session.allowsSelfSignedCertificates)
+                }, closeStream: { proxy.unregister($0) })
+            }
+        } else {
+            generate = nil
+        }
+        let image = await FileThumbnailCache.shared.image(for: key, sessionID: sourceID, generate: generate) {
+            try await dataSource.client.fileThumbnail(session: session, path: item.path,
+                videoBytesForDiagnostics: item.kind == .video ? item.sizeBytes ?? 0 : nil)
+        }
+        return !Task.isCancelled && sourceID == folderSourceID ? image : nil
+    }
+
+    @MainActor
+    func loadFolder(
+        path: String,
+        forceRefresh: Bool = false,
+        using connectionStore: NASConnectionStore? = nil,
+        operations: DSMConnectionOperations = DSMConnectionOperations()
+    ) async throws -> [FileItem] {
+        try await loadFolderListing(
+            path: path,
+            forceRefresh: forceRefresh,
+            using: connectionStore,
+            operations: operations
+        ).items
+    }
+
+    @MainActor
+    func loadFolderListing(
+        path: String,
+        forceRefresh: Bool = false,
+        using connectionStore: NASConnectionStore? = nil,
+        operations: DSMConnectionOperations = DSMConnectionOperations()
+    ) async throws -> DSMFolderListing {
         let normalizedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "/"
             : path
-        if isOfflineFixture { return localChildren(for: normalizedPath, in: files) }
-        if !forceRefresh, let cachedItems = folderCache.freshItems(for: normalizedPath) {
+        if isOfflineFixture {
+            return DSMFolderListing(items: localChildren(for: normalizedPath, in: files), isTruncated: false)
+        }
+        if !forceRefresh, let cachedListing = folderCache.freshListing(for: normalizedPath) {
             DiagnosticLogStore.shared.record(
                 .info, categoryKey: "diagnostics.category.dsm_api",
                 messageKey: "diagnostics.files.folder_loaded",
                 details: ["pathDepth": "\(normalizedPath.split(separator: "/").count)",
-                          "items": "\(cachedItems.count)", "source": "memoryCache", "durationMs": "0"])
-            return cachedItems
+                          "items": "\(cachedListing.items.count)",
+                          "truncated": cachedListing.isTruncated ? "true" : "false",
+                          "source": "memoryCache", "durationMs": "0"])
+            return cachedListing
         }
         if let dataSource = activeDataSource as? DSMNASDataSource {
             do {
-                return try await folderCache.load(path: normalizedPath) {
-                    try await dataSource.loadFolder(path: normalizedPath)
+                return try await folderCache.loadListing(path: normalizedPath) {
+                    try await dataSource.loadFolderListing(path: normalizedPath)
                 }
             } catch {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
@@ -1786,13 +2507,26 @@ final class AppDataStore: ObservableObject {
                         "error": "\(error)"
                     ]
                 )
-                if case DSMClientError.apiFailed(code: 119) = error { throw error }
+                if case DSMClientError.apiFailed(code: 119) = error {
+                    isDSMReachable = false
+                    if let connectionStore {
+                        let failedAuthGeneration = dataSource.session.authenticationGeneration
+                        await restoreDSMConnection(using: connectionStore, operations: operations)
+                        if let recoveredSource = activeDataSource as? DSMNASDataSource,
+                           recoveredSource.session.authenticationGeneration != failedAuthGeneration {
+                            return try await folderCache.loadListing(path: normalizedPath) {
+                                try await recoveredSource.loadFolderListing(path: normalizedPath)
+                            }
+                        }
+                    }
+                    throw error
+                }
                 let localItems = localChildren(for: normalizedPath, in: files)
-                if !localItems.isEmpty { return localItems }
+                if !localItems.isEmpty { return DSMFolderListing(items: localItems, isTruncated: false) }
                 throw error
             }
         }
-        return localChildren(for: normalizedPath, in: files)
+        return DSMFolderListing(items: localChildren(for: normalizedPath, in: files), isTruncated: false)
     }
 
     @MainActor
@@ -1887,7 +2621,10 @@ final class AppDataStore: ObservableObject {
                     lastKnownRoute: session.actualRoute,
                     usesOnlyConfiguredAddress: credential.usesOnlyConfiguredAddress))
             }
-            let dataSource = DSMNASDataSource(session: session, useAgent: useAgent)
+            let effectiveSession = operations.isOnLocalWiFi()
+            ? session
+            : Self.sessionByClearingStaleLANIfNeeded(session)
+        let dataSource = DSMNASDataSource(session: effectiveSession, useAgent: useAgent)
             prepareFolderCache(for: dataSource)
             activeDataSource = dataSource
             recordSuccessfulDSMContact()
@@ -2041,6 +2778,19 @@ final class AppDataStore: ObservableObject {
     private func recordSuccessfulDSMContact() {
         consecutiveDSMReachabilityFailures = 0
         lastSuccessfulDSMContactAt = Date()
+        isDSMReachable = true
+        untrustedActiveDSMCertificate = false
+        updateHasUntrustedCertificate()
+    }
+
+    @MainActor
+    private func updateHasUntrustedCertificate() {
+        hasUntrustedCertificate = untrustedActiveDSMCertificate || untrustedDomainCertificate
+    }
+
+    @MainActor
+    private func markDSMReachableFromHeartbeat() {
+        consecutiveDSMReachabilityFailures = 0
         isDSMReachable = true
     }
 
@@ -2238,6 +2988,28 @@ final class AppDataStore: ObservableObject {
         scheduleReminder(task, requestsAuthorization: true)
     }
 
+    #if DEBUG
+    @MainActor
+    @discardableResult
+    func scheduleQuickDebugNotification(delaySeconds: TimeInterval = 15, now: Date = Date()) -> TaskItem {
+        let clampedDelay = max(5, min(delaySeconds, 120))
+        let task = TaskItem(
+            id: UUID(),
+            title: "测试本地通知送达",
+            subtitle: "预计 \(Int(clampedDelay.rounded())) 秒后弹出 · 点击横幅应跳转「待处理」",
+            symbol: "bell.badge",
+            isUrgent: true,
+            createdAt: now,
+            daysBefore: 0,
+            targetDate: now.addingTimeInterval(max(clampedDelay + 3600, 3600)),
+            nextReminderOverrideAt: now.addingTimeInterval(clampedDelay),
+            kindRawValue: "service"
+        )
+        addTask(task)
+        return task
+    }
+    #endif
+
     @MainActor
     func setTask(_ task: TaskItem, muted isMuted: Bool) {
         guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
@@ -2268,9 +3040,259 @@ final class AppDataStore: ObservableObject {
     }
 
     @MainActor
+    func snoozeTask(_ task: TaskItem, days: Int = 1, now: Date = Date()) {
+        guard let index = tasks.firstIndex(where: { $0.id == task.id }) else { return }
+        let clampedDays = max(1, days)
+        let calendar = Calendar.current
+        let current = tasks[index]
+        let anchor: Date = {
+            if let nextReminder = current.nextReminderAt, nextReminder > now {
+                return nextReminder
+            }
+            return now
+        }()
+        var snoozedNext = calendar.date(byAdding: .day, value: clampedDays, to: anchor)
+            ?? anchor.addingTimeInterval(TimeInterval(clampedDays) * 86_400)
+        let nextTarget: Date?
+        if let existingTarget = current.targetDate {
+            if existingTarget <= now || calendar.isDate(existingTarget, inSameDayAs: now) {
+                nextTarget = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: snoozedNext)
+                    ?? snoozedNext
+            } else {
+                nextTarget = existingTarget
+                if snoozedNext > existingTarget {
+                    snoozedNext = existingTarget
+                }
+            }
+        } else {
+            nextTarget = nil
+        }
+
+        let updated = TaskItem(
+            id: current.id,
+            title: current.title,
+            subtitle: current.subtitle,
+            symbol: current.symbol,
+            isUrgent: current.isUrgent,
+            isMuted: false,
+            createdAt: current.createdAt,
+            daysBefore: current.daysBefore,
+            targetDate: nextTarget,
+            nextReminderOverrideAt: snoozedNext,
+            kindRawValue: current.kindRawValue,
+            completedAt: nil
+        )
+        tasks[index] = updated
+        persistTasks()
+        scheduleReminder(updated, requestsAuthorization: true)
+    }
+
+    @MainActor
+    func runTaskAutoDetection(
+        connectionStore: NASConnectionStore? = nil,
+        defaults: UserDefaults = .standard,
+        now: Date = Date()
+    ) {
+        let activeSession = (activeDataSource as? DSMNASDataSource)?.session
+        let domainURL = connectionStore?.connectionEndpoints?.primaryDomain
+            ?? activeSession?.endpoints.primaryDomain
+        let domainHost = domainURL?.host
+        let activeBaseHost = activeSession?.baseURL.host
+        let domainPort = domainURL?.port ?? (domainURL?.scheme?.lowercased() == "https" ? 443 : nil)
+        let activePort = activeSession?.baseURL.port
+            ?? (activeSession?.baseURL.scheme?.lowercased() == "https" ? 443 : nil)
+        let certHost = device.certificate?.subject
+            ?? (device.name.isEmpty ? nil : device.name)
+            ?? domainHost
+            ?? activeBaseHost
+        let certificateUntrusted = hasUntrustedCertificate
+            || CertificatePinStore.shared.hasUntrustedCertificate(host: certHost, port: domainPort ?? activePort)
+            || CertificatePinStore.shared.hasUntrustedCertificate(host: activeBaseHost, port: activePort)
+            || CertificatePinStore.shared.hasUntrustedCertificate(host: domainHost, port: domainPort)
+        let domainReachable: Bool? = {
+            guard let domainHost else { return nil }
+            if let probedDomainHost,
+               domainHost.caseInsensitiveCompare(probedDomainHost) == .orderedSame {
+                return probedDomainReachable
+            }
+            guard let activeBaseHost,
+                  domainHost.caseInsensitiveCompare(activeBaseHost) == .orderedSame else {
+                return nil
+            }
+            return certificateUntrusted ? nil : isDSMReachable
+        }()
+        let agentConfigured = connectionStore?.agentConnection != nil
+        let agentHost = connectionStore?.agentConnection?.hostIdentity ?? agentHealth?.hostIdentity
+        let agentReachable: Bool? = {
+            guard agentConfigured, let agentHealth else { return nil }
+            switch agentHealth.state(at: now) {
+            case .connected:
+                return true
+            case .failed:
+                return false
+            case .stale:
+                // Cached metrics older than 15 minutes have not failed verification; avoid
+                // generating false disconnect alerts before a live Agent check runs.
+                return nil
+            }
+        }()
+        let eligibleServices = services.filter { $0.source != .package }
+        let infrastructureServices = eligibleServices.filter { Self.isSuppressedInfrastructureService($0) }
+        let overrideScope = ServiceEndpointOverrides.scope(
+            session: activeSession,
+            agentConnection: connectionStore?.agentConnection
+        ) ?? agentHealth.map { "agent:\($0.agentID.lowercased())" }
+        let legacyHosts = ServiceEndpointOverrides.legacyHosts(session: activeSession)
+        let offlineServices = eligibleServices
+            .filter { !Self.isSuppressedInfrastructureService($0) && $0.status == .offline }
+            .map { service -> TaskAutoInput.ServiceHealthIssue in
+                let endpoint = ServiceEndpointOverrides.load(
+                    service: service,
+                    deviceScope: overrideScope,
+                    legacyHosts: legacyHosts,
+                    defaults: defaults
+                ) ?? service.preferredEndpoint(for: activeSession?.baseURL)
+                let sharesDomainOutage = domainHost.map { host in
+                    guard let endpointHost = endpoint?.host else { return true }
+                    return endpointHost.caseInsensitiveCompare(host) == .orderedSame || !isDSMReachable
+                } ?? true
+                return TaskAutoInput.ServiceHealthIssue(
+                    key: service.launchpadVisibilityKey,
+                    name: service.name,
+                    isOffline: true,
+                    sharesDomainOutage: sharesDomainOutage
+                )
+            }
+        // Feed suppressed infrastructure containers as healthy so any pre-fix
+        // pending "服务不可达" alert keyed by visibilityKey resolves automatically.
+        let healthyServices = (
+            eligibleServices.filter { !Self.isSuppressedInfrastructureService($0) && $0.status == .online }
+                + infrastructureServices
+        )
+        .map { TaskAutoInput.ServiceHealthIssue(key: $0.launchpadVisibilityKey, name: $0.name, isOffline: false) }
+
+        let input = TaskAutoInput(
+            certificateHost: certHost,
+            certificateValidUntil: device.certificate?.validUntil,
+            certificateUntrusted: certificateUntrusted,
+            domainHost: domainHost,
+            domainReachable: domainReachable,
+            agentHost: agentHost,
+            agentConfigured: agentConfigured,
+            agentReachable: agentReachable,
+            storageTarget: device.name.isEmpty ? nil : device.name,
+            storageUsedRatio: device.storageUsed,
+            serviceIssues: offlineServices + healthyServices
+        )
+
+        let deletedIDs = Set(CloudSyncStore.retainedTaskDeletions(deletedTasks, now: now).map(\.id))
+        let result = TaskAutoDetectionEngine.reconcile(
+            input: input,
+            existingPending: tasks.map(\.autoSnapshotRecord),
+            existingCompleted: completedTasks.map(\.autoSnapshotRecord),
+            deletedIDs: deletedIDs,
+            now: now
+        )
+        var nextPending: [TaskAutoSnapshotRecord] = []
+        var nextCompleted = result.completed
+        var resolvedLegacyInfrastructure = false
+        for record in result.pending {
+            if Self.isLegacyInfrastructureServiceAlert(record, infrastructureServices: infrastructureServices) {
+                var resolved = record
+                resolved.completedAt = now
+                nextCompleted.insert(resolved, at: 0)
+                resolvedLegacyInfrastructure = true
+            } else {
+                nextPending.append(record)
+            }
+        }
+        lastAutoDetectionAt = now
+        guard result.changed || resolvedLegacyInfrastructure else { return }
+        tasks = nextPending.map(TaskItem.init(autoSnapshot:))
+        completedTasks = Array(nextCompleted.map(TaskItem.init(autoSnapshot:)).prefix(LocalTaskStore.maxHistoryCount))
+        persistTasks()
+        Task { await reconcileReminders(requestsAuthorization: false, now: now) }
+    }
+
+    private static func isSuppressedInfrastructureService(_ service: LaunchpadService) -> Bool {
+        LaunchpadDefaultVisibilityPolicy.isInfrastructureContainer(image: service.detail)
+            || isInfrastructureServiceName(service.name)
+    }
+
+    private static func isInfrastructureServiceName(_ rawName: String) -> Bool {
+        let lower = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["docker-socket-proxy", "nastart-agent", "nastart-agent-proxy", "nastart-agent-discovery"].contains(lower)
+            || lower.hasPrefix("nastart-agent")
+    }
+
+    private static func isLegacyInfrastructureServiceAlert(
+        _ task: TaskAutoSnapshotRecord,
+        infrastructureServices: [LaunchpadService]
+    ) -> Bool {
+        guard task.kindRawValue == TaskAutoKind.service.rawValue else { return false }
+        let prefix = "服务不可达："
+        guard task.title.hasPrefix(prefix) else { return false }
+        let targetName = String(task.title.dropFirst(prefix.count))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if isInfrastructureServiceName(targetName)
+            || LaunchpadDefaultVisibilityPolicy.isInfrastructureContainer(image: targetName) {
+            return true
+        }
+        return infrastructureServices.contains {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetName
+        }
+    }
+
+    @MainActor
+    func refreshNotificationAuthorization() async {
+        guard !isOfflineFixture else { return }
+        notificationAuthorization = await ReminderNotificationScheduler.currentAuthorizationStatus()
+    }
+
+    @MainActor
+    @discardableResult
+    func requestNotificationAuthorization() async -> TaskAuthorizationState {
+        guard !isOfflineFixture else { return .unknown }
+        let status = await ReminderNotificationScheduler.requestAuthorization()
+        notificationAuthorization = status
+        await reconcileReminders(requestsAuthorization: false)
+        return status
+    }
+
+    @MainActor
+    func reconcileReminders(requestsAuthorization: Bool = false, now: Date = Date()) async {
+        guard !isOfflineFixture else { return }
+        var cycles = notifiedTaskCycles
+        let status = await ReminderNotificationScheduler.reconcile(
+            pending: tasks,
+            completed: completedTasks,
+            notifiedCycles: &cycles,
+            requestsAuthorization: requestsAuthorization,
+            now: now
+        )
+        guard !Task.isCancelled else { return }
+        notificationAuthorization = status
+        let activeCycles = Set(tasks.map { TaskReminderPolicy.cycleKey(for: $0.notificationCandidate) })
+        let mergedCycles = notifiedTaskCycles.union(cycles).intersection(activeCycles)
+        if mergedCycles != notifiedTaskCycles {
+            notifiedTaskCycles = mergedCycles
+            _ = localTaskStore.save(
+                pending: tasks,
+                history: completedTasks,
+                deletedTasks: deletedTasks,
+                notifiedCycles: notifiedTaskCycles
+            )
+        }
+    }
+
+    @MainActor
     private func scheduleReminder(_ task: TaskItem, requestsAuthorization: Bool) {
         guard !isOfflineFixture else { return }
         ReminderNotificationScheduler.schedule(task, requestsAuthorization: requestsAuthorization)
+        Task { @MainActor in
+            await reconcileReminders(requestsAuthorization: requestsAuthorization)
+        }
     }
 
     @MainActor
@@ -2285,9 +3307,14 @@ final class AppDataStore: ObservableObject {
 
     @MainActor
     private func persistTasks() {
-        deletedTasks = localTaskStore.save(
-            pending: tasks, history: completedTasks, deletedTasks: deletedTasks
-        ).deletedTasks
+        let saved = localTaskStore.save(
+            pending: tasks,
+            history: completedTasks,
+            deletedTasks: deletedTasks,
+            notifiedCycles: notifiedTaskCycles
+        )
+        deletedTasks = saved.deletedTasks
+        notifiedTaskCycles = saved.notifiedCycles
         noteLocalChange(in: .tasks)
     }
 
@@ -2318,13 +3345,17 @@ final class AppDataStore: ObservableObject {
     @MainActor
     func applyCloudSyncTasks(_ payload: CloudSyncTasks) {
         let state = localTaskStore.save(
-            pending: payload.pendingTasks, history: payload.completedTasks, deletedTasks: payload.deletedTasks
+            pending: payload.pendingTasks,
+            history: payload.completedTasks,
+            deletedTasks: payload.deletedTasks,
+            notifiedCycles: notifiedTaskCycles
         )
         tasks.forEach(cancelReminder)
         tasks = state.pending
         completedTasks = state.history
         deletedTasks = state.deletedTasks
-        tasks.forEach { scheduleReminder($0, requestsAuthorization: false) }
+        notifiedTaskCycles = state.notifiedCycles
+        Task { await reconcileReminders(requestsAuthorization: false) }
         lastRefreshSummaryKey = "mine.sync.applied"
     }
 
@@ -2356,12 +3387,14 @@ enum PlusStatus {
     case free
     case active
     case expired
+    case unavailable
 
     var titleKey: String {
         switch self {
         case .free: return "plus.status.free"
         case .active: return "plus.status.active"
         case .expired: return "plus.status.expired"
+        case .unavailable: return "plus.status.unavailable"
         }
     }
 }
@@ -2572,23 +3605,191 @@ struct PrivacyCacheCleaner {
     }
 }
 
+@MainActor
 final class EntitlementStore: ObservableObject {
-    @Published private(set) var plusStatus: PlusStatus
-
-    init(plusStatus: PlusStatus = .free) {
-#if DEBUG
-        self.plusStatus = .active
-#else
-        self.plusStatus = plusStatus
-#endif
+    enum Catalog {
+        case loading
+        case available([PlusStore.Plan: Product])
+        case unavailable
     }
 
-    var hasPlus: Bool {
+    enum Feedback: String {
+        case pending = "plus.purchase.pending"
+        case restored = "plus.restore.success"
+        case nothingToRestore = "plus.restore.empty"
+        case verificationFailed = "plus.error.verification"
+        case purchaseFailed = "plus.error.purchase"
+        case purchaseRestricted = "plus.error.restricted"
+        case restoreFailed = "plus.error.restore"
+        case networkError = "plus.error.network"
+        case productUnavailable = "plus.purchase.unavailable"
+    }
+
+    @Published private(set) var plusStatus: PlusStatus = .unavailable
+    @Published private(set) var catalog: Catalog = .loading
+    @Published private(set) var isOperating = false
+    @Published private(set) var feedback: Feedback?
+
+    private var transactionTask: Task<Void, Never>?
+    private var statusTask: Task<Void, Never>?
+    private var foregroundTask: Task<Void, Never>?
+    private var catalogTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var expiryTask: Task<Void, Never>?
+
 #if DEBUG
-        true
+    // Opt in via the Xcode launch argument; the published StoreKit state remains genuine.
+    private(set) var isDebugPlusActive = false
+
+    init(offlineFixtureStatus: PlusStatus) {
+        plusStatus = offlineFixtureStatus
+    }
 #else
-        plusStatus == .active
+    var isDebugPlusActive: Bool { false }
 #endif
+
+    init() {
+#if DEBUG
+        isDebugPlusActive = ProcessInfo.processInfo.arguments.contains("-NastartDebugPlusActive")
+#endif
+        transactionTask = Task { [weak self] in
+            for await result in PlusStore.transactionUpdates {
+                guard PlusStore.isPlusTransaction(result.unsafePayloadValue) else { continue }
+                await self?.refreshEntitlements()
+                if let transaction = PlusStore.verifiedTransaction(result) {
+                    await transaction.finish()
+                }
+            }
+        }
+        statusTask = Task { [weak self] in
+            for await status in Product.SubscriptionInfo.Status.updates {
+                guard PlusStore.isPlusTransaction(status.transaction.unsafePayloadValue) else { continue }
+                await self?.refreshEntitlements()
+            }
+        }
+        foregroundTask = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                await self?.refreshEntitlements()
+            }
+        }
+        Task { [weak self] in await self?.refreshEntitlements() }
+        Task { [weak self] in await self?.loadProducts() }
+    }
+
+    deinit {
+        transactionTask?.cancel()
+        statusTask?.cancel()
+        foregroundTask?.cancel()
+        catalogTask?.cancel()
+        refreshTask?.cancel()
+        expiryTask?.cancel()
+    }
+
+    var hasPlus: Bool { isDebugPlusActive || plusStatus == .active }
+
+    func loadProducts() async {
+        if let catalogTask {
+            await catalogTask.value
+            return
+        }
+        if case .unavailable = catalog { catalog = .loading }
+        let task = Task { [weak self] in
+            let products = try? await PlusStore.products()
+            if let products, !products.isEmpty {
+                self?.catalog = .available(products)
+            } else {
+                self?.catalog = .unavailable
+            }
+            self?.catalogTask = nil
+        }
+        catalogTask = task
+        await task.value
+    }
+
+    func purchase(_ plan: PlusStore.Plan) async {
+        guard !isOperating, plusStatus != .active,
+              case .available(let products) = catalog, let product = products[plan] else { return }
+        guard AppStore.canMakePayments else {
+            feedback = .purchaseRestricted
+            return
+        }
+        isOperating = true
+        feedback = nil
+        defer { isOperating = false }
+
+        do {
+            switch try await PlusStore.purchase(product) {
+            case .purchased(let transaction):
+                await refreshEntitlements()
+                await transaction.finish()
+            case .pending:
+                feedback = .pending
+            case .cancelled:
+                break
+            }
+        } catch {
+            feedback = Self.message(for: error, fallback: .purchaseFailed)
+        }
+    }
+
+    func restorePurchases() async {
+        guard !isOperating else { return }
+        isOperating = true
+        feedback = nil
+        defer { isOperating = false }
+
+        do {
+            try await PlusStore.restore()
+            await refreshEntitlements()
+            switch plusStatus {
+            case .active: feedback = .restored
+            case .free, .expired: feedback = .nothingToRestore
+            case .unavailable: feedback = .verificationFailed
+            }
+        } catch {
+            feedback = Self.message(for: error, fallback: .restoreFailed)
+        }
+    }
+
+    func refreshEntitlements() async {
+        // Serialize queries so an older snapshot cannot overwrite a purchase, restore or revocation.
+        let previous = refreshTask
+        let task = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let entitlement = await PlusStore.entitlement()
+            self?.apply(entitlement)
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func apply(_ entitlement: PlusStore.Entitlement) {
+        if plusStatus != entitlement.status {
+            plusStatus = entitlement.status
+        }
+        if plusStatus == .active && feedback == .pending { feedback = nil }
+        expiryTask?.cancel()
+        expiryTask = nil
+        if let nextCheck = entitlement.nextCheck {
+            expiryTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(max(0, nextCheck.timeIntervalSinceNow) + 1))
+                } catch { return }
+                await self?.refreshEntitlements()
+            }
+        }
+    }
+
+    private static func message(for error: Error, fallback: Feedback) -> Feedback? {
+        switch error {
+        case StoreKitError.userCancelled, is CancellationError: return nil
+        case StoreKitError.networkError: return .networkError
+        case Product.PurchaseError.purchaseNotAllowed: return .purchaseRestricted
+        case Product.PurchaseError.productUnavailable, StoreKitError.notAvailableInStorefront: return .productUnavailable
+        case PlusStore.ValidationError.unverified: return .verificationFailed
+        default: return fallback
+        }
     }
 
     func canUse(_ feature: PlusFeature) -> Bool {
@@ -2597,5 +3798,4 @@ final class EntitlementStore: ObservableObject {
             return hasPlus
         }
     }
-
 }

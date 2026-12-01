@@ -83,9 +83,10 @@ public final class NetworkMediaReadTimingRecorder: @unchecked Sendable {
 struct WebDAVMediaByteReader: NetworkMediaByteReader {
     let resource: WebDAVMediaResource
     let credential: WebDAVCredential?
-    private let transport = DAVPlaybackTransport()
+    private let transport: DAVPlaybackTransport
     init(resource: WebDAVMediaResource, credential: WebDAVCredential?) {
         self.resource = resource; self.credential = credential
+        transport = DAVPlaybackTransport(certificateAnchor: DAVCertificateAnchor(resource.originURL))
     }
     var byteCount: Int64 { resource.byteCount }
     var fileName: String { resource.path.name }
@@ -115,6 +116,7 @@ public struct WebDAVMediaResource: Sendable {
     public let path: DAVPath
     public let byteCount: Int64
     private let scope: WebDAVScope
+    fileprivate var originURL: URL { scope.baseURL }
     private let version: Version
 
     enum Version: Sendable {
@@ -152,8 +154,10 @@ public struct WebDAVMediaResource: Sendable {
     func read(offset: Int64, count: Int, credential: WebDAVCredential?, transport: DAVPlaybackTransport?) async throws -> Data {
         try Task.checkCancellation()
         let request = try request(offset: offset, count: count)
+        let anchor = transport == nil ? DAVCertificateAnchor(originURL) : transport?.certificateAnchor
         let operation = DAVRequestOperation(request: request, credential: credential,
-            limit: count, status: 206, exactBodyLength: count, transport: transport, validateResponse: { response in
+            limit: count, status: 206, certificateAnchor: anchor,
+            exactBodyLength: count, transport: transport, validateResponse: { response in
                 try validate(response, offset: offset, count: count)
             })
         do {

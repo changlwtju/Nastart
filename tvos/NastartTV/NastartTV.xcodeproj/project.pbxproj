@@ -44,6 +44,11 @@
         "C02610260000000000000001" = { isa = XCLocalSwiftPackageReference; relativePath = "../../ios/Nastart/Packages/NetworkMedia"; };
         "C02610260000000000000002" = { isa = XCSwiftPackageProductDependency; package = "C02610260000000000000001"; productName = NetworkMedia; };
         "C02610260000000000000003" = { isa = PBXBuildFile; productRef = "C02610260000000000000002"; };
+        "D02611300000000000000001" = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/apple/swift-nio-ssh.git"; requirement = { kind = upToNextMinorVersion; minimumVersion = 0.11.0; }; };
+        "D02611300000000000000002" = { isa = XCSwiftPackageProductDependency; package = "D02611300000000000000001"; productName = NIOSSH; };
+        "D02611300000000000000003" = { isa = PBXBuildFile; productRef = "D02611300000000000000002"; };
+        "D02611300000000000000004" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Core/Stores/NIOSSHSFTPTransport.swift"; sourceTree = SOURCE_ROOT; };
+        "D02611300000000000000005" = { isa = PBXBuildFile; fileRef = "D02611300000000000000004"; };
         "C11222030000000000000004" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/NastartTests/ServiceVisibilityIdentityTests.swift"; sourceTree = SOURCE_ROOT; };
         "B11222030000000000000004" = { isa = PBXBuildFile; fileRef = "C11222030000000000000004"; };
         "C11222030000000000000003" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVCloudSyncStore.swift"; sourceTree = "<group>"; };
@@ -52,6 +57,26 @@
         "B11222030000000000000002" = { isa = PBXBuildFile; fileRef = "C11222030000000000000002"; };
         "C11222030000000000000001" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Core/Models/LaunchpadServiceIdentity.swift"; sourceTree = SOURCE_ROOT; };
         "B11222030000000000000001" = { isa = PBXBuildFile; fileRef = "C11222030000000000000001"; };
+        "AE1129100000000000000001" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Features/Launchpad/AudioLyrics.swift"; sourceTree = SOURCE_ROOT; };
+        "AE1129100000000000000101" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000001"; };
+        "AE1129100000000000000002" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Features/Launchpad/AudioTrackMetadata.swift"; sourceTree = SOURCE_ROOT; };
+        "AE1129100000000000000102" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000002"; };
+        "AE1129100000000000000003" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Playback/Core/MediaPlaybackQueue.swift"; sourceTree = SOURCE_ROOT; };
+        "AE1129100000000000000103" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000003"; };
+        "AE1129100000000000000004" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Playback/Core/VideoPlayerInteractionPolicy.swift"; sourceTree = SOURCE_ROOT; };
+        "AE1129100000000000000104" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000004"; };
+        "AE1129100000000000000005" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVAudioPlayerView.swift"; sourceTree = "<group>"; };
+        "AE1129100000000000000105" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000005"; };
+        "AE1129100000000000000006" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Features/Launchpad/AudioArtworkAppearance.swift"; sourceTree = SOURCE_ROOT; };
+        "AE1129100000000000000106" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000006"; };
+        "AE1129100000000000000007" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVAudioStationView.swift"; sourceTree = "<group>"; };
+        "AE1129100000000000000107" = { isa = PBXBuildFile; fileRef = "AE1129100000000000000007"; };
+        "AE1130100000000000000001" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVNavidromeView.swift"; sourceTree = "<group>"; };
+        "AE1130100000000000000101" = { isa = PBXBuildFile; fileRef = "AE1130100000000000000001"; };
+        "AE1130100000000000000002" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVPlexView.swift"; sourceTree = "<group>"; };
+        "AE1130100000000000000102" = { isa = PBXBuildFile; fileRef = "AE1130100000000000000002"; };
+        "AE1130100000000000000003" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVEmbyView.swift"; sourceTree = "<group>"; };
+        "AE1130100000000000000103" = { isa = PBXBuildFile; fileRef = "AE1130100000000000000003"; };
         "D3516ED3516ED3516ED3516E1" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Core/Design/AppTheme.swift"; sourceTree = SOURCE_ROOT; };
         "D3516ED3516ED3516ED3516E2" = { isa = PBXBuildFile; fileRef = "D3516ED3516ED3516ED3516E1"; };
         "A0A0A0A0A0A0A0A0A0A0A001" = { isa = XCLocalSwiftPackageReference; relativePath = "../../ios/Nastart/Packages/KSPlayer"; };
@@ -133,6 +158,16 @@
 				"C11222030000000000000003",
 				"C11222030000000000000002",
 				"C11222030000000000000001",
+				"AE1129100000000000000001",
+				"AE1129100000000000000002",
+				"AE1129100000000000000003",
+				"AE1129100000000000000004",
+				"AE1129100000000000000005",
+				"AE1129100000000000000006",
+				"AE1129100000000000000007",
+				"AE1130100000000000000001",
+				"AE1130100000000000000002",
+				"AE1130100000000000000003",
 
 				"502473C5BF8E3E6EB2714B1B",
 				"133B50A28D531BA9BBD66092",
@@ -235,6 +270,16 @@
 				"B11222030000000000000003",
 				"B11222030000000000000002",
 				"B11222030000000000000001",
+				"AE1129100000000000000101",
+				"AE1129100000000000000102",
+				"AE1129100000000000000103",
+				"AE1129100000000000000104",
+				"AE1129100000000000000105",
+				"AE1129100000000000000106",
+				"AE1129100000000000000107",
+				"AE1130100000000000000101",
+				"AE1130100000000000000102",
+				"AE1130100000000000000103",
 
 				"BCFD578F407E450EC74E0CCF",
 				"9772520E9C8B780A3BDF4BBE",
@@ -242,6 +287,7 @@
 				"AF2946B135186D62DDF8A0B1",
 				"98B02F47963632BD555C244D",
 				"C58EB8AD6AC5028E0BEE4B86",
+				"D02611300000000000000005",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -251,6 +297,7 @@
 			"files" = (
                 "A0A0A0A0A0A0A0A0A0A0A003",
                 "C02610260000000000000003",
+                "D02611300000000000000003",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -331,7 +378,7 @@
 		};
 		"AFA453D66BD56200F8309211" = {
 			"isa" = "PBXNativeTarget";
-            packageProductDependencies = ("A0A0A0A0A0A0A0A0A0A0A002", "C02610260000000000000002");
+            packageProductDependencies = ("A0A0A0A0A0A0A0A0A0A0A002", "C02610260000000000000002", "D02611300000000000000002");
 			"buildConfigurationList" = "26C993D45E1364D496B1121A";
 			"buildPhases" = (
 				"85D2836A1C73E754B912DF63",
@@ -657,7 +704,7 @@
 		};
 		"DA75D0EE092E82CC5364D451" = {
 			"isa" = "PBXProject";
-            packageReferences = ("A0A0A0A0A0A0A0A0A0A0A001", "C02610260000000000000001");
+            packageReferences = ("A0A0A0A0A0A0A0A0A0A0A001", "C02610260000000000000001", "D02611300000000000000001");
 			"attributes" = {
 				"LastUpgradeCheck" = "2700";
 				"TargetAttributes" = {

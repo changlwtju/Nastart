@@ -15,14 +15,19 @@ import SwiftUI
 @MainActor public struct NetworkMediaDestinations {
     let files: AnyView
     let media: AnyView
+    let audioStation: AnyView?
+    let audioStationSubtitle: String?
     let playback: ((NetworkMediaPlaybackSource, @escaping () -> Void) -> AnyView)?
     let credits: NetworkMediaCreditsContext?
     /// Saved position for a source's `stableID`. A host without one offers a single Play action.
     let resumeSeconds: ((String) -> Double?)?
     public init(files: AnyView, media: AnyView,
+                audioStation: AnyView? = nil,
+                audioStationSubtitle: String? = nil,
                 playback: ((NetworkMediaPlaybackSource, @escaping () -> Void) -> AnyView)? = nil, credits: NetworkMediaCreditsContext? = nil,
                 resumeSeconds: ((String) -> Double?)? = nil) {
-        self.files = files; self.media = media; self.playback = playback; self.credits = credits
+        self.files = files; self.media = media; self.audioStation = audioStation; self.audioStationSubtitle = audioStationSubtitle
+        self.playback = playback; self.credits = credits
         self.resumeSeconds = resumeSeconds
     }
 }

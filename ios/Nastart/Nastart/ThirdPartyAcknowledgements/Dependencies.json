@@ -1,0 +1,627 @@
+[
+  {
+    "group": "swiftPackages",
+    "name": "DisplayCriteria",
+    "version": "2f83dfb2",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "FFmpegKit",
+    "group": "swiftPackages",
+    "version": "6.1.4",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "Get",
+    "group": "swiftPackages",
+    "version": "2.2.1",
+    "license": "MIT",
+    "notice": "Get"
+  },
+  {
+    "name": "Jellyfin SDK",
+    "group": "swiftPackages",
+    "version": "2.1.0",
+    "license": "MPL-2.0",
+    "notice": "MPL-2.0"
+  },
+  {
+    "group": "swiftPackages",
+    "name": "KSPlayer",
+    "version": "2f83dfb2",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "group": "swiftPackages",
+    "name": "LibSMB2 (libsmb2)",
+    "version": "4.0.0",
+    "license": "LGPL-2.1-or-later",
+    "notice": "LibSMB2-LGPL-2.1"
+  },
+  {
+    "group": "swiftPackages",
+    "name": "NetworkMedia",
+    "version": "2f83dfb2",
+    "firstParty": true
+  },
+  {
+    "name": "swift-asn1",
+    "group": "swiftPackages",
+    "version": "1.7.3",
+    "license": "Apache-2.0",
+    "notice": "swift-asn1",
+    "resolvedOnly": true
+  },
+  {
+    "name": "swift-atomics",
+    "group": "swiftPackages",
+    "version": "1.3.1",
+    "license": "Apache-2.0 + Swift Runtime Library Exception",
+    "notice": "swift-atomics"
+  },
+  {
+    "name": "swift-collections",
+    "group": "swiftPackages",
+    "version": "1.7.1",
+    "license": "Apache-2.0 + Swift Runtime Library Exception",
+    "notice": "swift-collections"
+  },
+  {
+    "name": "swift-crypto",
+    "group": "swiftPackages",
+    "version": "3.15.1",
+    "license": "Apache-2.0",
+    "notice": "swift-crypto"
+  },
+  {
+    "name": "swift-nio",
+    "group": "swiftPackages",
+    "version": "2.103.0",
+    "license": "Apache-2.0",
+    "notice": "swift-nio"
+  },
+  {
+    "name": "swift-nio-ssh",
+    "group": "swiftPackages",
+    "version": "0.11.0",
+    "license": "Apache-2.0",
+    "notice": "swift-nio-ssh"
+  },
+  {
+    "name": "swift-nio-transport-services",
+    "group": "swiftPackages",
+    "version": "1.28.0",
+    "license": "Apache-2.0",
+    "notice": "swift-nio-transport-services"
+  },
+  {
+    "name": "swift-system",
+    "group": "swiftPackages",
+    "version": "1.8.1",
+    "license": "Apache-2.0 + Swift Runtime Library Exception",
+    "notice": "swift-system",
+    "resolvedOnly": true
+  },
+  {
+    "group": "swiftPackages",
+    "name": "UDFRead (libudfread)",
+    "version": "1.2.0",
+    "license": "LGPL-2.1-or-later",
+    "notice": "libudfread-LGPL-2.1"
+  },
+  {
+    "name": "MobileVLCKit",
+    "group": "cocoaPods",
+    "version": "3.7.3",
+    "license": "LGPL v2.1"
+  },
+  {
+    "name": "FFmpeg (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "6.1.1",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libavcodec (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "60.31.102",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libavdevice (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "60.3.100",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libavfilter (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "9.12.100",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libavformat (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "60.16.100",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libavutil (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "58.29.100",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libswresample (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "4.12.100",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "libswscale (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "7.5.100",
+    "license": "GPL v3",
+    "notice": "GPL-3.0"
+  },
+  {
+    "name": "Little CMS (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "2.16",
+    "license": "MIT",
+    "notice": "Little-CMS"
+  },
+  {
+    "name": "dav1d (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "1.1.0",
+    "license": "BSD-2-Clause",
+    "notice": "dav1d-1.1.0"
+  },
+  {
+    "name": "libplacebo (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "6.338.2",
+    "license": "LGPL-2.1-or-later",
+    "notice": "libplacebo"
+  },
+  {
+    "name": "SRT (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "1.5.3",
+    "license": "MPL-2.0",
+    "notice": "SRT"
+  },
+  {
+    "name": "FreeType (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "2.13.2",
+    "license": "FTL OR GPL-2.0",
+    "notice": "FreeType"
+  },
+  {
+    "name": "FriBidi (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "1.0.12",
+    "license": "LGPL-2.1-or-later",
+    "notice": "FriBidi"
+  },
+  {
+    "name": "HarfBuzz (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "5.3.1",
+    "license": "Old MIT",
+    "notice": "HarfBuzz"
+  },
+  {
+    "name": "libass (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "0.17.1",
+    "license": "ISC",
+    "notice": "libass"
+  },
+  {
+    "name": "Fontconfig (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "2.14.2",
+    "license": "MIT-style and per-file notices",
+    "notice": "fontconfig"
+  },
+  {
+    "name": "GMP (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "6.2.1",
+    "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+    "notice": "GMP"
+  },
+  {
+    "name": "Nettle (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "3.9.1",
+    "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+    "notice": "Nettle"
+  },
+  {
+    "name": "Hogweed (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "3.9.1",
+    "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+    "notice": "Nettle"
+  },
+  {
+    "name": "GnuTLS (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "3.8.3",
+    "license": "LGPL-2.1-or-later",
+    "notice": "GnuTLS"
+  },
+  {
+    "name": "libtasn1 (FFmpegKit)",
+    "group": "nativeComponents",
+    "license": "LGPL-2.1-or-later",
+    "notice": "LGPL-2.1"
+  },
+  {
+    "name": "Samba libsmbclient (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "4.15.13",
+    "license": "GPL-3.0-or-later",
+    "notice": "Samba"
+  },
+  {
+    "name": "talloc (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "2.3.3",
+    "license": "LGPL-3.0-or-later",
+    "notice": "LGPL-3.0"
+  },
+  {
+    "name": "tdb (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "1.4.4",
+    "license": "LGPL-3.0-or-later",
+    "notice": "LGPL-3.0"
+  },
+  {
+    "name": "tevent (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "0.11.0",
+    "license": "LGPL-3.0-or-later",
+    "notice": "LGPL-3.0"
+  },
+  {
+    "name": "ldb (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "2.4.4",
+    "license": "LGPL-3.0-or-later",
+    "notice": "LGPL-3.0"
+  },
+  {
+    "name": "Heimdal (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "Samba 4.15.13",
+    "license": "BSD-3-Clause and per-file notices",
+    "notice": "Samba-Heimdal"
+  },
+  {
+    "name": "popt (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "Samba 4.15.13",
+    "license": "MIT",
+    "notice": "Samba-popt"
+  },
+  {
+    "name": "ZVBI (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "0.2.42",
+    "license": "GPL/LGPL and per-file notices",
+    "notice": "ZVBI"
+  },
+  {
+    "name": "MoltenVK (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "1.2.8",
+    "license": "Apache-2.0",
+    "notice": "MoltenVK"
+  },
+  {
+    "name": "SPIRV-Cross (FFmpegKit)",
+    "group": "nativeComponents",
+    "license": "Apache-2.0",
+    "notice": "SPIRV-Cross"
+  },
+  {
+    "name": "shaderc (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "2024.0",
+    "license": "Apache-2.0",
+    "notice": "shaderc"
+  },
+  {
+    "name": "glslang (FFmpegKit)",
+    "group": "nativeComponents",
+    "version": "14.0.0",
+    "license": "BSD-3-Clause / per-file notices",
+    "notice": "glslang"
+  },
+  {
+    "name": "SPIRV-Tools (FFmpegKit)",
+    "group": "nativeComponents",
+    "license": "Apache-2.0",
+    "notice": "SPIRV-Tools"
+  },
+  {
+    "name": "SPIRV-Headers (FFmpegKit)",
+    "group": "nativeComponents",
+    "license": "MIT / per-file notices",
+    "notice": "SPIRV-Headers"
+  },
+  {
+    "name": "LibVLC (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "3.0.23",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-LibVLC"
+  },
+  {
+    "name": "FFmpeg (libavcodec, libavformat, libavutil, libswscale) (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "4.4.5",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-FFmpeg--libavcodec--libavformat--libavutil--libswscale-"
+  },
+  {
+    "name": "libarchive (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "3.8.0",
+    "license": "BSD-style per-file licenses",
+    "notice": "libarchive"
+  },
+  {
+    "name": "libaom (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "3.5.0",
+    "license": "BSD-2-Clause + AOM patent license",
+    "notice": "libaom-notice"
+  },
+  {
+    "name": "dav1d (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.5.1",
+    "license": "BSD-2-Clause",
+    "notice": "dav1d-1.5.1"
+  },
+  {
+    "name": "libdvbpsi (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.3.3",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-libdvbpsi"
+  },
+  {
+    "name": "libdsm (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "0.4.3",
+    "license": "LGPL-2.1-or-later and MIT notices",
+    "notice": "libdsm"
+  },
+  {
+    "name": "libebml (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.4.3",
+    "license": "LGPL-2.1-or-later",
+    "notice": "libebml"
+  },
+  {
+    "name": "libFLAC (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.3.4",
+    "license": "BSD-3-Clause",
+    "notice": "FLAC"
+  },
+  {
+    "name": "FreeType (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "2.13.1",
+    "license": "FTL OR GPL-2.0",
+    "notice": "FreeType-2.13.1"
+  },
+  {
+    "name": "FriBidi (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.0.12",
+    "license": "LGPL-2.1-or-later",
+    "notice": "FriBidi"
+  },
+  {
+    "name": "libgcrypt (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.10.1",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-libgcrypt"
+  },
+  {
+    "name": "libgpg-error (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.27",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-libgpg-error"
+  },
+  {
+    "name": "libgsm (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.0.13",
+    "license": "GSM / TU Berlin permissive license",
+    "notice": "MobileVLC-libgsm"
+  },
+  {
+    "name": "HarfBuzz (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "11.5.0",
+    "license": "Old MIT",
+    "notice": "MobileVLC-HarfBuzz"
+  },
+  {
+    "name": "libass (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "0.17.3",
+    "license": "ISC",
+    "notice": "libass-0.17.3"
+  },
+  {
+    "name": "libmatroska (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.7.0",
+    "license": "LGPL-2.1-or-later",
+    "notice": "libmatroska"
+  },
+  {
+    "name": "LIVE555 (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "2016.10.21",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-LIVE555"
+  },
+  {
+    "name": "libmodplug (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "0.8.9.0",
+    "license": "Public domain notice",
+    "notice": "libmodplug"
+  },
+  {
+    "name": "libmpg123 (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.30.1",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-libmpg123"
+  },
+  {
+    "name": "libnfs (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "5.0.1",
+    "license": "LGPL-2.1-or-later and BSD-2-Clause",
+    "notice": "libnfs"
+  },
+  {
+    "name": "libogg (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.3.6",
+    "license": "BSD-3-Clause",
+    "notice": "libogg"
+  },
+  {
+    "name": "libopus (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.3",
+    "license": "BSD-3-Clause",
+    "notice": "libopus"
+  },
+  {
+    "name": "libpng (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.6.50",
+    "license": "libpng-2.0",
+    "notice": "libpng-1.6.50"
+  },
+  {
+    "name": "Protocol Buffers Lite (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "3.1.0",
+    "license": "BSD-3-Clause",
+    "notice": "protobuf"
+  },
+  {
+    "name": "libsmb2 (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "4.0.0",
+    "license": "LGPL-2.1-or-later",
+    "notice": "LibSMB2-LGPL-2.1"
+  },
+  {
+    "name": "libsoxr (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "0.1.3",
+    "license": "LGPL-2.1-or-later",
+    "notice": "soxr"
+  },
+  {
+    "name": "Speex (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.2.1",
+    "license": "BSD-3-Clause",
+    "notice": "speex"
+  },
+  {
+    "name": "libssh2 (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.10.0",
+    "license": "BSD-3-Clause",
+    "notice": "libssh2"
+  },
+  {
+    "name": "TagLib (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.13.1",
+    "license": "LGPL-2.1 OR MPL-1.1",
+    "notice": "TagLib-combined"
+  },
+  {
+    "name": "libtheora (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.1.1",
+    "license": "BSD-3-Clause",
+    "notice": "libtheora"
+  },
+  {
+    "name": "TwoLAME (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "0.4.0",
+    "license": "LGPL-2.1-or-later",
+    "notice": "MobileVLC-TwoLAME"
+  },
+  {
+    "name": "pupnp (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.14.13",
+    "license": "BSD-3-Clause",
+    "notice": "pupnp"
+  },
+  {
+    "name": "libvorbis (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.3.6",
+    "license": "BSD-3-Clause",
+    "notice": "libvorbis"
+  },
+  {
+    "name": "libvpx (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "1.15.2",
+    "license": "BSD-3-Clause + PATENTS",
+    "notice": "libvpx-combined"
+  },
+  {
+    "name": "libxml2 (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "2.9.14",
+    "license": "MIT",
+    "notice": "libxml2"
+  },
+  {
+    "name": "ZVBI (MobileVLCKit)",
+    "group": "nativeComponents",
+    "version": "0.2.35",
+    "license": "GPL/LGPL and per-file notices"
+  }
+]

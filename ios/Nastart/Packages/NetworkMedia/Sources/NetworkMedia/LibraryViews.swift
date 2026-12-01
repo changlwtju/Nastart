@@ -294,6 +294,7 @@ private func networkMessage(_ error: Error) -> String {
     if let error = error as? NetworkMediaError { return error.errorDescription ?? networkL("连接未完成。") }
     if let error = error as? FTPReadError { return error.errorDescription ?? networkL("连接未完成。") }
     if let error = error as? SMBReadError { return error.errorDescription ?? networkL("连接未完成。") }
+    if let error = error as? SFTPError { return error.errorDescription ?? networkL("连接未完成。") }
     if error is FTPListingError { return networkL("FTP 目录内容无法识别。") }
     if let error = error as? WebDAVConnectionFields.FieldError { return error.errorDescription ?? networkL("请检查连接信息。") }
     if let error = error as? URLError {
@@ -401,8 +402,19 @@ private struct NetworkMediaLibraryView: View {
                 }
             }
             let unassigned = model.connections.filter { connection in !model.libraries.contains { $0.connectionID == connection.id } }
-            if !model.libraries.isEmpty || !media.isEmpty || !unassigned.isEmpty {
+            let hasAudioStation = destinations?.audioStation != nil
+            if !model.libraries.isEmpty || !media.isEmpty || !unassigned.isEmpty || hasAudioStation {
                 NetworkContentSection(title: "媒体库") {
+                    if let audioStation = destinations?.audioStation {
+                        NavigationLink { audioStation } label: {
+                            NetworkActionLabel(
+                                title: "Audio Station",
+                                symbol: "hifispeaker.fill",
+                                subtitle: destinations?.audioStationSubtitle ?? "音乐库 · 支持原声直通",
+                                semanticText: true
+                            )
+                        }.accessibilityIdentifier("network.browse.audioStation")
+                    }
                     ForEach(media) { media in
                         NavigationLink { media.destination } label: {
                             NetworkActionLabel(title: media.title, symbol: "play.rectangle.fill", subtitle: "使用已有登录进入媒体库")
@@ -469,11 +481,13 @@ private struct NetworkMediaLibraryView: View {
             NetworkConnectionsView(model: model, nas: nas, services: services, destinations: destinations)
                 .environment(\.networkAppearance, appearance)
         }
+        .fullScreenCover(isPresented: $adding) { NetworkSourceAddView(model: model) }
+        .fullScreenCover(item: $reusing) { NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection) }
         #else
         .sheet(isPresented: $managing) { NetworkConnectionsView(model: model, nas: nas, services: services, destinations: destinations) }
-        #endif
         .sheet(isPresented: $adding) { NetworkSourceAddView(model: model) }
         .sheet(item: $reusing) { NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection) }
+        #endif
         // Pushing a library hides this page too. The shared model owns scans
         // across that navigation; cancel explicitly, on background, or deinit.
         .onChange(of: scenePhase) { phase in if phase != .active { model.cancel() } }
@@ -1543,6 +1557,11 @@ private struct NetworkSourceAddView: View {
                     NavigationLink { NetworkLibraryAddView(model: model, family: .smb, didAdd: { onAdded(); dismiss() }) } label: {
                         NetworkNewSMBLabel()
                     }.accessibilityIdentifier("network.protocol.smb")
+                    if SFTPTransportRegistry.isConfigured {
+                        NavigationLink { NetworkLibraryAddView(model: model, family: .sftp, didAdd: { onAdded(); dismiss() }) } label: {
+                            NetworkNewSFTPLabel()
+                        }.accessibilityIdentifier("network.protocol.sftp")
+                    }
             }.toolbar { ToolbarItem(placement: .cancellationAction) {
                 Button("取消") { dismiss() }.accessibilityIdentifier("network.source.cancel")
             } }
@@ -1571,14 +1590,22 @@ private struct NetworkNewSMBLabel: View {
     }
 }
 
+private struct NetworkNewSFTPLabel: View {
+    var body: some View {
+        NetworkActionLabel(title: "添加 SFTP", symbol: "lock.shield",
+            subtitle: "SFTP · 通过 SSH 只读浏览目录并流式播放", semanticText: true)
+    }
+}
+
 /// Which connection form a new source starts from; a saved address decides after that.
 private enum NetworkStorageFamily {
-    case webDAV, ftp, smb
+    case webDAV, ftp, smb, sftp
     var defaultName: String {
         switch self {
         case .webDAV: return "我的 WebDAV"
         case .ftp: return "我的 FTP"
         case .smb: return "我的 SMB"
+        case .sftp: return "我的 SFTP"
         }
     }
     var addTitle: String {
@@ -1586,6 +1613,7 @@ private enum NetworkStorageFamily {
         case .webDAV: return "添加 WebDAV"
         case .ftp: return "添加 FTP / FTPS"
         case .smb: return "添加 SMB"
+        case .sftp: return "添加 SFTP"
         }
     }
     var defaultScheme: WebDAVConnectionFields.Scheme {
@@ -1593,18 +1621,21 @@ private enum NetworkStorageFamily {
         case .webDAV: return .https
         case .ftp: return .ftpes
         case .smb: return .smb
+        case .sftp: return .sftp
         }
     }
 }
 
 private func networkDefaultConnectionName(_ scope: WebDAVScope) -> String {
     if scope.isSMB { return networkL("我的 SMB") }
+    if scope.isSFTP { return networkL("我的 SFTP") }
     return networkL(scope.ftpSecurity == nil ? "我的 WebDAV" : "我的 FTP")
 }
 
 private func networkStorageKind(_ address: String) -> String {
     let scope = try? WebDAVScope(storageAddress: address)
     if scope?.isSMB == true { return "SMB" }
+    if scope?.isSFTP == true { return "SFTP" }
     switch scope?.ftpSecurity {
     case .none: return "WebDAV"
     case .plainFTP: return "FTP"
@@ -1619,6 +1650,7 @@ private func networkPortPlaceholder(_ scheme: WebDAVConnectionFields.Scheme) -> 
     case .ftps: return networkL("990（留空使用默认）")
     case .ftpes, .ftp: return networkL("21（留空使用默认）")
     case .smb: return networkL("445（留空使用默认）")
+    case .sftp: return networkL("22（留空使用默认）")
     }
 }
 
@@ -1664,6 +1696,7 @@ struct OfflineSourceAddScene: View {
             Button {} label: { NetworkNewWebDAVLabel() }
             Button {} label: { NetworkNewFTPLabel() }
             Button {} label: { NetworkNewSMBLabel() }
+            Button {} label: { NetworkNewSFTPLabel() }
         }
         .safeAreaInset(edge: .bottom) {
             Text("离线界面测试 · 合成添加页").font(.caption2).dynamicTypeSize(.large)
@@ -1728,10 +1761,10 @@ private struct NetworkWebDAVConnectionForm: View {
             }
             NetworkContentSection(title: "连接信息") {
                 inputRow("名称") {
-                    TextField(networkText(fields.scheme == .smb ? NetworkStorageFamily.smb.defaultName : fields.scheme.isFTP ? NetworkStorageFamily.ftp.defaultName : NetworkStorageFamily.webDAV.defaultName), text: $name).focused($field, equals: .name)
+                    TextField(networkText(fields.scheme == .smb ? NetworkStorageFamily.smb.defaultName : fields.scheme == .sftp ? NetworkStorageFamily.sftp.defaultName : fields.scheme.isFTP ? NetworkStorageFamily.ftp.defaultName : NetworkStorageFamily.webDAV.defaultName), text: $name).focused($field, equals: .name)
                         .submitLabel(.next).onSubmit { field = .host }.accessibilityLabel("名称").accessibilityIdentifier(prefix + ".name")
                 }
-                if fields.scheme != .smb {
+                if fields.scheme != .smb && fields.scheme != .sftp {
                 inputRow("协议") {
                     Picker("协议", selection: $fields.scheme) {
                         if fields.scheme.isFTP {
@@ -1751,7 +1784,7 @@ private struct NetworkWebDAVConnectionForm: View {
                 }
                 inputRow("端口") {
                     TextField(networkPortPlaceholder(fields.scheme), text: $fields.port).keyboardType(.numbersAndPunctuation)
-                        .focused($field, equals: .port).submitLabel(.next).onSubmit { field = .username }.accessibilityLabel("端口").accessibilityIdentifier(prefix + ".port").accessibilityHint(fields.scheme == .smb ? "可留空，SMB 默认使用 445。" : fields.scheme.isFTP ? "可留空，FTP 和 FTPS 默认使用 21，隐式 FTPS 默认使用 990。" : "可留空，HTTPS 默认使用 443，HTTP 默认使用 80。")
+                        .focused($field, equals: .port).submitLabel(.next).onSubmit { field = .username }.accessibilityLabel("端口").accessibilityIdentifier(prefix + ".port").accessibilityHint(fields.scheme == .smb ? "可留空，SMB 默认使用 445。" : fields.scheme == .sftp ? "可留空，SFTP 默认使用 22。" : fields.scheme.isFTP ? "可留空，FTP 和 FTPS 默认使用 21，隐式 FTPS 默认使用 990。" : "可留空，HTTPS 默认使用 443，HTTP 默认使用 80。")
                 }
                 inputRow("用户名") {
                     TextField("用户名", text: $username).autocorrectionDisabled().textInputAutocapitalization(.never).textContentType(contentTypesEnabled ? .username : nil)
@@ -1797,7 +1830,8 @@ private struct NetworkWebDAVConnectionForm: View {
                 if fields.scheme == .http { Text("HTTP 不加密传输；服务支持时建议选择 HTTPS。").font(NetworkType.caption).foregroundStyle(.secondary) }
                 if fields.scheme == .ftp { Text("FTP 不加密传输，账号、密码和文件内容都可能被同一网络中的设备读取，只建议在可信的局域网使用。").font(NetworkType.caption).foregroundStyle(.secondary) }
                 if fields.scheme == .smb { Text("路径可留空，连接后选择共享和文件夹。SMB 无法确认服务器身份，只建议在局域网或 VPN 中使用。").font(NetworkType.caption).foregroundStyle(.secondary) }
-                if fields.scheme == .ftpes || fields.scheme == .ftps { Text("FTPS 要求证书与地址匹配，自签名证书或用 IP 连接会被拒绝。").font(NetworkType.caption).foregroundStyle(.secondary) }
+                if fields.scheme == .sftp { Text("首次连接会显示服务器 SSH 指纹；确认后仅以只读方式浏览目录和流式读取视频。").font(NetworkType.caption).foregroundStyle(.secondary) }
+                if fields.scheme == .ftpes || fields.scheme == .ftps { Text("FTPS 会校验服务器 TLS 证书；若已在同机信任同一主机和端口的自签名证书，将自动沿用该证书锚点。").font(NetworkType.caption).foregroundStyle(.secondary) }
                 Text("只读取你选择的目录，不会改写服务器文件。").font(NetworkType.caption).foregroundStyle(.secondary)
                 if let note { Text(networkText(note)).font(NetworkType.caption).foregroundStyle(.secondary) }
                 NetworkConnectionFormActions(actionLabel: actionLabel, busyLabel: busyLabel, prefix: prefix,
@@ -2013,6 +2047,45 @@ public struct OfflineWebDAVFormScene: View {
 }
 #endif
 
+private struct SFTPHostKeyTrustPrompt: Identifiable {
+    let id = UUID()
+    let endpoint: SFTPEndpoint
+    let fingerprint: String
+    let openSSHKey: String
+    let retry: () -> Void
+}
+
+private extension View {
+    func networkSFTPHostKeyAlert(
+        prompt: Binding<SFTPHostKeyTrustPrompt?>,
+        errorMessage: Binding<String?>
+    ) -> some View {
+        alert(
+            "确认信任 SFTP 服务器指纹？",
+            isPresented: Binding(
+                get: { prompt.wrappedValue != nil },
+                set: { if !$0 { prompt.wrappedValue = nil } }
+            ),
+            presenting: prompt.wrappedValue
+        ) { current in
+            Button("信任并继续") {
+                prompt.wrappedValue = nil
+                do {
+                    try SFTPTransportRegistry.trustHostKey(current.openSSHKey, for: current.endpoint)
+                    current.retry()
+                } catch {
+                    errorMessage.wrappedValue = networkMessage(error)
+                }
+            }
+            Button("取消", role: .cancel) {
+                prompt.wrappedValue = nil
+            }
+        } message: { current in
+            Text("服务器 \(current.endpoint.host):\(current.endpoint.port) 的 SSH 主机指纹为：\n\(current.fingerprint)\n确认无误后将保存在本机，后续连接若密钥变化会立即拦截。")
+        }
+    }
+}
+
 private struct NetworkLibraryAddView: View {
     @ObservedObject var model: NetworkLibrariesModel
     var family = NetworkStorageFamily.webDAV
@@ -2027,6 +2100,7 @@ private struct NetworkLibraryAddView: View {
     @State private var error: String?
     @State private var connecting = false
     @State private var connectionTask: Task<Void, Never>?
+    @State private var hostKeyPrompt: SFTPHostKeyTrustPrompt?
     private struct Connection { let scope: WebDAVScope; let credential: WebDAVCredential; let client: any ReadOnlyDirectorySource; let entries: [RemoteMediaEntry] }
     var body: some View {
         Group {
@@ -2051,6 +2125,7 @@ private struct NetworkLibraryAddView: View {
             fields.scheme = family.defaultScheme
         }
         .onDisappear { connectionTask?.cancel() }
+        .networkSFTPHostKeyAlert(prompt: $hostKeyPrompt, errorMessage: $error)
     }
     private func cancel() {
         guard !folderSaving else { return }
@@ -2090,6 +2165,20 @@ private struct NetworkLibraryAddView: View {
                     password = ""; didAdd()
                 } else { connection = Connection(scope: scope, credential: credential, client: client, entries: entries) }
             } catch is CancellationError { }
+            catch let sftpError as SFTPError {
+                if case .hostKeyUntrusted(let fingerprint, let openSSHKey) = sftpError,
+                   let scope = try? fields.scope(),
+                   let host = scope.baseURL.host {
+                    hostKeyPrompt = SFTPHostKeyTrustPrompt(
+                        endpoint: SFTPEndpoint(host: host, port: scope.baseURL.port ?? 22),
+                        fingerprint: fingerprint,
+                        openSSHKey: openSSHKey,
+                        retry: { connect(saveOnly: saveOnly) }
+                    )
+                } else {
+                    self.error = networkMessage(sftpError)
+                }
+            }
             catch { self.error = networkMessage(error) }
         }
     }
@@ -2205,6 +2294,7 @@ private struct NetworkConnectionEditor: View {
     private let hasSavedPassword: Bool
     @State private var failure: String?
     @State private var task: Task<Void, Never>?
+    @State private var hostKeyPrompt: SFTPHostKeyTrustPrompt?
     init(model: NetworkLibrariesModel, connection: NetworkStorageConnection, onSaved: @escaping () -> Void) {
         self.model = model; self.connection = connection; self.onSaved = onSaved
         _name = State(initialValue: connection.name)
@@ -2217,22 +2307,42 @@ private struct NetworkConnectionEditor: View {
     var body: some View {
         NavigationStack {
             NetworkWebDAVConnectionForm(name: $name, fields: $fields, username: $username, password: $password,
-                title: fields.scheme == .smb ? networkL("编辑 SMB") : fields.scheme.isFTP ? networkL("编辑 FTP") : networkL("编辑 WebDAV"), subtitle: networkL("连接设置"), actionLabel: networkL("验证并保存"), busyLabel: networkL("正在验证 · 已发现 \(model.discovered) 个视频"),
+                title: fields.scheme == .smb ? networkL("编辑 SMB") : fields.scheme == .sftp ? networkL("编辑 SFTP") : fields.scheme.isFTP ? networkL("编辑 FTP") : networkL("编辑 WebDAV"), subtitle: networkL("连接设置"), actionLabel: networkL("验证并保存"), busyLabel: networkL("正在验证 · 已发现 \(model.discovered) 个视频"),
                 prefix: "network.connectionEdit", note: "媒体文件夹保留各自的已选路径；路径栏用于添加文件夹时的起始位置。更换地址或账号会先验证并重建关联媒体库，失败或取消保留原配置。",
                 busy: task != nil, error: failure, passwordSaved: hasSavedPassword) {
-                    failure = nil
-                    task = Task { @MainActor in
-                        do {
-                            try await model.editConnection(connection, name: name, scope: fields.scope(), credential: WebDAVCredential(username: username, password: password))
-                            task = nil; password = ""; dismiss(); onSaved()
-                        } catch is CancellationError { task = nil }
-                        catch { failure = networkMessage(error); task = nil }
-                    }
+                    saveEditedConnection()
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { task?.cancel(); dismiss() }.accessibilityIdentifier("network.connectionEdit.cancel")
                 } }
         }.onDisappear { task?.cancel() }
+        .networkSFTPHostKeyAlert(prompt: $hostKeyPrompt, errorMessage: $failure)
+    }
+
+    private func saveEditedConnection() {
+        failure = nil
+        task = Task { @MainActor in
+            do {
+                try await model.editConnection(connection, name: name, scope: fields.scope(), credential: WebDAVCredential(username: username, password: password))
+                task = nil; password = ""; dismiss(); onSaved()
+            } catch is CancellationError { task = nil }
+            catch let sftpError as SFTPError {
+                task = nil
+                if case .hostKeyUntrusted(let fingerprint, let openSSHKey) = sftpError,
+                   let scope = try? fields.scope(),
+                   let host = scope.baseURL.host {
+                    hostKeyPrompt = SFTPHostKeyTrustPrompt(
+                        endpoint: SFTPEndpoint(host: host, port: scope.baseURL.port ?? 22),
+                        fingerprint: fingerprint,
+                        openSSHKey: openSSHKey,
+                        retry: { saveEditedConnection() }
+                    )
+                } else {
+                    failure = networkMessage(sftpError)
+                }
+            }
+            catch { failure = networkMessage(error); task = nil }
+        }
     }
 }
 

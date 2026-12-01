@@ -1,4 +1,5 @@
 import SwiftUI
+import MediaPlayer
 import NetworkMedia
 import AVKit
 
@@ -552,6 +553,7 @@ struct TVMediaGrid: View {
     var searchMode = false
     @State private var search = ""
     @State private var submittedSearch = ""
+    @State private var favoritesOnly = false
     @State private var items: [TVMediaItem] = []
     @State private var loading = true
     @State private var loadingMore = false
@@ -574,6 +576,19 @@ struct TVMediaGrid: View {
                     TVPageHeading(title: title, subtitle: searchMode ? "查找电影、剧集与音乐" : "选择喜欢的内容，开始播放")
                     Spacer(minLength: 20)
                     MediaLibraryToolbar {
+                        if !searchMode {
+                            Button {
+                                favoritesOnly.toggle()
+                                reload = UUID()
+                            } label: {
+                                Label(favoritesOnly ? "仅看收藏" : "全部内容", systemImage: favoritesOnly ? "heart.fill" : "heart")
+                                    .font(.system(size: 24, weight: .medium))
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(TVTileStyle())
+                            .accessibilityIdentifier("tv.media.favorites")
+                        }
                         MediaLibraryMenu {
                             Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
                                 .disabled(loading || loadingMore).accessibilityIdentifier("tv.media.refresh")
@@ -647,7 +662,7 @@ struct TVMediaGrid: View {
             defer { loading = false }
             guard !searchMode || !submittedSearch.isEmpty else { return }
             do {
-                let page = try await client.items(parent: parent, search: submittedSearch)
+                let page = try await client.items(parent: parent, search: submittedSearch, favoritesOnly: favoritesOnly)
                 try Task.checkCancellation()
                 items = page; nextOffset = page.count; hasMore = page.count == 60; loadedGeneration = reload
             } catch { if !Task.isCancelled { self.error = (error as? TVClientError)?.localizedDescription ?? "加载失败，请检查网络。" } }
@@ -682,11 +697,11 @@ struct TVMediaGrid: View {
     private func loadNextPage() {
         guard hasMore, !loading, !loadingMore, error == nil else { return }
         loadingMore = true
-        let generation = reload, query = submittedSearch, offset = nextOffset
+        let generation = reload, query = submittedSearch, onlyFavorites = favoritesOnly, offset = nextOffset
         pageTask = Task {
             defer { if reload == generation { loadingMore = false } }
             do {
-                let page = try await client.items(parent: parent, search: query, start: offset)
+                let page = try await client.items(parent: parent, search: query, favoritesOnly: onlyFavorites, start: offset)
                 try Task.checkCancellation()
                 guard reload == generation else { return }
                 let ids = Set(items.map(\.Id))
@@ -863,6 +878,9 @@ struct TVDetailView: View {
     @State private var overviewWidth: CGFloat = 0
     @State private var reload = UUID()
     @State private var playback: TVPlayIntent?
+    @State private var favoriteOverride: Bool?
+    @State private var playedOverride: Bool?
+    @State private var savingUserData = false
     @FocusState private var focusedDetail: String?
     @State private var requestedDetailFocus: String?
     @State private var lastActionFocus = "tv.play"
@@ -876,8 +894,11 @@ struct TVDetailView: View {
            let lastPersonFocus, personFocusIDs.contains(lastPersonFocus) { return lastPersonFocus }
         return personFocusIDs.first
     }
+    private var isFavoriteState: Bool { favoriteOverride ?? item.isFavorite }
+    private var isPlayedState: Bool { playedOverride ?? item.isPlayed }
     private var actionFocusIDs: [String] {
         ["tv.play"] + (item.resumeSeconds > 0 ? ["tv.play.restart"] : [])
+            + ["tv.detail.favorite", "tv.detail.played"]
             + (foldsOverview ? ["tv.detail.overview"] : []) + (error == nil ? [] : ["tv.detail.retry"])
     }
     private var item: TVMediaItem { detail ?? initialItem }
@@ -936,6 +957,26 @@ struct TVDetailView: View {
                                     .tvDetailFocusFrame("tv.play.restart")
                                     .onMoveCommand { moveDetailFocus(from: "tv.play.restart", direction: $0) }
                             }
+                            Button { toggleFavorite() } label: {
+                                Label(isFavoriteState ? "已收藏" : "收藏", systemImage: isFavoriteState ? "heart.fill" : "heart")
+                                    .font(TVType.body)
+                            }
+                            .buttonStyle(TVTileStyle())
+                            .disabled(savingUserData)
+                            .accessibilityIdentifier("tv.detail.favorite")
+                            .focused($focusedDetail, equals: "tv.detail.favorite")
+                            .tvDetailFocusFrame("tv.detail.favorite")
+                            .onMoveCommand { moveDetailFocus(from: "tv.detail.favorite", direction: $0) }
+                            Button { togglePlayed() } label: {
+                                Label(isPlayedState ? "已看完" : "标为已看", systemImage: isPlayedState ? "checkmark.circle.fill" : "checkmark.circle")
+                                    .font(TVType.body)
+                            }
+                            .buttonStyle(TVTileStyle())
+                            .disabled(savingUserData)
+                            .accessibilityIdentifier("tv.detail.played")
+                            .focused($focusedDetail, equals: "tv.detail.played")
+                            .tvDetailFocusFrame("tv.detail.played")
+                            .onMoveCommand { moveDetailFocus(from: "tv.detail.played", direction: $0) }
                             if foldsOverview {
                                 Button(expandedOverview ? "收起简介" : "展开简介") { expandedOverview.toggle() }.font(TVType.body)
                                     .accessibilityIdentifier("tv.detail.overview")
@@ -1133,6 +1174,28 @@ struct TVDetailView: View {
             lastPerson: lastPersonFocus, lastRelated: lastRelatedFocus) {
             focusedDetail = target
             requestedDetailFocus = target
+        }
+    }
+    private func toggleFavorite() {
+        guard !savingUserData else { return }
+        let next = !isFavoriteState
+        savingUserData = true
+        favoriteOverride = next
+        Task {
+            defer { savingUserData = false }
+            do { try await client.setFavorite(item.Id, isFavorite: next) }
+            catch { favoriteOverride = !next }
+        }
+    }
+    private func togglePlayed() {
+        guard !savingUserData else { return }
+        let next = !isPlayedState
+        savingUserData = true
+        playedOverride = next
+        Task {
+            defer { savingUserData = false }
+            do { try await client.setPlayed(item.Id, isPlayed: next) }
+            catch { playedOverride = !next }
         }
     }
 }
@@ -1375,6 +1438,11 @@ struct TVPlayerView: View {
     var selectedSubtitle: Int { get }
     var canDisableSubtitles: Bool { get }
     var fillsScreen: Bool { get set }
+    var pictureMode: VideoPictureMode { get set }
+    var subtitlePreferences: TVSubtitlePreferences { get }
+    var hdrPreferences: TVHDRPreferences { get }
+    var resolvedHDRMode: TVResolvedHDRMode { get }
+    var deviceSupportsHDR: Bool { get }
     func toggle()
     func toggleMute()
     func seek(delta: Double)
@@ -1382,6 +1450,21 @@ struct TVPlayerView: View {
     func setRate(_ rate: Float)
     func selectAudio(_ index: Int)
     func selectSubtitle(_ index: Int)
+    func updateSubtitlePreferences(_ next: TVSubtitlePreferences)
+    func updateHDRPreferences(_ next: TVHDRPreferences)
+}
+
+extension TVPlaybackControlling {
+    var subtitlePreferences: TVSubtitlePreferences { TVSubtitlePreferences.load() }
+    var hdrPreferences: TVHDRPreferences { TVHDRPreferences.load() }
+    var resolvedHDRMode: TVResolvedHDRMode { .sdr }
+    var deviceSupportsHDR: Bool { AVPlayer.eligibleForHDRPlayback }
+    func updateSubtitlePreferences(_ next: TVSubtitlePreferences) { next.save() }
+    func updateHDRPreferences(_ next: TVHDRPreferences) { next.save() }
+
+    func pauseForSleepTimer() {
+        if playing { toggle() }
+    }
 }
 
 struct TVNativePlayer: View {
@@ -1395,8 +1478,8 @@ struct TVNativePlayer: View {
         _controls = StateObject(wrappedValue: controls ?? TVPlayerControlsModel())
     }
     var body: some View {
-        TVPlaybackPresentation(title: title, info: info, controls: controls, finish: finish) { fillsScreen in
-            TVAVVideoSurface(player: player, fillsScreen: fillsScreen)
+        TVPlaybackPresentation(title: title, info: info, controls: controls, finish: finish) { pictureMode in
+            TVAVVideoSurface(player: player, pictureMode: pictureMode)
         }
         .onAppear { controls.attach(player) }
         .onChange(of: player) { controls.attach($0) }
@@ -1411,21 +1494,22 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
     let info: String
     let finish: () -> Void
     @ObservedObject var controls: Controls
-    let surface: (Bool) -> Surface
+    let surface: (VideoPictureMode) -> Surface
     init(title: String, info: String, controls: Controls, finish: @escaping () -> Void,
-         @ViewBuilder surface: @escaping (Bool) -> Surface) {
+         @ViewBuilder surface: @escaping (VideoPictureMode) -> Surface) {
         self.title = title; self.info = info; self.controls = controls
         self.finish = finish; self.surface = surface
     }
     @State private var visible = true
     @State private var panel: Panel?
     @State private var revision = 0
+    @State private var sleepOwner = UUID()
     @FocusState private var focused: String?
     private enum Panel: String { case audio = "音轨", subtitles = "字幕", settings = "更多设置" }
 
     var body: some View {
         ZStack {
-            surface(controls.fillsScreen).ignoresSafeArea()
+            surface(controls.pictureMode).ignoresSafeArea()
                 .accessibilityIdentifier("tv.player.surface")
             Color.clear.contentShape(Rectangle()).focusable(!visible)
                 .focused($focused, equals: "video")
@@ -1435,7 +1519,16 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
             if visible {
                 VStack {
                     HStack(spacing: 20) {
-                        Text(title).font(.system(size: 28, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity)
+                        Text(title).font(.system(size: 28, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        if controls.resolvedHDRMode.isHDR || controls.hdrPreferences.dynamicRangeMode != .auto {
+                            Text(controls.resolvedHDRMode.badgeText)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(controls.resolvedHDRMode.isHDR ? AppTheme.accent : Color.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(.black.opacity(0.65), in: Capsule())
+                        }
+                        TVSleepTimerHeaderBadge()
                     }.padding(.horizontal, 60).padding(.top, 30)
                         .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
                     Spacer()
@@ -1471,7 +1564,16 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
         }
         .foregroundStyle(.white).environment(\.colorScheme, .dark)
         .onExitCommand(perform: exit)
-        .onAppear { focused = "play" }
+        .onAppear {
+            focused = "play"
+            PlaybackSleepTimer.shared.registerPauseHandler(owner: sleepOwner) {
+                controls.pauseForSleepTimer()
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+        }
+        .onDisappear {
+            PlaybackSleepTimer.shared.clearPauseHandler(owner: sleepOwner)
+        }
         .onPlayPauseCommand { controls.toggle(); reveal() }
 
         .onChange(of: focused) { _ in
@@ -1541,15 +1643,74 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                                 option(track.name, id: offset == 0 && !controls.canDisableSubtitles ? "panel.first" : "subtitle.\(track.id)", selected: controls.selectedSubtitle == track.id) { controls.selectSubtitle(track.id) }
                             }
                         }
+                        Text("字幕样式与同步").font(.system(size: 24)).foregroundStyle(.secondary)
+                        ForEach(TVSubtitleSizePreset.allCases) { preset in
+                            option(
+                                "字号 · \(preset.title)",
+                                id: "sub.size.\(preset.rawValue)",
+                                selected: controls.subtitlePreferences.sizePreset == preset
+                            ) {
+                                var next = controls.subtitlePreferences
+                                next.sizePreset = preset
+                                controls.updateSubtitlePreferences(next)
+                            }
+                        }
+                        ForEach(TVSubtitleVerticalPosition.allCases) { pos in
+                            option(
+                                "位置 · \(pos.title)",
+                                id: "sub.pos.\(pos.rawValue)",
+                                selected: controls.subtitlePreferences.verticalPosition == pos
+                            ) {
+                                var next = controls.subtitlePreferences
+                                next.verticalPosition = pos
+                                controls.updateSubtitlePreferences(next)
+                            }
+                        }
+                        Text("时间微调：\(controls.subtitlePreferences.formattedDelay)")
+                            .font(.system(size: 23))
+                            .foregroundStyle(.secondary)
+                        option("提前 0.5 秒 (-0.5s)", id: "sub.delay.minus") {
+                            var next = controls.subtitlePreferences
+                            next.stepDelay(by: -0.5)
+                            controls.updateSubtitlePreferences(next)
+                        }
+                        option("重置同步 (0.0s)", id: "sub.delay.reset", selected: abs(controls.subtitlePreferences.delaySeconds) < 0.01) {
+                            var next = controls.subtitlePreferences
+                            next.resetDelay()
+                            controls.updateSubtitlePreferences(next)
+                        }
+                        option("延后 0.5 秒 (+0.5s)", id: "sub.delay.plus") {
+                            var next = controls.subtitlePreferences
+                            next.stepDelay(by: 0.5)
+                            controls.updateSubtitlePreferences(next)
+                        }
                     case .settings:
                         Text("播放速度").font(.system(size: 24)).foregroundStyle(.secondary)
                         ForEach(Array(PlaybackControlDesign.rates.enumerated()), id: \.offset) { offset, rate in
                             option(String(format: "%gx", rate), id: offset == 0 ? "panel.first" : "rate.\(offset)", selected: abs(controls.rate-rate) < 0.01) { controls.setRate(rate) }
                         }
                         Text("画面比例").font(.system(size: 24)).foregroundStyle(.secondary)
-                        option("适合画面", id: "fit", selected: !controls.fillsScreen) { controls.fillsScreen = false }
-                        option("填满屏幕（裁切）", id: "fill", selected: controls.fillsScreen) { controls.fillsScreen = true }
+                        option("适合画面", id: "fit", selected: controls.pictureMode == .fit) { controls.pictureMode = .fit }
+                        option("填满屏幕（裁切）", id: "fill", selected: controls.pictureMode == .fill) { controls.pictureMode = .fill }
+                        option("拉伸填满", id: "stretch", selected: controls.pictureMode == .stretch) { controls.pictureMode = .stretch }
+                        Text("动态范围与 HDR（\(controls.deviceSupportsHDR ? "设备支持 HDR" : "当前显示为 SDR")）")
+                            .font(.system(size: 23))
+                            .foregroundStyle(.secondary)
+                        ForEach(TVDynamicRangeMode.allCases) { mode in
+                            option(
+                                mode.title,
+                                id: "hdr.\(mode.rawValue)",
+                                selected: controls.hdrPreferences.dynamicRangeMode == mode
+                            ) {
+                                var next = controls.hdrPreferences
+                                next.dynamicRangeMode = mode
+                                controls.updateHDRPreferences(next)
+                            }
+                        }
                         option("从头播放", id: "restart") { controls.restart() }
+                        TVSleepTimerPanelSection(focused: $focused) {
+                            revision += 1
+                        }
                         Text(info).font(.system(size: 24)).foregroundStyle(.secondary).focusable()
                         option("结束播放", id: "finish", action: finish)
                     }
@@ -1606,7 +1767,15 @@ private struct TVPlaybackTimeline: View {
 /// legible output stays tied to the video rectangle when app panels open.
 struct TVAVVideoSurface: UIViewRepresentable {
     let player: AVPlayer
-    let fillsScreen: Bool
+    let pictureMode: VideoPictureMode
+    init(player: AVPlayer, fillsScreen: Bool) {
+        self.player = player
+        self.pictureMode = fillsScreen ? .fill : .fit
+    }
+    init(player: AVPlayer, pictureMode: VideoPictureMode) {
+        self.player = player
+        self.pictureMode = pictureMode
+    }
     final class VideoView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var videoLayer: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -1614,7 +1783,7 @@ struct TVAVVideoSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> VideoView { let v = VideoView(); v.backgroundColor = .black; v.isUserInteractionEnabled = false; return v }
     func updateUIView(_ view: VideoView, context: Context) {
         if view.videoLayer.player !== player { view.videoLayer.player = player }
-        view.videoLayer.videoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
+        view.videoLayer.videoGravity = pictureMode.avVideoGravity
     }
     static func dismantleUIView(_ view: VideoView, coordinator: ()) { view.videoLayer.player = nil }
 }
@@ -1650,4 +1819,65 @@ private struct TVCardSurface: ViewModifier {
 }
 extension View {
     func tvCardSurface(radius: CGFloat = TVLayout.radius) -> some View { modifier(TVCardSurface(radius: radius)) }
+}
+
+private struct TVSleepTimerHeaderBadge: View {
+    @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
+
+    var body: some View {
+        if let badge = sleepTimer.compactBadgeText {
+            HStack(spacing: 8) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                Text("定时 · \(badge)")
+                    .font(.system(size: 22, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(AppTheme.accent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.65), in: Capsule())
+        }
+    }
+}
+
+private struct TVSleepTimerPanelSection: View {
+    @FocusState.Binding var focused: String?
+    let onSelect: () -> Void
+    @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
+
+    var body: some View {
+        Text("睡眠定时").font(.system(size: 24)).foregroundStyle(.secondary)
+        option("关闭", id: "sleep.off", selected: sleepTimer.mode == .off) {
+            sleepTimer.select(.off)
+        }
+        option("播完当前后停止", id: "sleep.after", selected: sleepTimer.mode == .afterCurrentItem) {
+            sleepTimer.select(.afterCurrentItem)
+        }
+        ForEach(SleepTimerMode.presetMinutes, id: \.self) { minutes in
+            option("\(minutes) 分钟后停止", id: "sleep.\(minutes)", selected: sleepTimer.mode == .minutes(minutes)) {
+                sleepTimer.select(.minutes(minutes))
+            }
+        }
+    }
+
+    private func option(_ label: String, id: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            onSelect()
+        } label: {
+            HStack {
+                Text(label).font(.system(size: 26))
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(TVTileStyle())
+        .focused($focused, equals: id)
+        .accessibilityIdentifier("tv.player.option." + id)
+        .accessibilityValue(selected ? "已选择" : "未选择")
+    }
 }

@@ -48,7 +48,11 @@ enum NetworkHostClassifier {
         }
         host = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
 
-        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".lan") {
+        if host == "localhost"
+            || host.hasSuffix(".local")
+            || host.hasSuffix(".lan")
+            || host.hasSuffix(".internal")
+            || host.hasSuffix(".home.arpa") {
             return true
         }
 
@@ -56,9 +60,14 @@ enum NetworkHostClassifier {
         if octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) {
             return octets[0] == 10
                 || octets[0] == 127
+                || (octets[0] == 100 && (64...127).contains(octets[1]))
                 || (octets[0] == 169 && octets[1] == 254)
                 || (octets[0] == 172 && (16...31).contains(octets[1]))
                 || (octets[0] == 192 && octets[1] == 168)
+        }
+
+        if !host.contains("."), !host.contains(":") {
+            return true
         }
 
         guard host.contains(":"), let firstHextet = host.split(separator: ":").first else {
@@ -237,7 +246,7 @@ enum LaunchpadDefaultVisibilityPolicy {
 
     static func shouldShowPackage(name: String, hasEndpoint: Bool) -> Bool {
         switch packageReason(name: name, hasEndpoint: hasEndpoint) {
-        case .synologyApp, .recognizedWebUI:
+        case .synologyApp, .recognizedWebUI, .sniffedWebUI:
             return true
         case .coreNAS, .noReachableEndpoint, .manual, .systemOrUnknown:
             return false
@@ -256,6 +265,61 @@ enum LaunchpadDefaultVisibilityPolicy {
         ) == .recognizedWebUI
     }
 
+    static func shouldShowContainer(
+        name: String,
+        image: String,
+        hasEndpoint: Bool,
+        verifiedWebUI: Bool,
+        dockerLabels: [String: String]
+    ) -> Bool {
+        guard hasEndpoint else { return false }
+        let labelHints = ServiceWebUIProber.parseDockerLabels(dockerLabels)
+        if let explicitVisibility = labelHints.explicitVisibility {
+            return explicitVisibility
+        }
+        if shouldShowContainer(name: name, image: image, hasEndpoint: hasEndpoint) {
+            return true
+        }
+        if verifiedWebUI && !isInfrastructureContainer(image: image) {
+            return true
+        }
+        return false
+    }
+
+    static func isManuallyHidden(
+        _ service: LaunchpadService,
+        overrides: [String: Bool]
+    ) -> Bool {
+        overrides[service.launchpadVisibilityKey] == false
+    }
+
+    static func hiddenSortRank(
+        for service: LaunchpadService,
+        isManuallyHidden: Bool
+    ) -> Int {
+        if isManuallyHidden { return 0 }
+        switch reason(for: service) {
+        case .recognizedWebUI, .sniffedWebUI, .synologyApp, .coreNAS, .manual:
+            return 0
+        case .systemOrUnknown:
+            return service.endpoint != nil ? 1 : 2
+        case .noReachableEndpoint:
+            return 2
+        }
+    }
+
+    static func sortedHiddenServices(
+        _ services: [LaunchpadService],
+        overrides: [String: Bool]
+    ) -> [LaunchpadService] {
+        services.sorted { lhs, rhs in
+            let lhsRank = hiddenSortRank(for: lhs, isManuallyHidden: isManuallyHidden(lhs, overrides: overrides))
+            let rhsRank = hiddenSortRank(for: rhs, isManuallyHidden: isManuallyHidden(rhs, overrides: overrides))
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
     static func reason(for service: LaunchpadService) -> LaunchpadDefaultVisibilityReason {
         switch service.source {
         case .dsm:
@@ -263,16 +327,28 @@ enum LaunchpadDefaultVisibilityPolicy {
         case .manual:
             return .manual
         case .package:
-            return packageReason(
+            let baseReason = packageReason(
                 name: service.detail.isEmpty ? service.name : service.detail,
                 hasEndpoint: service.endpoint != nil
             )
+            if baseReason == .systemOrUnknown && service.isWebUISniffed && service.endpoint != nil {
+                return .sniffedWebUI
+            }
+            return baseReason
         case .container, .reverseProxy:
-            return containerReason(
+            let baseReason = containerReason(
                 name: service.name,
                 image: service.detail,
                 hasEndpoint: service.endpoint != nil
             )
+            if baseReason == .recognizedWebUI {
+                return .recognizedWebUI
+            }
+            let labelHints = ServiceWebUIProber.parseDockerLabels(service.dockerLabels)
+            if service.endpoint != nil && (service.isWebUISniffed || labelHints.explicitVisibility == true) {
+                return .sniffedWebUI
+            }
+            return baseReason
         }
     }
 
@@ -404,6 +480,9 @@ struct LaunchpadService: Identifiable, Codable {
     let alternateEndpoint: URL?
     let source: LaunchpadServiceSource
     let isLaunchpadVisible: Bool
+    let sniffedWebTitle: String?
+    let isWebUISniffed: Bool
+    let dockerLabels: [String: String]
 
     init(
         id: UUID,
@@ -422,7 +501,10 @@ struct LaunchpadService: Identifiable, Codable {
         endpoint: URL? = nil,
         alternateEndpoint: URL? = nil,
         source: LaunchpadServiceSource = .manual,
-        isLaunchpadVisible: Bool = true
+        isLaunchpadVisible: Bool = true,
+        sniffedWebTitle: String? = nil,
+        isWebUISniffed: Bool = false,
+        dockerLabels: [String: String] = [:]
     ) {
         self.id = id
         self.name = name
@@ -441,6 +523,9 @@ struct LaunchpadService: Identifiable, Codable {
         self.alternateEndpoint = alternateEndpoint
         self.source = source
         self.isLaunchpadVisible = isLaunchpadVisible
+        self.sniffedWebTitle = sniffedWebTitle
+        self.isWebUISniffed = isWebUISniffed
+        self.dockerLabels = dockerLabels
     }
 
     var launchpadVisibilityKey: String {
@@ -617,6 +702,7 @@ struct TaskItem: Identifiable, Codable {
     let createdAt: Date
     let daysBefore: Int
     let targetDate: Date?
+    var nextReminderOverrideAt: Date?
     let kindRawValue: String?
     var completedAt: Date?
 
@@ -630,6 +716,7 @@ struct TaskItem: Identifiable, Codable {
         createdAt: Date = Date(),
         daysBefore: Int = 14,
         targetDate: Date? = nil,
+        nextReminderOverrideAt: Date? = nil,
         kindRawValue: String? = nil,
         completedAt: Date? = nil
     ) {
@@ -642,11 +729,15 @@ struct TaskItem: Identifiable, Codable {
         self.createdAt = createdAt
         self.daysBefore = daysBefore
         self.targetDate = targetDate
+        self.nextReminderOverrideAt = nextReminderOverrideAt
         self.kindRawValue = kindRawValue
         self.completedAt = completedAt
     }
 
     var nextReminderAt: Date? {
+        if let nextReminderOverrideAt {
+            return nextReminderOverrideAt
+        }
         if let targetDate {
             return Calendar.current.date(byAdding: .day, value: -daysBefore, to: targetDate)
         }

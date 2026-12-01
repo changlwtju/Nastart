@@ -2,15 +2,72 @@ import SwiftUI
 import UIKit
 import CloudKit
 import NetworkMedia
+import UserNotifications
 
-final class NastartAppDelegate: NSObject, UIApplicationDelegate {
+extension Notification.Name {
+    static let nastartOpenTasksTab = Notification.Name("com.changliwen.nastart.openTasksTab")
+}
+
+final class NastartAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     static var supportedOrientations: UIInterfaceOrientationMask = defaultOrientations
+    @MainActor private static var pendingOpenTasksTab = false
+    @MainActor private static var pendingOpenTasksPendingSegment = false
+
+    @MainActor
+    static func consumePendingOpenTasksTab() -> Bool {
+        guard pendingOpenTasksTab else { return false }
+        pendingOpenTasksTab = false
+        return true
+    }
+
+    @MainActor
+    static func consumePendingOpenTasksPendingSegment() -> Bool {
+        guard pendingOpenTasksPendingSegment else { return false }
+        pendingOpenTasksPendingSegment = false
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
+        return true
+    }
 
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
         Self.supportedOrientations
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let id = response.notification.request.identifier
+        DispatchQueue.main.async {
+            Self.pendingOpenTasksTab = true
+            Self.pendingOpenTasksPendingSegment = true
+            NotificationCenter.default.post(
+                name: .nastartOpenTasksTab,
+                object: nil,
+                userInfo: ["identifier": id]
+            )
+        }
+        completionHandler()
     }
 
     private static var defaultOrientations: UIInterfaceOrientationMask {
@@ -161,6 +218,29 @@ enum PlayerOrientationController {
 @main
 struct NastartApp: App {
     @UIApplicationDelegateAdaptor(NastartAppDelegate.self) private var appDelegate
+
+    init() {
+        Self.configureNetworkMediaTransports()
+    }
+
+    static func configureNetworkMediaTransports() {
+        NetworkMediaTLSAnchorRegistry.register { url in
+            let defaultPort: Int
+            switch url.scheme?.lowercased() {
+            case "ftps": defaultPort = 990
+            case "ftpes", "ftp": defaultPort = 21
+            case "https": defaultPort = 443
+            default: defaultPort = 80
+            }
+            return CertificatePinStore.shared.trustedCertificateData(host: url.host, port: url.port ?? defaultPort)
+        }
+        SFTPTransportRegistry.register(
+            connector: NIOSSHSFTPTransport.openSubsystem,
+            loadTrustedHostKey: { SFTPHostKeyStore.shared.trustedHostKey(for: $0) },
+            saveTrustedHostKey: { try SFTPHostKeyStore.shared.saveTrustedHostKey($0, for: $1) }
+        )
+    }
+
     var body: some Scene {
         WindowGroup {
 #if DEBUG
@@ -239,6 +319,8 @@ private struct NastartApplicationContent: View {
                     Task { @MainActor in
                         await appDataStore.restoreDSMConnection(using: connectionStore)
                         didCompleteRestore = true
+                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
+                        await appDataStore.reconcileReminders(requestsAuthorization: false)
                         if cloudSyncStore.isEnabled {
                             await cloudSyncStore.syncNow(
                                 dataStore: appDataStore,
@@ -276,6 +358,8 @@ private struct NastartApplicationContent: View {
                     guard phase == .active, didCompleteRestore else { return }
                     Task {
                         await appDataStore.refreshForForeground(using: connectionStore)
+                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
+                        await appDataStore.reconcileReminders(requestsAuthorization: false)
                         if cloudSyncStore.isEnabled {
                             await cloudSyncStore.syncNow(
                                 dataStore: appDataStore,

@@ -79,7 +79,11 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     }
     @Published var isReady = false
     @Published var subtitleVideoSize = CGSize.zero
-    @Published var fillsScreen = false
+    @Published var pictureMode: VideoPictureMode = .fit
+    var fillsScreen: Bool {
+        get { pictureMode == .fill }
+        set { setFillsScreen(newValue) }
+    }
     @Published var rate: Float = 1
     var togglePlaybackAction: (() -> Void)?
     var seekPlayback: ((Double) -> Void)?
@@ -95,7 +99,7 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         return seconds
     }
     var onTimelineDiscontinuity: (() -> Void)?
-    var updateScale: ((Bool) -> Void)?
+    var updateScale: ((VideoPictureMode) -> Void)?
     var updateRate: ((Float) -> Void)?
 
     @Published var isPictureInPictureActive = false
@@ -134,7 +138,16 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     var audioAction: ((Int32) -> Void)?
     var subtitleAction: ((Int32) -> Void)?
     var externalSubtitleAction: ((URL?) -> Void)?
+    var subtitleDelayAction: ((Double) -> Void)?
+    var subtitleDelaySeconds: Double = 0
     var pictureInPictureAction: (() -> Void)?
+
+    func setSubtitleDelay(_ delaySeconds: Double) {
+        let normalized = PlaybackSubtitleDelayStore.clampedDelay(delaySeconds)
+        subtitleDelaySeconds = normalized
+        pipExternalSubtitle.setDelay(normalized)
+        subtitleDelayAction?(normalized)
+    }
     var sourceRuntimeTracks: (audio: Int?, subtitle: Int?, disabled: Bool)?
     var sourceRuntimeStreamIndexes: (audio: Int?, subtitle: Int?)?
     var originalStreamIndexesKnown = false
@@ -383,7 +396,12 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     var initialLoadTimeoutNanoseconds: UInt64 { 0 }
     var usesSourceTrackSelectionForRuntimeState: Bool { true }
     var supportsPictureMode: Bool { true }
-    func setFillsScreen(_ fills: Bool) { fillsScreen = fills; updateScale?(fills); record("pictureMode", value: fills ? "fill" : "fit") }
+    func setPictureMode(_ mode: VideoPictureMode) {
+        pictureMode = mode
+        updateScale?(mode)
+        record("pictureMode", value: mode.rawValue)
+    }
+    func setFillsScreen(_ fills: Bool) { setPictureMode(fills ? .fill : .fit) }
     func play() {} // Renderer owns lifecycle; mounting chrome must not restart playback.
     func stop() {}
     func failIfStillLoading() {}
@@ -627,12 +645,12 @@ struct GreenfieldSubtitleOverlay: View {
     let videoSize: CGSize
     let bottomInset: CGFloat
 
-    var fillsScreen = false
+    var pictureMode: VideoPictureMode = .fit
 
     var body: some View {
         ZStack {
-            SubtitleBitmapLayer(model: model, videoSize: videoSize, fillsScreen: fillsScreen)
-            PlaybackSubtitleViewport(videoSize: videoSize, fillsScreen: fillsScreen,
+            SubtitleBitmapLayer(model: model, videoSize: videoSize, pictureMode: pictureMode.subtitlePictureMode)
+            PlaybackSubtitleViewport(videoSize: videoSize, pictureMode: pictureMode,
                 screenBottomInset: bottomInset) { viewport in
                 VStack(spacing: 4) {
                     ForEach(model.parts.filter { !$0.imageUsesCanvasCoordinates }) { part in
@@ -772,7 +790,7 @@ struct GreenfieldKSPlayerRenderer: View {
                 if !controls.hasPendingSeek {
                     GreenfieldSubtitleOverlay(model: coordinator.subtitleModel,
                         videoSize: coordinator.playerLayer?.player.naturalSize ?? .zero,
-                        bottomInset: subtitleBottomInset, fillsScreen: controls.fillsScreen)
+                        bottomInset: subtitleBottomInset, pictureMode: controls.pictureMode)
                         .transaction { $0.animation = nil }
                         .allowsHitTesting(false)
                 }
@@ -846,7 +864,9 @@ struct GreenfieldKSPlayerRenderer: View {
         controls.rate = plan.intent.playbackRate
         controls.currentSeconds = plan.timeline.startTime
         controls.durationSeconds = plan.timeline.duration ?? 0
-        coordinator.isScaleAspectFill = controls.fillsScreen
+        coordinator.videoContentMode = controls.pictureMode.ksContentMode
+        coordinator.subtitleModel.subtitleDelay = controls.subtitleDelaySeconds
+        controls.pipExternalSubtitle.setDelay(controls.subtitleDelaySeconds)
         controls.togglePlaybackAction = { [weak coordinator, weak controls] in
             guard let layer = coordinator?.playerLayer, let controls else { return }
             if layer.wantsPlayback { layer.pause() } else { layer.play() }
@@ -915,12 +935,13 @@ struct GreenfieldKSPlayerRenderer: View {
                     let actual = native.currentPlaybackTime
                     if completed, actual.isFinite, actual >= 0 {
                         controls.updateClock(actual)
+                        coordinator?.subtitleModel.subtitleDelay = controls.subtitleDelaySeconds
                         _ = coordinator?.subtitleModel.subtitle(currentTime: actual)
                     }
                 })
         }
-        controls.updateScale = { [weak coordinator] fills in
-            coordinator?.isScaleAspectFill = fills
+        controls.updateScale = { [weak coordinator] mode in
+            coordinator?.videoContentMode = mode.ksContentMode
         }
         controls.updateRate = { [weak coordinator] rate in coordinator?.playbackRate = rate }
         controls.muteAction = { [weak coordinator] muted in coordinator?.isMuted = muted }
@@ -967,6 +988,7 @@ struct GreenfieldKSPlayerRenderer: View {
             } else { reusedPausedDisplay = false }
             let refreshBitmap = returningBitmap && !reusedPausedDisplay
             if let target, !target.isEnabled { player.select(track: target) }
+            coordinator.subtitleModel.subtitleDelay = controls?.subtitleDelaySeconds ?? 0
             coordinator.subtitleModel.selectedSubtitleInfo = player.subtitleDataSouce?.infos
                 .first(where: { $0.subtitleID == String(id) })
             for track in tracks where track.trackID != id { track.isEnabled = false }
@@ -994,10 +1016,21 @@ struct GreenfieldKSPlayerRenderer: View {
                     currentTime: player.currentPlaybackTime,
                     token: "\(controls?.planID ?? "-"):\(controls?.seekGeneration ?? -1)")
             }
+            let delay = controls?.subtitleDelaySeconds ?? 0
+            controls?.pipExternalSubtitle.setDelay(delay)
             controls?.pipExternalSubtitle.setURL(url)
+            coordinator?.subtitleModel.subtitleDelay = delay
             coordinator?.subtitleModel.selectedSubtitleInfo = nil
             _ = coordinator?.subtitleModel.subtitle(currentTime: coordinator?.playerLayer?.player.currentPlaybackTime ?? 0)
             for track in coordinator?.playerLayer?.player.tracks(mediaType: .subtitle) ?? [] { track.isEnabled = false }
+        }
+        controls.subtitleDelayAction = { [weak coordinator, weak controls] delay in
+            guard let coordinator else { return }
+            coordinator.subtitleModel.subtitleDelay = delay
+            let currentTime = coordinator.playerLayer?.player.currentPlaybackTime ?? controls?.currentSeconds ?? 0
+            if currentTime.isFinite, currentTime >= 0 {
+                _ = coordinator.subtitleModel.subtitle(currentTime: currentTime)
+            }
         }
         controls.pictureInPictureAction = { [weak coordinator, weak controls] in
             guard let layer = coordinator?.playerLayer, let pip = layer.player.pipController, pip.isPictureInPicturePossible else {
@@ -1665,8 +1698,9 @@ final class GreenfieldPiPSubtitleCompositor {
     }
     private func subtitleOverlay(text: String, images: [(UIImage, CGPoint, CGSize)],
                                  size: CGSize, videoSize: CGSize) -> CIImage? {
+        let appearance = PlaybackSubtitleAppearanceStore.currentSnapshot
         let imageKey = images.map { "\(ObjectIdentifier($0.0))-\($0.1)-\($0.2)" }.joined(separator: "/")
-        let key = "\(size)-\(videoSize)-\(text)-\(imageKey)"
+        let key = "\(size)-\(videoSize)-\(appearance.scalePreset.rawValue)-\(appearance.verticalOffsetFraction)-\(text)-\(imageKey)"
         if key != lastKey {
             lastKey = key
             let format = UIGraphicsImageRendererFormat()
@@ -1683,15 +1717,24 @@ final class GreenfieldPiPSubtitleCompositor {
                     let paragraph = NSMutableParagraphStyle()
                     paragraph.alignment = .center
                     paragraph.lineBreakMode = .byWordWrapping
-                    let font = UIFont.systemFont(ofSize: max(18, size.height * 0.05), weight: .medium)
+                    let fontSize = PlaybackSubtitleLayoutPolicy.pipFontSize(
+                        canvasHeight: size.height,
+                        preset: appearance.scalePreset
+                    )
+                    let font = UIFont.systemFont(ofSize: fontSize, weight: .medium)
                     let attributes: [NSAttributedString.Key: Any] = [
                         .font: font, .foregroundColor: UIColor.white, .paragraphStyle: paragraph,
                         .strokeColor: UIColor.black.withAlphaComponent(0.8), .strokeWidth: -2
                     ]
                     let bounds = (text as NSString).boundingRect(with: CGSize(width: size.width * 0.9, height: size.height * 0.5),
                         options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
+                    let originY = PlaybackSubtitleLayoutPolicy.pipTextOriginY(
+                        canvasHeight: size.height,
+                        textHeight: ceil(bounds.height),
+                        verticalOffsetFraction: appearance.verticalOffsetFraction
+                    )
                     (text as NSString).draw(in: CGRect(x: size.width * 0.05,
-                        y: size.height * 0.91 - ceil(bounds.height), width: size.width * 0.9, height: ceil(bounds.height)),
+                        y: originY, width: size.width * 0.9, height: ceil(bounds.height)),
                         withAttributes: attributes)
                 }
             }

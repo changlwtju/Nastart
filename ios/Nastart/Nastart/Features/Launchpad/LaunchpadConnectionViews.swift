@@ -228,20 +228,64 @@ private enum DSMConnectionLocation: String, CaseIterable, Identifiable {
     }
 }
 
+struct DSMRememberedLoginDraft {
+    private(set) var rememberNAS: Bool
+    private(set) var rememberAccount: Bool
+    private var savesPassword: Bool
+
+    init(rememberNAS: Bool = true, rememberAccount: Bool = true, rememberPassword: Bool = true) {
+        self.rememberNAS = rememberNAS
+        self.rememberAccount = rememberAccount
+        savesPassword = rememberPassword && rememberNAS && rememberAccount
+    }
+
+    var rememberFilledDetails: Bool {
+        get { rememberNAS && rememberAccount }
+        set {
+            rememberNAS = newValue
+            rememberAccount = newValue
+            if !newValue { savesPassword = false }
+        }
+    }
+
+    var rememberPassword: Bool {
+        get { savesPassword }
+        set { savesPassword = newValue && rememberFilledDetails }
+    }
+
+    // Commit after authentication. Preferences describe the new login only
+    // once its Keychain operation succeeds.
+    func commit(
+        credential: StoredNASCredential,
+        saveCredential: (StoredNASCredential) throws -> Void,
+        removeCredential: () throws -> Void,
+        savePreferences: () -> Void
+    ) throws {
+        try Task.checkCancellation()
+        if rememberPassword {
+            try saveCredential(credential)
+        } else {
+            try removeCredential()
+        }
+        savePreferences()
+    }
+}
+
 struct DSMConnectionFlowView: View {
     let onConnected: () -> Void
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("connect.remember.nas") private var rememberNAS = true
-    @AppStorage("connect.remember.account") private var rememberAccount = true
-    @AppStorage("connect.remember.password") private var rememberPassword = true
+    @AppStorage("connect.remember.nas") private var savedRememberNAS = true
+    @AppStorage("connect.remember.account") private var savedRememberAccount = true
+    @AppStorage("connect.remember.password") private var savedRememberPassword = true
     @AppStorage("connect.remembered.host") private var rememberedHost = ""
     @AppStorage("connect.remembered.account") private var rememberedAccount = ""
     @AppStorage("connect.remembered.location") private var rememberedLocationRaw = DSMConnectionLocation.remote.rawValue
     @AppStorage("connect.remembered.protocol") private var rememberedProtocolRaw = DSMConnectionProtocol.https.rawValue
     @AppStorage("connect.remembered.self_signed") private var rememberedAllowsSelfSignedCertificates = false
     @AppStorage("connect.remembered.fixed_address") private var rememberedUsesOnlyConfiguredAddress = false
+    @State private var rememberedLogin = DSMRememberedLoginDraft()
     @State private var host = ""
     @State private var account = ""
     @State private var password = ""
@@ -261,6 +305,7 @@ struct DSMConnectionFlowView: View {
     @State private var connectionTask: Task<Void, Never>?
     @State private var connectionAttemptID: UUID?
     @State private var didLoadRememberedLogin = false
+    @State private var showsAdvancedOptions = false
 
     var body: some View {
         List {
@@ -271,15 +316,53 @@ struct DSMConnectionFlowView: View {
                     Label("connect.scan.title", systemImage: "dot.radiowaves.left.and.right")
                 }
 
-                Picker("connect.protocol", selection: $connectionProtocol) {
-                    ForEach(DSMConnectionProtocol.allCases) { connectionProtocol in
-                        Text(connectionProtocol.title).tag(connectionProtocol)
-                    }
+                NavigationLink {
+                    AgentSetupGuideView()
+                } label: {
+                    Label("agent.scan.action", systemImage: "qrcode.viewfinder")
                 }
-                .pickerStyle(.menu)
-                .disabled(accessLocation == .remote)
-                .onChange(of: connectionProtocol) { connectionProtocol in
-                    if connectionProtocol == .http {
+            } header: {
+                Text("connect.section.quick_import")
+            } footer: {
+                Text("connect.quick_import.hint")
+            }.nastartListSection()
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("connect.location")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Picker("connect.location", selection: $accessLocation) {
+                        ForEach(DSMConnectionLocation.allCases) { location in
+                            Text(LocalizedStringKey(location.titleKey)).tag(location)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel(Text("connect.location"))
+                    .accessibilityIdentifier("connect.accessLocation")
+                }
+                .onChange(of: accessLocation) { location in
+                    if location == .remote {
+                        connectionProtocol = .https
+                        allowsSelfSignedCertificates = false
+                    }
+                    refreshDefaultPortIfNeeded()
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("connect.protocol")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Picker("connect.protocol", selection: $connectionProtocol) {
+                        ForEach(DSMConnectionProtocol.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(accessLocation == .remote)
+                }
+                .onChange(of: connectionProtocol) { item in
+                    if item == .http {
                         allowsSelfSignedCertificates = false
                     }
                     refreshDefaultPortIfNeeded()
@@ -296,13 +379,6 @@ struct DSMConnectionFlowView: View {
                 }
 
                 formTextField(
-                    titleKey: "connect.path",
-                    placeholderKey: "connect.input.path",
-                    text: $basePath,
-                    keyboardType: .URL
-                )
-
-                formTextField(
                     titleKey: "connect.port",
                     placeholderKey: "connect.port.example",
                     text: Binding(
@@ -314,14 +390,21 @@ struct DSMConnectionFlowView: View {
                     ),
                     keyboardType: .numberPad
                 )
-                Toggle("connect.address.fixed", isOn: $usesOnlyConfiguredAddress)
+
+                if !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    LabeledContent("connect.preview.address") {
+                        Text(composedAddress)
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                            .textSelection(.enabled)
+                    }
+                    .accessibilityIdentifier("connect.preview.address")
+                }
             } header: {
                 Text("connect.section.target")
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("connect.input.address_hint")
-                    if usesOnlyConfiguredAddress { Text("connect.address.fixed.hint") }
-                }
+                Text("connect.input.address_hint")
             }.nastartListSection()
 
             Section {
@@ -358,65 +441,69 @@ struct DSMConnectionFlowView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(showsPassword ? "connect.password.hide" : "connect.password.show"))
                 }
-
-                formTextField(
-                    titleKey: "connect.input.otp_label",
-                    placeholderKey: "connect.input.otp",
-                    text: $oneTimeCode,
-                    keyboardType: .numberPad
-                )
-                .textContentType(.oneTimeCode)
             } header: {
                 Text("connect.section.account")
             }.nastartListSection()
 
             Section {
-                if automaticallyTrustsLocalHTTPSCertificate {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("connect.local_https_auto_trust")
-                            Text("connect.local_https_auto_trust.inline_hint")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "lock.shield")
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Toggle(isOn: $allowsSelfSignedCertificates) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("connect.trust_self_signed")
-                            if allowsSelfSignedCertificates, accessLocation == .remote {
-                                Text("connect.trust_self_signed.public_warning")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.accent)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            } else {
-                                Text("connect.trust_self_signed.inline_hint")
+                DisclosureGroup("connect.section.advanced", isExpanded: $showsAdvancedOptions) {
+                    formTextField(
+                        titleKey: "connect.path",
+                        placeholderKey: "connect.input.path",
+                        text: $basePath,
+                        keyboardType: .URL
+                    )
+
+                    formTextField(
+                        titleKey: "connect.input.otp_label",
+                        placeholderKey: "connect.input.otp",
+                        text: $oneTimeCode,
+                        keyboardType: .numberPad
+                    )
+                    .textContentType(.oneTimeCode)
+
+                    Toggle("connect.address.fixed", isOn: $usesOnlyConfiguredAddress)
+
+                    if automaticallyTrustsLocalHTTPSCertificate {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("connect.local_https_auto_trust")
+                                Text("connect.local_https_auto_trust.inline_hint")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                        } icon: {
+                            Image(systemName: "lock.shield")
+                                .foregroundStyle(.secondary)
                         }
+                    } else {
+                        Toggle(isOn: $allowsSelfSignedCertificates) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("connect.trust_self_signed")
+                                if allowsSelfSignedCertificates, accessLocation == .remote {
+                                    Text("connect.trust_self_signed.public_warning")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.accent)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                } else {
+                                    Text("connect.trust_self_signed.inline_hint")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(connectionProtocol == .http)
                     }
-                    .disabled(connectionProtocol == .http)
-                }
 
-                Toggle("connect.remember.filled", isOn: rememberFilledBinding)
-                Toggle("connect.remember.password", isOn: $rememberPassword)
-                    .disabled(!rememberNAS || !rememberAccount)
-                    .onChange(of: rememberPassword) { value in
-                        if value {
-                            rememberNAS = true
-                            rememberAccount = true
-                        } else {
-                            KeychainStore.shared.clearNASCredentials()
-                        }
-                    }
-            } header: {
-                Text("connect.section.security")
+                    Toggle("connect.remember.filled", isOn: $rememberedLogin.rememberFilledDetails)
+                    Toggle("connect.remember.password", isOn: $rememberedLogin.rememberPassword)
+                        .disabled(!rememberedLogin.rememberFilledDetails)
+                }
             } footer: {
-                Text("connect.remember.hint")
+                VStack(alignment: .leading, spacing: 4) {
+                    if usesOnlyConfiguredAddress { Text("connect.address.fixed.hint") }
+                    Text("connect.remember.hint")
+                }
             }.nastartListSection()
         }
         .listStyle(.insetGrouped)
@@ -435,8 +522,7 @@ struct DSMConnectionFlowView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button("action.cancel") {
-                    connectionTask?.cancel()
-                    if let connectionAttemptID { connectionStore.cancelDSMConnectionAttempt(ownedBy: connectionAttemptID) }
+                    cancelConnectionAttempt()
                     dismiss()
                 }
             }
@@ -449,6 +535,7 @@ struct DSMConnectionFlowView: View {
         .onAppear {
             loadRememberedLoginIfNeeded()
         }
+        .onDisappear(perform: cancelConnectionAttempt)
     }
 
     private func formTextField(
@@ -508,23 +595,6 @@ struct DSMConnectionFlowView: View {
         return URLComponents(string: candidate)?.host ?? trimmed
     }
 
-    private var rememberFilledBinding: Binding<Bool> {
-        Binding(
-            get: { rememberNAS && rememberAccount },
-            set: { value in
-                rememberNAS = value
-                rememberAccount = value
-                if !value {
-                    rememberPassword = false
-                    rememberedHost = ""
-                    rememberedAccount = ""
-                    rememberedUsesOnlyConfiguredAddress = false
-                    KeychainStore.shared.clearNASCredentials()
-                }
-            }
-        )
-    }
-
     private var isPortValid: Bool {
         let trimmed = port.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
@@ -566,7 +636,19 @@ struct DSMConnectionFlowView: View {
     }
 
     @MainActor
+    private func cancelConnectionAttempt() {
+        guard let connectionAttemptID else { return }
+        connectionTask?.cancel()
+        connectionStore.cancelDSMConnectionAttempt(ownedBy: connectionAttemptID)
+        self.connectionAttemptID = nil
+        connectionTask = nil
+        isConnecting = false
+    }
+
+    @MainActor
     private func connectDSM() {
+        guard connectionAttemptID == nil else { return }
+        let remember = rememberedLogin
         let operationID = dataStore.beginDSMConnectionAttempt(using: connectionStore)
         connectionAttemptID = operationID
         isConnecting = true
@@ -574,6 +656,13 @@ struct DSMConnectionFlowView: View {
         errorMessage = ""
         connectionTask = Task {
             var unpublishedSession: DSMSession?
+            defer {
+                if connectionAttemptID == operationID {
+                    connectionAttemptID = nil
+                    connectionTask = nil
+                    isConnecting = false
+                }
+            }
             do {
                 guard !usesLocalOnlyHostInRemoteMode else {
                     throw DSMConnectionInputError.remoteLocalOnlyHost
@@ -597,32 +686,7 @@ struct DSMConnectionFlowView: View {
                 )
                 let mainSession = loginResult.session
                 unpublishedSession = mainSession
-                try Task.checkCancellation()
                 guard connectionStore.ownsDSMConnectionAttempt(operationID) else { throw CancellationError() }
-                connectionStatusKey = "connect.review.connected"
-                rememberSuccessfulConnection(
-                    baseURL: baseURL,
-                    account: account,
-                    allowsSelfSignedCertificates: effectiveAllowsSelfSignedCertificates
-                )
-                if rememberPassword {
-                    try KeychainStore.shared.saveNASCredential(
-                        StoredNASCredential(
-                            baseURLString: baseURL.absoluteString,
-                            account: account,
-                            password: password,
-                            useAgent: false,
-                            allowsSelfSignedCertificates: effectiveAllowsSelfSignedCertificates,
-                            deviceID: mainSession.deviceID,
-                            endpoints: mainSession.endpoints,
-                            lastKnownRoute: mainSession.actualRoute,
-                            usesOnlyConfiguredAddress: usesOnlyConfiguredAddress
-                        )
-                    )
-                } else {
-                    KeychainStore.shared.clearNASCredentials()
-                }
-                let shouldRememberPassword = rememberPassword
                 let savedOneTimeCode = oneTimeCode
                 let credential = StoredNASCredential(baseURLString: baseURL.absoluteString,
                     account: account, password: password, useAgent: false,
@@ -630,9 +694,16 @@ struct DSMConnectionFlowView: View {
                     deviceID: mainSession.deviceID, endpoints: mainSession.endpoints,
                     lastKnownRoute: mainSession.actualRoute,
                     usesOnlyConfiguredAddress: usesOnlyConfiguredAddress)
+                try remember.commit(credential: credential,
+                    saveCredential: KeychainStore.shared.saveNASCredential,
+                    removeCredential: KeychainStore.shared.removeNASCredentials) {
+                    rememberSuccessfulConnection(remember, baseURL: baseURL, credential: credential)
+                }
+                connectionStatusKey = "connect.review.connected"
                 dataStore.activateDSMSession(session: mainSession, useAgent: false)
                 connectionStore.connect(device: dataStore.device, session: mainSession)
                 unpublishedSession = nil
+                connectionAttemptID = nil
                 isConnecting = false
                 connectionTask = nil
                 onConnected()
@@ -641,22 +712,17 @@ struct DSMConnectionFlowView: View {
                 Task {
                     try? await dataStore.finishDSMConnection(loginResult, credential: credential,
                         operationID: operationID, using: connectionStore, useAgent: false,
-                        saveCredential: shouldRememberPassword, oneTimeCode: savedOneTimeCode)
+                        saveCredential: remember.rememberPassword, oneTimeCode: savedOneTimeCode)
                 }
             } catch is CancellationError {
                 if let session = unpublishedSession {
                     await DSMConnectionOperations().logout(session, connectionStore)
                 }
-                guard connectionStore.ownsDSMConnectionAttempt(operationID) else { return }
-                isConnecting = false
-                connectionTask = nil
             } catch {
                 if let session = unpublishedSession {
                     await DSMConnectionOperations().logout(session, connectionStore)
                 }
                 guard !Task.isCancelled, connectionStore.ownsDSMConnectionAttempt(operationID) else { return }
-                isConnecting = false
-                connectionTask = nil
                 errorMessage = connectionErrorMessage(for: error)
                 showError = true
             }
@@ -670,6 +736,8 @@ struct DSMConnectionFlowView: View {
     private func loadRememberedLoginIfNeeded() {
         guard !didLoadRememberedLogin else { return }
         didLoadRememberedLogin = true
+        rememberedLogin = DSMRememberedLoginDraft(rememberNAS: savedRememberNAS,
+            rememberAccount: savedRememberAccount, rememberPassword: savedRememberPassword)
 
         if let location = DSMConnectionLocation(rawValue: rememberedLocationRaw) {
             accessLocation = location
@@ -686,15 +754,18 @@ struct DSMConnectionFlowView: View {
             connectionProtocol = .https
         }
 
-        if rememberNAS, host.isEmpty {
+        if rememberedLogin.rememberNAS, host.isEmpty {
             host = credential?.baseURLString ?? rememberedHost
             adoptAddressInput(from: host)
         }
-        if rememberAccount, account.isEmpty {
+        if rememberedLogin.rememberAccount, account.isEmpty {
             account = credential?.account ?? rememberedAccount
         }
-        if rememberPassword, password.isEmpty {
+        if rememberedLogin.rememberPassword, password.isEmpty {
             password = credential?.password ?? ""
+        }
+        if !basePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || usesOnlyConfiguredAddress {
+            showsAdvancedOptions = true
         }
     }
 
@@ -715,28 +786,30 @@ struct DSMConnectionFlowView: View {
     }
 
     private func rememberSuccessfulConnection(
+        _ remember: DSMRememberedLoginDraft,
         baseURL: URL,
-        account: String,
-        allowsSelfSignedCertificates: Bool
+        credential: StoredNASCredential
     ) {
-        if rememberNAS {
-            rememberedHost = baseURL.absoluteString
+        savedRememberNAS = remember.rememberNAS
+        savedRememberAccount = remember.rememberAccount
+        savedRememberPassword = remember.rememberPassword
+        if remember.rememberNAS {
+            rememberedHost = credential.baseURLString
             rememberedLocationRaw = NetworkHostClassifier.isPrivate(baseURL.host)
                 ? DSMConnectionLocation.local.rawValue
                 : DSMConnectionLocation.remote.rawValue
             rememberedProtocolRaw = baseURL.scheme?.lowercased() ?? defaultSchemeForCurrentLocation
-            rememberedAllowsSelfSignedCertificates = allowsSelfSignedCertificates
-            rememberedUsesOnlyConfiguredAddress = usesOnlyConfiguredAddress
+            rememberedAllowsSelfSignedCertificates = credential.allowsSelfSignedCertificates
+            rememberedUsesOnlyConfiguredAddress = credential.usesOnlyConfiguredAddress
         } else {
             rememberedHost = ""
+            rememberedLocationRaw = DSMConnectionLocation.remote.rawValue
+            rememberedProtocolRaw = DSMConnectionProtocol.https.rawValue
+            rememberedAllowsSelfSignedCertificates = false
             rememberedUsesOnlyConfiguredAddress = false
         }
 
-        if rememberAccount {
-            rememberedAccount = account
-        } else {
-            rememberedAccount = ""
-        }
+        rememberedAccount = remember.rememberAccount ? credential.account : ""
     }
 
     private func adoptAddressInput(from value: String) {
@@ -751,16 +824,20 @@ struct DSMConnectionFlowView: View {
         else {
             return
         }
+        let hostChanged = host.caseInsensitiveCompare(hostValue) != .orderedSame
         let parsedLocation: DSMConnectionLocation = NetworkHostClassifier.isPrivate(hostValue)
             ? .local
             : .remote
-        if host != hostValue {
+        if hostChanged {
             host = hostValue
+            accessLocation = parsedLocation
         }
-        accessLocation = parsedLocation
         if hasExplicitScheme,
            let scheme = components.scheme?.lowercased(),
            let parsedProtocol = DSMConnectionProtocol(rawValue: scheme) {
+            if parsedProtocol == .http {
+                accessLocation = .local
+            }
             connectionProtocol = parsedProtocol
             if parsedProtocol == .http {
                 allowsSelfSignedCertificates = false
@@ -768,7 +845,7 @@ struct DSMConnectionFlowView: View {
         } else if parsedLocation == .local,
                   components.port == 5_000 {
             connectionProtocol = .http
-        } else if parsedLocation == .remote {
+        } else if accessLocation == .remote {
             connectionProtocol = .https
         }
         if let parsedPort = components.port {
@@ -831,6 +908,9 @@ struct DSMConnectionFlowView: View {
         return normalized == "localhost"
             || normalized.hasSuffix(".local")
             || normalized.hasSuffix(".lan")
+            || normalized.hasSuffix(".internal")
+            || normalized.hasSuffix(".home.arpa")
+            || (!normalized.contains(".") && !NetworkHostClassifier.isLiteralAddress(normalized))
     }
 
     private func fallbackSnapshot(baseURL: URL, session: DSMSession) -> DSMDataSnapshot {
@@ -1007,12 +1087,11 @@ struct AgentSetupGuideView: View {
     @State private var isPairing = false
     @State private var resultMessage: String?
     @State private var errorMessage: String?
-    @State private var showCopyHint = false
-
-    private var desktopCommand: String {
-        let host = connectionStore.dsmSession?.baseURL.host ?? "NAS_HOST"
-        return "./scripts/install_agent_via_ssh.sh --host \(host) --user SSH_USER --pairing-code 123456"
-    }
+    @State private var showInstallWizard = false
+    @StateObject private var agentDiscovery = AgentLANDiscovery()
+    @State private var showAgentScanner = false
+    @State private var isOpeningAgentScanner = false
+    @State private var scanErrorKey: String?
 
     var body: some View {
         List {
@@ -1025,6 +1104,64 @@ struct AgentSetupGuideView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 8)
+                Button {
+                    showInstallWizard = true
+                } label: {
+                    Label("agent.install.title", systemImage: "shippingbox")
+                }
+            }.nastartListSection()
+
+            Section {
+                Button {
+                    agentDiscovery.start()
+                } label: {
+                    HStack {
+                        Label("agent.discovery.action", systemImage: "network")
+                        if agentDiscovery.isSearching { ProgressView() }
+                    }
+                }
+                .disabled(agentDiscovery.isSearching)
+
+                ForEach(agentDiscovery.agents) { agent in
+                    Button {
+                        if agentAddress != agent.address { pairingCode = "" }
+                        agentAddress = agent.address
+                        if let host = URLComponents(string: agent.address)?.host,
+                           NetworkHostClassifier.isPrivate(host),
+                           agent.address.lowercased().hasPrefix("https://") {
+                            allowsSelfSignedCertificates = true
+                        }
+                        scanErrorKey = nil
+                        errorMessage = nil
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(agent.name).foregroundStyle(.primary)
+                            Text(agent.address).font(.footnote).foregroundStyle(.secondary)
+                            if let version = agent.version {
+                                Text(verbatim: version).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(isPairing)
+                }
+                if let key = agentDiscovery.messageKey {
+                    Text(LocalizedStringKey(key)).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button {
+                    isOpeningAgentScanner = true
+                    scanErrorKey = nil
+                    Task {
+                        scanErrorKey = await AgentQRScanner.availabilityError()
+                        isOpeningAgentScanner = false
+                        showAgentScanner = scanErrorKey == nil
+                    }
+                } label: {
+                    Label("agent.scan.action", systemImage: "qrcode.viewfinder")
+                }
+                .disabled(isPairing || isOpeningAgentScanner)
+                if let scanErrorKey {
+                    Text(LocalizedStringKey(scanErrorKey)).font(.footnote).foregroundStyle(.orange)
+                }
             }.nastartListSection()
 
             Section {
@@ -1066,6 +1203,7 @@ struct AgentSetupGuideView: View {
                     }
                     Button(role: .destructive) {
                         connectionStore.disconnectAgent()
+                        Task { await dataStore.handleAgentDisconnected(using: connectionStore) }
                         resultMessage = NSLocalizedString("agent.disconnected", comment: "")
                     } label: {
                         Label("agent.action.disconnect", systemImage: "link.badge.minus")
@@ -1087,24 +1225,6 @@ struct AgentSetupGuideView: View {
             }.nastartListSection()
 
             Section {
-                AgentStepRow(number: 1, titleKey: "connect.agent.step.package", detailKey: "connect.agent.step.package_detail")
-                AgentStepRow(number: 2, titleKey: "connect.agent.step.token", detailKey: "connect.agent.step.token_detail")
-                AgentStepRow(number: 3, titleKey: "connect.agent.step.verify", detailKey: "connect.agent.step.verify_detail")
-
-                Text(desktopCommand)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
-                Button("connect.agent.copy") {
-                    UIPasteboard.general.string = desktopCommand
-                    showCopyHint = true
-                }
-            } header: {
-                Text("agent.desktop_ssh.section")
-            } footer: {
-                Text("agent.desktop_ssh.footer")
-            }.nastartListSection()
-
-            Section {
                 NavigationLink {
                     MobileSSHAgentInstallerView()
                 } label: {
@@ -1120,16 +1240,65 @@ struct AgentSetupGuideView: View {
         .nastartReadableWidth().nastartPageTheme()
         .navigationTitle("connect.agent.guide")
         .task {
+            agentDiscovery.start()
             guard agentAddress.isEmpty else { return }
             if let connection = connectionStore.agentConnection {
                 agentAddress = connection.baseURLString
                 allowsSelfSignedCertificates = connection.allowsSelfSignedCertificates
             } else if let host = connectionStore.dsmSession?.baseURL.host {
-                agentAddress = "http://\(host):8787"
+                var address = URLComponents()
+                address.scheme = "https"
+                address.host = host
+                address.port = 8787
+                agentAddress = address.string ?? ""
             }
         }
-        .alert("connect.agent.copy_hint", isPresented: $showCopyHint) {
-            Button("action.ok", role: .cancel) {}
+        .sheet(isPresented: $showInstallWizard) {
+            NavigationStack {
+                AgentInstallWizard(brand: connectionStore.dsmSession == nil ? .linux : .synology,
+                                   copyCommand: { UIPasteboard.general.string = $0 }) {
+                    showInstallWizard = false
+                    agentDiscovery.start()
+                }
+                .nastartPageTheme()
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("action.cancel") { showInstallWizard = false }
+                    }
+                }
+            }
+        }
+        .onDisappear { agentDiscovery.stop() }
+        .sheet(isPresented: $showAgentScanner) {
+            NavigationStack {
+                AgentQRScanner { value in
+                    showAgentScanner = false
+                    guard let value else {
+                        scanErrorKey = "agent.scan.unavailable"
+                        return
+                    }
+                    guard let configuration = AgentPairingQR.parse(value) else {
+                        scanErrorKey = "agent.scan.invalid"
+                        return
+                    }
+                    agentAddress = configuration.address
+                    pairingCode = configuration.code
+                    if let host = URLComponents(string: configuration.address)?.host,
+                       NetworkHostClassifier.isPrivate(host) {
+                        allowsSelfSignedCertificates = true
+                    }
+                    errorMessage = nil
+                    resultMessage = nil
+                }
+                .navigationTitle("agent.scan.action")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("action.cancel") { showAgentScanner = false }
+                    }
+                }
+            }
         }
     }
 
@@ -1150,13 +1319,15 @@ struct AgentSetupGuideView: View {
                     code: pairingCode,
                     allowsSelfSignedCertificates: allowsSelfSignedCertificates
                 )
-                _ = try await client.handshake(connection: connection)
+                let handshake = try await client.handshake(connection: connection)
                 try await MainActor.run {
                     try connectionStore.connectAgent(connection)
                 }
-                if let session = connectionStore.dsmSession {
-                    await dataStore.refreshDSM(session: session, useAgent: true)
-                }
+                await dataStore.applyPairedAgentConnection(
+                    connection,
+                    handshake: handshake,
+                    using: connectionStore
+                )
                 await MainActor.run {
                     pairingCode = ""
                     resultMessage = NSLocalizedString("agent.pairing.success", comment: "")
@@ -1194,7 +1365,6 @@ struct AgentSetupGuideView: View {
         }
     }
 }
-
 struct MobileSSHAgentInstallerView: View {
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @EnvironmentObject private var dataStore: AppDataStore
@@ -1424,25 +1594,19 @@ struct MobileSSHAgentInstallerView: View {
                     pairingCode: pairingCode,
                     trustedHostKey: trustedHostKey
                 )
-                var components = URLComponents()
-                components.scheme = "http"
-                components.host = normalizedHost
-                components.port = 8_787
-                guard let baseURL = components.url else {
-                    throw AgentClientError.invalidAddress
-                }
-                let client = try AgentClient(baseURL: baseURL, allowsSelfSignedCertificates: false)
-                let connection = try await client.pair(
-                    code: pairingCode,
-                    allowsSelfSignedCertificates: false
+                let paired = try await AgentClient.pairInstalledAgent(
+                    host: normalizedHost,
+                    port: 8_787,
+                    code: pairingCode
                 )
-                _ = try await client.handshake(connection: connection)
                 try await MainActor.run {
-                    try connectionStore.connectAgent(connection)
+                    try connectionStore.connectAgent(paired.connection)
                 }
-                if let session = connectionStore.dsmSession {
-                    await dataStore.refreshDSM(session: session, useAgent: true)
-                }
+                await dataStore.applyPairedAgentConnection(
+                    paired.connection,
+                    handshake: paired.handshake,
+                    using: connectionStore
+                )
                 await MainActor.run {
                     password = ""
                     pairingCode = ""
@@ -1468,29 +1632,5 @@ struct MobileSSHAgentInstallerView: View {
                 )
             }
         }
-    }
-}
-
-struct AgentStepRow: View {
-    let number: Int
-    let titleKey: LocalizedStringKey
-    let detailKey: LocalizedStringKey
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text("\(number)")
-                .font(.caption.weight(.bold))
-                .frame(width: 26, height: 26)
-                .nastartSurface()
-                .clipShape(Circle())
-            VStack(alignment: .leading, spacing: 4) {
-                Text(titleKey)
-                    .font(.body.weight(.medium))
-                Text(detailKey)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 3)
     }
 }

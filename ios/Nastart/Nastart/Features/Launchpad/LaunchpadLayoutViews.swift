@@ -192,6 +192,7 @@ enum LaunchpadReminderPolicy {
 struct CommandCenterLaunchpad: View {
     let device: NASDevice
     let services: [LaunchpadService]
+    var hiddenServices: [LaunchpadService] = []
     let categories: [ServiceCategory]
     let options: LaunchpadDisplayOptions
     let isConnected: Bool
@@ -210,6 +211,10 @@ struct CommandCenterLaunchpad: View {
                         CommandCategorySection(category: category, services: categoryServices, options: options, initiallyExpanded: groupDefaultExpanded(category))
                     }
                 }
+            }
+
+            if !hiddenServices.isEmpty {
+                OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
             }
 
             if shouldShowCertificateReminder {
@@ -400,6 +405,7 @@ private struct CommandServiceRailRow: View {
 struct GlassDeckLaunchpad: View {
     let device: NASDevice
     let services: [LaunchpadService]
+    var hiddenServices: [LaunchpadService] = []
     let categories: [ServiceCategory]
     let options: LaunchpadDisplayOptions
     let isConnected: Bool
@@ -424,6 +430,10 @@ struct GlassDeckLaunchpad: View {
                 if !categoryServices.isEmpty {
                     GlassGroupSection(category: category, services: categoryServices, options: options, initiallyExpanded: groupDefaultExpanded(category))
                 }
+            }
+
+            if !hiddenServices.isEmpty {
+                OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
             }
         }
     }
@@ -617,6 +627,7 @@ private struct GlassServiceRow: View {
 struct ProductLaunchpad: View {
     let device: NASDevice
     let services: [LaunchpadService]
+    var hiddenServices: [LaunchpadService] = []
     let categories: [ServiceCategory]
     let options: LaunchpadDisplayOptions
     let isConnected: Bool
@@ -641,6 +652,10 @@ struct ProductLaunchpad: View {
                 if !categoryServices.isEmpty {
                     ServiceGroupSection(category: category, services: categoryServices, options: options, initiallyExpanded: groupDefaultExpanded(category))
                 }
+            }
+
+            if !hiddenServices.isEmpty {
+                OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
             }
         }
     }
@@ -870,7 +885,11 @@ struct LaunchpadMediaShortcuts: View {
     var body: some View {
         NavigationLink {
             networkMediaLibraryView(nas: networkNASContext, appearance: networkAppearance, services: networkServicesContext,
-                destinations: NetworkMediaDestinations(files: AnyView(fileDestination), media: AnyView(LaunchpadMediaDestinations(libraries: libraries)),
+                destinations: NetworkMediaDestinations(files: AnyView(fileDestination),
+                    media: AnyView(LaunchpadMediaDestinations(libraries: libraries + dataStore.uniqueLaunchpadServices(
+                        dataStore.services.filter { $0.isEmby || $0.isSubsonic || $0.isPlex }))),
+                    audioStation: AnyView(AudioStationLibraryView()),
+                    audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
                     playback: { source, close in
                         AnyView(NetworkLibraryPlayerPresentation(source: source, close: close))
                     }, credits: networkCreditsContext, resumeSeconds: { id in
@@ -940,13 +959,36 @@ struct LaunchpadMediaShortcuts: View {
         let services = matches ? dataStore.services : dataStore.services.filter { $0.source == .manual }
         let candidates = services.compactMap { service -> MediaServiceCandidate? in
             guard let product = MediaServiceProduct.hint(name: service.name, detail: service.detail) else { return nil }
-            let endpoints = product == .jellyfin
-                ? JellyfinSessionEndpointPolicy.candidates(from: JellyfinSessionEndpointPolicy.configuredEndpoints(for: service, dsmBaseURL: session?.baseURL))
-                : [service.endpoint, service.alternateEndpoint].compactMap { $0 }
-            let saved = product == .jellyfin ? endpoints.filter { endpoint in
-                guard (try? MediaServiceEndpoint(endpoint)) != nil, let value = KeychainStore.shared.loadJellyfinSession(endpoint: endpoint) else { return false }
-                return !value.accessToken.isEmpty && !value.userID.isEmpty
-            } : []
+            let endpoints: [URL]
+            if product == .jellyfin {
+                endpoints = JellyfinSessionEndpointPolicy.candidates(from:
+                    JellyfinSessionEndpointPolicy.configuredEndpoints(for: service, dsmBaseURL: session?.baseURL, session: session))
+            } else if product == .emby {
+                endpoints = [ServiceEndpointOverrides.load(service: service, session: session, agentConnection: connection.agentConnection),
+                    service.preferredEndpoint(for: session?.baseURL), service.endpoint, service.alternateEndpoint]
+                    .compactMap { $0 }.flatMap { EmbyClient.endpoints(startingAt: $0) }
+            } else if [.navidrome, .subsonic, .plex].contains(product) {
+                endpoints = [ServiceEndpointOverrides.load(service: service, session: session, agentConnection: connection.agentConnection),
+                    service.preferredEndpoint(for: session?.baseURL), service.endpoint, service.alternateEndpoint]
+                    .compactMap { $0 }
+            } else {
+                endpoints = [service.endpoint, service.alternateEndpoint].compactMap { $0 }
+            }
+            let saved: [URL]
+            if product == .jellyfin {
+                saved = endpoints.filter { endpoint in
+                    guard (try? MediaServiceEndpoint(endpoint)) != nil, let value = KeychainStore.shared.loadJellyfinSession(endpoint: endpoint) else { return false }
+                    return !value.accessToken.isEmpty && !value.userID.isEmpty
+                }
+            } else if product == .emby {
+                saved = endpoints.filter { (try? KeychainStore.shared.loadEmbySession(endpoint: $0)) != nil }
+            } else if [.navidrome, .subsonic].contains(product) {
+                saved = endpoints.filter { KeychainStore.shared.hasSubsonicSession(endpoint: $0) }
+            } else if product == .plex {
+                saved = endpoints.filter { KeychainStore.shared.hasPlexServerSession(endpoint: $0) }
+            } else {
+                saved = []
+            }
             // A web-health result does not establish whether a container is running.
             return MediaServiceCandidate(id: service.id.uuidString, name: service.name, hint: product,
                 running: nil, endpoints: saved + endpoints, savedLoginEndpoints: saved)
@@ -957,7 +999,20 @@ struct LaunchpadMediaShortcuts: View {
         }
         return NetworkMediaServicesContext(candidates: candidates, inventory: inventory, transport: PublicMediaServiceHTTP(trustedCertificates: trusted), savedLoginAvailable: { id, endpoint in
             guard connection.dsmSession?.authenticationGeneration == session?.authenticationGeneration,
-                  candidates.contains(where: { $0.id == id && $0.hint == .jellyfin }) else { return false }
+                  let candidate = candidates.first(where: { $0.id == id }) else { return false }
+            if candidate.hint == .emby {
+                return candidate.endpoints.contains { MediaServiceEndpoint.matches($0.url, endpoint) }
+                    && (try? KeychainStore.shared.loadEmbySession(endpoint: endpoint)) != nil
+            }
+            if [.navidrome, .subsonic].contains(candidate.hint) {
+                return candidate.endpoints.contains { MediaServiceEndpoint.matches($0.url, endpoint) }
+                    && KeychainStore.shared.hasSubsonicSession(endpoint: endpoint)
+            }
+            if candidate.hint == .plex {
+                return candidate.endpoints.contains { MediaServiceEndpoint.matches($0.url, endpoint) }
+                    && KeychainStore.shared.hasPlexServerSession(endpoint: endpoint)
+            }
+            guard candidate.hint == .jellyfin else { return false }
             return candidates.filter { $0.hint == .jellyfin }.flatMap(\.endpoints).map(\.url).contains { configured in
                 guard MediaServiceEndpoint.matches(configured, endpoint), let saved = KeychainStore.shared.loadJellyfinSession(endpoint: configured) else { return false }
                 return !saved.accessToken.isEmpty && !saved.userID.isEmpty
@@ -971,9 +1026,36 @@ struct LaunchpadMediaShortcuts: View {
         }) { id, requestedEndpoint in
             guard connection.dsmSession?.authenticationGeneration == session?.authenticationGeneration,
                   let service = services.first(where: { $0.id.uuidString == id }),
-                  MediaServiceProduct.hint(name: service.name, detail: service.detail) == .jellyfin,
                   let candidate = candidates.first(where: { $0.id == id }),
                   let key = try? MediaServiceEndpoint(requestedEndpoint), candidate.endpoints.contains(key) else { return nil }
+            if candidate.hint == .audioStation {
+                return AnyView(AudioStationLibraryView(
+                    initialServer: requestedEndpoint,
+                    allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(for: requestedEndpoint, session: session)
+                ))
+            }
+            if candidate.hint == .emby {
+                return AnyView(EmbyLibraryView(title: service.name, endpoint: requestedEndpoint,
+                    acceptsPinnedCertificate: ServiceCertificatePolicy.allowsBypass(for: requestedEndpoint, session: session))
+                    .id(requestedEndpoint))
+            }
+            if [.navidrome, .subsonic].contains(candidate.hint) {
+                return AnyView(NavidromeLibraryView(
+                    title: service.name,
+                    endpoint: requestedEndpoint,
+                    allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(for: requestedEndpoint, session: session),
+                    dsmSession: session
+                ).id(requestedEndpoint))
+            }
+            if candidate.hint == .plex {
+                return AnyView(PlexLibraryView(
+                    title: service.name,
+                    endpoint: requestedEndpoint,
+                    allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(for: requestedEndpoint, session: session),
+                    dsmSession: session
+                ).id(requestedEndpoint))
+            }
+            guard MediaServiceProduct.hint(name: service.name, detail: service.detail) == .jellyfin else { return nil }
             let exact = candidates.filter { $0.hint == .jellyfin }.flatMap(\.endpoints).map(\.url)
                 .filter { MediaServiceEndpoint.matches($0, requestedEndpoint) }
             let endpoint = exact.first(where: { KeychainStore.shared.loadJellyfinSession(endpoint: $0) != nil }) ?? requestedEndpoint
@@ -1125,6 +1207,7 @@ private struct LaunchpadMediaShortcutLabel: View {
 private struct LaunchpadMediaDestinations: View {
     let libraries: [LaunchpadService]
     @EnvironmentObject private var router: MediaLibraryRouter
+    @State private var newLibraryName = "Jellyfin"
     @State private var addLibrary = false
     var body: some View {
         List {
@@ -1137,13 +1220,160 @@ private struct LaunchpadMediaDestinations: View {
                 if libraries.isEmpty {
                     Text("launchpad.media.library.empty").foregroundStyle(.secondary)
                 }
-                Button { addLibrary = true } label: {
+                Menu {
+                    Button("Jellyfin") { newLibraryName = "Jellyfin"; addLibrary = true }
+                    Button("Emby") { newLibraryName = "Emby"; addLibrary = true }
+                    Button("Plex") { newLibraryName = "Plex"; addLibrary = true }
+                    Button("Navidrome") { newLibraryName = "Navidrome"; addLibrary = true }
+                    Button("Subsonic") { newLibraryName = "Subsonic"; addLibrary = true }
+                } label: {
                     Label("launchpad.media.library.add", systemImage: "plus.circle")
                 }
             }.nastartListSection()
         }.nastartReadableWidth().nastartPageTheme().navigationTitle("launchpad.media.library")
             .sheet(isPresented: $addLibrary) {
-                NavigationStack { ManualServiceEditorView(initialName: "Jellyfin", initialCategory: .media) }
+                NavigationStack { ManualServiceEditorView(initialName: newLibraryName, initialCategory: .media) }
             }
+    }
+}
+
+/// Anti-omission collapsible drawer exposing backend, stopped, or unrecognized
+/// containers and packages directly below the Launchpad so no service vanishes silently.
+private struct OtherDiscoveredServicesDrawer: View {
+    let hiddenServices: [LaunchpadService]
+    @EnvironmentObject private var dataStore: AppDataStore
+    @State private var expanded = false
+
+    private var sortedServices: [LaunchpadService] {
+        LaunchpadDefaultVisibilityPolicy.sortedHiddenServices(
+            hiddenServices,
+            overrides: dataStore.serviceVisibilityOverrides
+        )
+    }
+
+    private var manuallyHiddenCount: Int {
+        hiddenServices.filter {
+            LaunchpadDefaultVisibilityPolicy.isManuallyHidden($0, overrides: dataStore.serviceVisibilityOverrides)
+        }.count
+    }
+
+    private var drawerSubtitle: String {
+        if manuallyHiddenCount > 0 {
+            return String.localizedStringWithFormat(
+                NSLocalizedString("launchpad.other_services.subtitle_with_manual", comment: ""),
+                manuallyHiddenCount,
+                max(0, hiddenServices.count - manuallyHiddenCount)
+            )
+        }
+        return String.localizedStringWithFormat(
+            NSLocalizedString("launchpad.other_services.subtitle", comment: ""),
+            hiddenServices.count
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "tray.full")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("launchpad.other_services.title")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("(\(hiddenServices.count))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(drawerSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    }
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(AppTheme.hairline, lineWidth: 1)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(spacing: 8) {
+                    ForEach(sortedServices) { service in
+                        HStack(spacing: 12) {
+                            NavigationLink {
+                                ServiceDetailView(service: service)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ServiceIconView(service: service, size: 34)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(service.name)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            StatusDot(status: dataStore.displayedStatus(for: service))
+                                        }
+                                        HStack(spacing: 6) {
+                                            Text(LocalizedStringKey(service.sourceTitleKey))
+                                            Text("·")
+                                            Text(LocalizedStringKey(
+                                                LaunchpadDefaultVisibilityPolicy.reason(for: service).titleKey
+                                            ))
+                                            if LaunchpadDefaultVisibilityPolicy.isManuallyHidden(service, overrides: dataStore.serviceVisibilityOverrides) {
+                                                Text("·")
+                                                Text("launchpad.visibility.manually_hidden_badge")
+                                                    .foregroundStyle(AppTheme.accent)
+                                            }
+                                        }
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                dataStore.setService(service, visibleOnLaunchpad: true)
+                            } label: {
+                                Text("launchpad.other_services.pin")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(AppTheme.accent.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(AppTheme.hairline, lineWidth: 1)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

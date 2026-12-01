@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 import NetworkMedia
 import KSPlayer
 import CryptoKit
@@ -148,6 +149,18 @@ struct TVConnectionsView: View {
                 NavigationLink { TVStorageEntry() } label: {
                     TVFeatureTile(title: "存储与媒体", subtitle: "管理 WebDAV 连接、媒体文件夹和海报墙", symbol: "externaldrive.badge.wifi")
                 }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.connections.storage")
+                Text("其他影音服务器").font(TVType.section)
+                TVFixedFeatureGrid(columns: 3) {
+                    NavigationLink { TVEmbyEntry() } label: {
+                        TVFeatureTile(title: "Emby", subtitle: "密码或 API Key 直连与媒体库", symbol: "play.tv")
+                    }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.connections.emby")
+                    NavigationLink { TVPlexEntry() } label: {
+                        TVFeatureTile(title: "Plex", subtitle: "PIN 码或服务器令牌媒体库", symbol: "play.circle")
+                    }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.connections.plex")
+                    NavigationLink { TVNavidromeEntry() } label: {
+                        TVFeatureTile(title: "Navidrome / Subsonic", subtitle: "连接独立的开源音乐库", symbol: "music.note.list")
+                    }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.connections.navidrome")
+                }
                 Text("NAS、影音服务与网络存储分别保存连接。DSM 未登录时，仍可使用已添加的 WebDAV 媒体库和独立影音授权。")
                     .font(TVType.caption).foregroundStyle(.secondary)
                 if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
@@ -438,6 +451,7 @@ struct TVAccountConnectionsOfflineScene: View {
     static let suiteName = "nastart.offline-ui.tv-roots"
     let suite: UserDefaults
     let state = TVAppState(offlineFixture: ())
+    let syncStore: TVCloudSyncStore
     init(configuration: OfflineUIConfiguration) {
         UserDefaults.standard.removePersistentDomain(forName: Self.suiteName)
         guard let suite = UserDefaults(suiteName: Self.suiteName) else {
@@ -453,6 +467,7 @@ struct TVAccountConnectionsOfflineScene: View {
         ]
         suite.set(try? JSONEncoder().encode(tasks), forKey: "tv.tasks.local.v1")
         self.suite = suite
+        self.syncStore = TVCloudSyncStore(defaults: suite, database: nil)
     }
     deinit { UserDefaults.standard.removePersistentDomain(forName: Self.suiteName) }
 }
@@ -478,6 +493,7 @@ struct TVOfflineRootScene: View {
     var body: some View {
         TVHomeView(initialTab: tab)
             .environmentObject(host.state)
+            .environmentObject(host.syncStore)
             .defaultAppStorage(host.suite)
             .preferredColorScheme(configuration.appearance == .dark ? .dark : .light)
             .dynamicTypeSize(configuration.textSize == .large ? .accessibility2 : .large)
@@ -562,11 +578,29 @@ private struct TVStorageEntry: View {
     }
     private var services: NetworkMediaServicesContext {
         let saved = state.account
-        let candidates = saved.map { [MediaServiceCandidate(id: "saved-jellyfin", name: "Jellyfin", hint: .jellyfin,
-            running: nil, endpoints: [$0.server], savedLoginEndpoints: [$0.server])] } ?? []
+        let nas = state.nasAccount
+        var candidates: [MediaServiceCandidate] = saved.map {
+            [MediaServiceCandidate(id: "saved-jellyfin", name: "Jellyfin", hint: .jellyfin,
+                running: nil, endpoints: [$0.server], savedLoginEndpoints: [$0.server])]
+        } ?? []
+        if let nas {
+            candidates.append(MediaServiceCandidate(
+                id: "nas-audiostation",
+                name: "Audio Station",
+                hint: .audioStation,
+                running: nil,
+                endpoints: [nas.server],
+                savedLoginEndpoints: []
+            ))
+        }
         return NetworkMediaServicesContext(candidates: candidates, inventory: .unavailable,
-            savedLoginAvailable: { _, endpoint in saved.map { state.account == $0 && MediaServiceEndpoint.matches(endpoint, $0.server) } ?? false },
+            savedLoginAvailable: { id, endpoint in
+                id == "saved-jellyfin" && (saved.map { state.account == $0 && MediaServiceEndpoint.matches(endpoint, $0.server) } ?? false)
+            },
             reloadInventory: { nil }) { id, endpoint in
+                if id == "nas-audiostation" {
+                    return AnyView(TVAudioStationEntry(initialServer: endpoint))
+                }
                 guard id == "saved-jellyfin", let saved, state.account == saved,
                       MediaServiceEndpoint.matches(endpoint, saved.server) else { return nil }
                 return AnyView(TVJellyfinEntry(initialServer: endpoint))
@@ -576,8 +610,14 @@ private struct TVStorageEntry: View {
         networkMediaLibraryView(nas: nas,
             appearance: NetworkMediaAppearance(accent: TVTheme.accent, background: AnyView(TVPageBackground()),
                 surface: AnyView(TVTheme.surface), commandStyle: theme == "commandCenter"), services: services,
-            destinations: NetworkMediaDestinations(files: AnyView(files), media: AnyView(TVJellyfinEntry()),
-                playback: { source, close in AnyView(TVNetworkLibraryPlayer(source: source, close: close)) }, credits: credits))
+            destinations: NetworkMediaDestinations(
+                files: AnyView(files),
+                media: AnyView(TVJellyfinEntry()),
+                audioStation: AnyView(TVAudioStationEntry()),
+                audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
+                playback: { source, close in AnyView(TVNetworkLibraryPlayer(source: source, close: close)) },
+                credits: credits
+            ))
             .id(state.nasAccount?.sid)
     }
     @ViewBuilder private var files: some View {
@@ -600,17 +640,34 @@ struct TVTaskDraft: Identifiable {
     let initialTitle: String
 }
 struct TVTasksView: View {
-    @AppStorage("tv.tasks.local.v1") private var stored = Data()
+    @EnvironmentObject private var state: TVAppState
+    @EnvironmentObject private var syncStore: TVCloudSyncStore
     @State private var segment = "watching"
     @State private var draft: TVTaskDraft?
-    @State private var selected: TVTaskRecord?
-    private var tasks: [TVTaskRecord] { (try? JSONDecoder().decode([TVTaskRecord].self, from: stored)) ?? [] }
+    @State private var selected: TaskAutoSnapshotRecord?
+    @State private var certStatusSummary = "等待 NAS 检测"
+    @State private var storageStatusSummary = "未读取容量"
+    @State private var checkingAutoRules = false
+
+    private var activeTasks: [TaskAutoSnapshotRecord] {
+        syncStore.taskWorkspace.pendingTasks
+    }
+
+    private var completedTasks: [TaskAutoSnapshotRecord] {
+        syncStore.taskWorkspace.completedTasks
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack(alignment: .bottom) {
-                    TVPageHeading(title: "事项", subtitle: "此电视上的待办与完成记录")
+                    TVPageHeading(title: "事项与监测", subtitle: "自动检测异常并与 iPhone / iPad 同步状态")
                     Spacer()
+                    Button("立即检测", systemImage: "arrow.clockwise") {
+                        Task { await runLiveDetection() }
+                    }
+                    .disabled(checkingAutoRules || state.nasAccount == nil)
+                    .accessibilityIdentifier("tv.tasks.checkNow")
                     Button("添加事项", systemImage: "plus") { draft = TVTaskDraft(initialTitle: "") }
                 }.focusSection()
                 HStack(spacing: TVLayout.gap) {
@@ -625,30 +682,45 @@ struct TVTasksView: View {
                 }
                 if segment == "watching" {
                   TVFixedFeatureGrid(columns: 3) {
-                    ForEach([("certificate", "证书到期检查", "lock.shield"), ("domain", "域名续费检查", "globe"), ("service", "服务运行检查", "server.rack")], id: \.0) { entry in
+                    ForEach([
+                        ("certificate", "证书到期检查", certStatusSummary, "lock.shield"),
+                        ("domain", "域名与连接状态", state.nasAccount != nil ? "已接入 NAS 连接" : "等待连接 NAS", "globe"),
+                        ("service", "存储空间阈值检查", storageStatusSummary, "externaldrive")
+                    ], id: \.0) { entry in
                         Button { draft = TVTaskDraft(initialTitle: entry.1) } label: {
-                            TVFeatureTile(title: entry.1, subtitle: "创建此电视上的检查事项", symbol: entry.2)
+                            TVFeatureTile(title: entry.1, subtitle: entry.2, symbol: entry.3)
                         }.accessibilityIdentifier("tv.tasks.template." + entry.0)
                     }
                   }
-                    Text("当前为手动检查事项，不会自动监控证书或发送系统通知。").font(TVType.caption).foregroundStyle(.secondary)
+                    Text("支持本地自动检测与 iCloud 事项双向同步（静音、完成与删除规则跨端生效）；系统通知弹窗由已同步的 iPhone / iPad 送达。")
+                        .font(TVType.caption).foregroundStyle(.secondary)
                 }
-                let visible = segment == "watching" ? [] : tasks.filter { $0.completed == (segment == "history") }.sorted { $0.due < $1.due }
+                let visible = segment == "watching" ? [] : (segment == "history" ? completedTasks : activeTasks)
+                    .sorted { ($0.targetDate ?? .distantFuture) < ($1.targetDate ?? .distantFuture) }
                 if segment != "watching" && visible.isEmpty {
                     VStack(spacing: 18) {
                         Image(systemName: segment == "history" ? "archivebox" : "checkmark.circle").font(.system(size: 45)).foregroundStyle(TVTheme.accent)
                         Text(segment == "history" ? "还没有完成记录" : "当前没有待办事项").font(TVType.section)
-                        Text("可记录设备维护、服务检查等事项；此处暂不提供系统通知或跨设备同步。")
+                        Text("可通过上方按钮添加或同步来自 iPhone / iPad 的事项；系统通知会在 iOS 设备送达。")
                             .font(TVType.caption).foregroundStyle(.secondary)
                     }.padding(60).frame(maxWidth: .infinity).tvCardSurface(radius: 20)
                 }
                 ForEach(visible) { item in
-                    Button { selected = item                    } label: {
+                    Button { selected = item } label: {
                         HStack(spacing: 22) {
-                            Image(systemName: item.completed ? "checkmark.circle.fill" : "circle").foregroundStyle(TVTheme.accent)
+                            Image(systemName: item.completedAt != nil ? "checkmark.circle.fill" : (item.isMuted ? "bell.slash" : "circle"))
+                                .foregroundStyle(item.isUrgent && item.completedAt == nil ? .orange : TVTheme.accent)
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(item.title).font(TVType.body)
-                                Text(item.due, style: .date).font(TVType.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 12) {
+                                    if let targetDate = item.targetDate {
+                                        Text(targetDate, style: .date)
+                                        if item.completedAt == nil && targetDate <= Date() {
+                                            Text("已过期").foregroundStyle(.red)
+                                        }
+                                    }
+                                    if item.isMuted { Text("已静默") }
+                                }.font(TVType.caption).foregroundStyle(.secondary)
                             }; Spacer()
                             Text("查看详情").font(TVType.caption).foregroundStyle(.secondary)
                         }.padding(28)
@@ -656,20 +728,104 @@ struct TVTasksView: View {
                 }
             }.tvPageInsets()
         }.tvPageTheme().tvInformationLayout()
-        .sheet(item: $draft) { draft in
+        .task(id: state.nasAccount?.sid) {
+            await syncStore.syncTasksNow()
+            await runLiveDetection()
+        }
+        .fullScreenCover(item: $draft) { draft in
             TVTaskEditor(initialTitle: draft.initialTitle) { item in
-                var updated = tasks; updated.append(item)
-                stored = (try? JSONEncoder().encode(updated)) ?? stored
+                let record = TaskAutoSnapshotRecord(
+                    id: item.id,
+                    title: item.title,
+                    subtitle: item.target ?? "",
+                    symbol: item.kind == "domain" ? "globe" : (item.kind == "service" ? "server.rack" : "lock.shield"),
+                    isUrgent: item.due <= Date().addingTimeInterval(7 * 86_400),
+                    isMuted: false,
+                    createdAt: item.createdAt ?? Date(),
+                    daysBefore: 1,
+                    targetDate: item.due,
+                    kindRawValue: item.kind,
+                    completedAt: nil
+                )
                 self.draft = nil
+                Task { await syncStore.addTask(record) }
             }
         }
-        .sheet(item: $selected) { item in
-            TVTaskDetail(item: item) { updatedItem in
-                var updated = tasks
-                if let index = updated.firstIndex(where: { $0.id == item.id }) { updated[index] = updatedItem }
-                stored = (try? JSONEncoder().encode(updated)) ?? stored; selected = nil
+        .fullScreenCover(item: $selected) { item in
+            TVTaskDetail(
+                item: item,
+                onToggleCompleted: {
+                    selected = nil
+                    Task { await syncStore.toggleTaskCompleted(item.id) }
+                },
+                onToggleMuted: {
+                    Task { await syncStore.setTaskMuted(item.id, muted: !item.isMuted) }
+                    selected = nil
+                },
+                onDelete: {
+                    selected = nil
+                    Task { await syncStore.deleteTask(item.id) }
+                }
+            )
+        }
+    }
+
+    private func runLiveDetection() async {
+        guard let account = state.nasAccount else {
+            certStatusSummary = "连接 NAS 后自动检查证书"
+            storageStatusSummary = "连接 NAS 后检查存储容量"
+            return
+        }
+        checkingAutoRules = true
+        defer { checkingAutoRules = false }
+        let client = TVDSMClient(account: account)
+        async let certResult = try? client.readDiscovered("SYNO.Core.Certificate.CRT", method: "list")
+        async let statusResult = try? client.statusSnapshot()
+        let certData = await certResult
+        let statusSnapshot = await statusResult
+
+        var earliestValidUntil: Date?
+        var certSubject: String? = account.server.host
+        if let certData {
+            let rows = (certData["certificates"] ?? certData["items"]) as? [[String: Any]] ?? []
+            for row in rows {
+                let ts = (row["valid_till"] as? NSNumber)?.doubleValue
+                    ?? (row["valid_until"] as? NSNumber)?.doubleValue
+                    ?? (row["not_after"] as? NSNumber)?.doubleValue
+                if let ts, ts > 0 {
+                    let date = Date(timeIntervalSince1970: ts)
+                    if earliestValidUntil == nil || date < earliestValidUntil! {
+                        earliestValidUntil = date
+                        if let name = (row["desc"] as? String) ?? (row["common_name"] as? String), !name.isEmpty {
+                            certSubject = name
+                        }
+                    }
+                }
             }
         }
+
+        if let earliestValidUntil {
+            let days = Int(floor(earliestValidUntil.timeIntervalSinceNow / 86_400))
+            if days < 0 { certStatusSummary = "证书已过期（点击新增或跟进）" }
+            else if days <= 30 { certStatusSummary = "证书剩余约 \(days) 天到期" }
+            else { certStatusSummary = "证书正常 · 剩余 \(days) 天" }
+        } else {
+            certStatusSummary = "未读取到到期日期"
+        }
+
+        if let ratio = statusSnapshot?.storageUsedRatio {
+            storageStatusSummary = "存储已用 \(Int((ratio * 100).rounded()))%"
+        } else {
+            storageStatusSummary = "未读取存储百分比"
+        }
+
+        let input = TaskAutoInput(
+            certificateHost: certSubject,
+            certificateValidUntil: earliestValidUntil,
+            storageTarget: statusSnapshot?.name ?? account.server.host,
+            storageUsedRatio: statusSnapshot?.storageUsedRatio
+        )
+        await syncStore.applyAutoDetection(input: input)
     }
 }
 
@@ -733,25 +889,39 @@ struct TVTaskEditor: View {
 
 struct TVTaskDetail: View {
     @Environment(\.dismiss) private var dismiss
-    let item: TVTaskRecord
-    let onUpdate: (TVTaskRecord) -> Void
+    let item: TaskAutoSnapshotRecord
+    let onToggleCompleted: () -> Void
+    let onToggleMuted: () -> Void
+    let onDelete: () -> Void
+    private var isCompleted: Bool { item.completedAt != nil }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                TVPageHeading(title: "事项详情", subtitle: item.completed ? "历史记录" : "待办事项")
-                HStack(spacing: 24) { TVIconBadge(symbol: item.completed ? "checkmark.circle" : "calendar"); Text(item.title).font(TVType.title) }
-                TVInformationCard(rows: [("关联对象", item.target.flatMap { $0.isEmpty ? nil : $0 } ?? "未关联"),
-                    ("计划日期", item.due.formatted(date: .abbreviated, time: .omitted)),
-                    ("创建日期", item.createdAt?.formatted(date: .abbreviated, time: .omitted) ?? "旧版事项未记录"),
-                    ("状态", item.completed ? "已完成" : "待办")])
+                HStack(alignment: .top) {
+                    TVPageHeading(title: "事项详情", subtitle: isCompleted ? "历史记录" : "待办事项")
+                    Spacer()
+                    Button("关闭", systemImage: "xmark") { dismiss() }
+                        .buttonStyle(TVTileStyle())
+                }.focusSection()
+                HStack(spacing: 24) { TVIconBadge(symbol: isCompleted ? "checkmark.circle" : "calendar"); Text(item.title).font(TVType.title) }
+                TVInformationCard(rows: [
+                    ("关联对象", item.subtitle.isEmpty ? "未关联" : item.subtitle),
+                    ("计划日期", item.targetDate?.formatted(date: .abbreviated, time: .omitted) ?? "未设置"),
+                    ("创建日期", item.createdAt.formatted(date: .abbreviated, time: .omitted)),
+                    ("状态", isCompleted ? "已完成" : (item.isMuted ? "已静默 · 跨端不弹通知" : "待办"))
+                ])
                 Text("操作").font(TVType.section)
-                Button(item.completed ? "恢复待办" : "标记完成", systemImage: item.completed ? "arrow.uturn.backward" : "checkmark.circle") {
-                    var updated = item; updated.completed.toggle(); onUpdate(updated)
-                }.accessibilityIdentifier("tv.task.complete")
+                Button(isCompleted ? "恢复待办" : "标记完成", systemImage: isCompleted ? "arrow.uturn.backward" : "checkmark.circle", action: onToggleCompleted)
+                    .accessibilityIdentifier("tv.task.complete")
+                if !isCompleted {
+                    Button(item.isMuted ? "恢复通知" : "静默提醒", systemImage: item.isMuted ? "bell" : "bell.slash", action: onToggleMuted)
+                        .accessibilityIdentifier("tv.task.mute")
+                }
+                Button("删除事项", systemImage: "trash", role: .destructive, action: onDelete)
+                    .accessibilityIdentifier("tv.task.delete")
             }.tvPageInsets()
         }.font(TVType.body).tvPageTheme().tvInformationLayout().onExitCommand { dismiss() }
     }
-
 }
 
 struct TVNASOverview: View {
@@ -762,8 +932,17 @@ struct TVNASOverview: View {
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
     @AppStorage("appearance.compactMetrics") private var compactMetrics = true
     @State private var manageServices = false
+    @State private var showOtherServices = false
+    @State private var selectedOtherService: TVDiscoveredService?
+    @State private var showingOtherServiceDetail = false
     private var visibleServices: [TVDiscoveredService] {
         serviceSync.visibleContainers(in: discovery.services)
+    }
+    private var hiddenServices: [TVDiscoveredService] {
+        let visibleIDs = Set(visibleServices.map(\.id))
+        return discovery.services
+            .filter { !visibleIDs.contains($0.id) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     @State private var discovery = TVServiceDiscovery()
     @State private var discoveryAccount: TVNASAccount?
@@ -824,10 +1003,76 @@ struct TVNASOverview: View {
                                 TVServiceGroup(category: category, services: services, client: client, showDetails: showDetails)
                             }
                         }
+                        if !hiddenServices.isEmpty {
+                            VStack(alignment: .leading, spacing: 16) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showOtherServices.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 16) {
+                                        Image(systemName: "tray.full")
+                                            .font(.system(size: 26))
+                                            .foregroundStyle(TVTheme.accent)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("其他已发现服务与容器（\(hiddenServices.count)）")
+                                                .font(TVType.section)
+                                            Text("后端数据库、已停止或暂无独立网页的服务与套件")
+                                                .font(TVType.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: showOtherServices ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 20, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(24)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .tvCardSurface(radius: TVLayout.radius)
+                                }
+                                .buttonStyle(TVServiceInsetStyle(card: true))
+                                .focusSection()
+
+                                if showOtherServices {
+                                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible())], spacing: 14) {
+                                        ForEach(hiddenServices) { service in
+                                            Button {
+                                                selectedOtherService = service
+                                                showingOtherServiceDetail = true
+                                            } label: {
+                                                HStack(spacing: 18) {
+                                                    TVIconBadge(symbol: service.symbolName)
+                                                    VStack(alignment: .leading, spacing: 6) {
+                                                        Text(service.name).font(TVType.body).lineLimit(1)
+                                                        Text(service.sniffedWebTitle ?? service.visibilityReasonText)
+                                                            .font(TVType.caption)
+                                                            .foregroundStyle(.secondary)
+                                                            .lineLimit(1)
+                                                    }
+                                                    Spacer()
+                                                    Image(systemName: "chevron.right")
+                                                        .font(.system(size: 15))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                .padding(20)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                            .buttonStyle(TVServiceInsetStyle(card: true))
+                                        }
+                                    }
+                                    .focusSection()
+                                }
+                            }
+                        }
 
                     }
                 }.frame(maxWidth: 1650, alignment: .leading).padding(.horizontal, 70).padding(.top, TVLayout.pageTop).padding(.bottom, 70)
             }.tvPageTheme()
+            .navigationDestination(isPresented: $showingOtherServiceDetail) {
+                if let selectedOtherService {
+                    TVServiceDetailView(service: selectedOtherService, client: client)
+                }
+            }
             .navigationDestination(isPresented: $manageServices) {
                 TVServiceVisibilityView(services: discovery.services)
             }
@@ -900,10 +1145,21 @@ struct TVNASOverview: View {
                     if let endpoint = parts.url { endpoints.append(endpoint) }
                 }
             }
-            let saved = product == .jellyfin ? endpoints.filter { endpoint in
-                guard let saved = state.account else { return false }
-                return MediaServiceEndpoint.matches(endpoint, saved.server) && !saved.token.isEmpty
-            } : []
+            let saved: [URL]
+            if product == .jellyfin {
+                saved = endpoints.filter { endpoint in
+                    guard let saved = state.account else { return false }
+                    return MediaServiceEndpoint.matches(endpoint, saved.server) && !saved.token.isEmpty
+                }
+            } else if [.navidrome, .subsonic].contains(product) {
+                saved = endpoints.filter { TVAccountVault.hasSubsonicSession(endpoint: $0) }
+            } else if product == .plex {
+                saved = endpoints.filter { TVAccountVault.hasPlexServerSession(endpoint: $0) }
+            } else if product == .emby {
+                saved = endpoints.filter { TVAccountVault.hasEmbySession(endpoint: $0) }
+            } else {
+                saved = []
+            }
             return MediaServiceCandidate(id: service.id, name: service.name, hint: product, running: service.running,
                 endpoints: endpoints, savedLoginEndpoints: saved)
         }
@@ -916,8 +1172,20 @@ struct TVNASOverview: View {
                 running: nil, endpoints: [saved.server], savedLoginEndpoints: [saved.server]), at: 0)
         }
         return NetworkMediaServicesContext(candidates: candidates, inventory: !current ? .unavailable : (discoveryRefreshFailed ? .cached : (discovery.complete ? .available : .partial)), savedLoginAvailable: { id, endpoint in
-            guard state.nasAccount == account, candidates.contains(where: { $0.id == id && $0.hint == .jellyfin }),
-                  let saved = state.account else { return false }
+            guard state.nasAccount == account, let candidate = candidates.first(where: { $0.id == id }) else { return false }
+            if [.navidrome, .subsonic].contains(candidate.hint) {
+                return candidate.endpoints.contains { MediaServiceEndpoint.matches($0.url, endpoint) }
+                    && TVAccountVault.hasSubsonicSession(endpoint: endpoint)
+            }
+            if candidate.hint == .plex {
+                return candidate.endpoints.contains { MediaServiceEndpoint.matches($0.url, endpoint) }
+                    && TVAccountVault.hasPlexServerSession(endpoint: endpoint)
+            }
+            if candidate.hint == .emby {
+                return candidate.endpoints.contains { MediaServiceEndpoint.matches($0.url, endpoint) }
+                    && TVAccountVault.hasEmbySession(endpoint: endpoint)
+            }
+            guard candidate.hint == .jellyfin, let saved = state.account else { return false }
             return MediaServiceEndpoint.matches(endpoint, saved.server) && !saved.token.isEmpty
         }, reloadInventory: {
             guard state.nasAccount == account, let account, client.account == account else { return nil }
@@ -931,8 +1199,21 @@ struct TVNASOverview: View {
             }
             return networkServicesContext
         }) { id, endpoint in
-            guard state.nasAccount == account, let candidate = candidates.first(where: { $0.id == id }), candidate.hint == .jellyfin,
+            guard state.nasAccount == account, let candidate = candidates.first(where: { $0.id == id }),
                   let key = try? MediaServiceEndpoint(endpoint), candidate.endpoints.contains(key) else { return nil }
+            if candidate.hint == .audioStation {
+                return AnyView(TVAudioStationEntry(initialServer: endpoint))
+            }
+            if [.navidrome, .subsonic].contains(candidate.hint) {
+                return AnyView(TVNavidromeEntry(initialServer: endpoint))
+            }
+            if candidate.hint == .plex {
+                return AnyView(TVPlexEntry(initialServer: endpoint))
+            }
+            if candidate.hint == .emby {
+                return AnyView(TVEmbyEntry(initialServer: endpoint))
+            }
+            guard candidate.hint == .jellyfin else { return nil }
             return AnyView(TVJellyfinEntry(initialServer: endpoint))
         }
     }
@@ -961,8 +1242,14 @@ struct TVNASOverview: View {
           NavigationLink {
               networkMediaLibraryView(nas: networkNASContext, appearance: NetworkMediaAppearance(accent: TVTheme.accent,
                   background: AnyView(TVPageBackground()), surface: AnyView(networkRowSurface), commandStyle: theme == "commandCenter"), services: networkServicesContext,
-                  destinations: NetworkMediaDestinations(files: AnyView(TVNASFiles(client: client, path: "/", title: "设备文件")), media: AnyView(TVJellyfinEntry()),
-                      playback: { source, close in AnyView(TVNetworkLibraryPlayer(source: source, close: close)) }, credits: networkCreditsContext))
+                  destinations: NetworkMediaDestinations(
+                      files: AnyView(TVNASFiles(client: client, path: "/", title: "设备文件")),
+                      media: AnyView(TVJellyfinEntry()),
+                      audioStation: AnyView(TVAudioStationEntry()),
+                      audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
+                      playback: { source, close in AnyView(TVNetworkLibraryPlayer(source: source, close: close)) },
+                      credits: networkCreditsContext
+                  ))
                   .id(state.nasAccount?.sid)
           }
               label: { TVFeatureTile(title: "存储与媒体", subtitle: "浏览文件 · 整理媒体库", symbol: "externaldrive.badge.wifi") }
@@ -1005,7 +1292,15 @@ struct TVNASFiles: View {
     @State private var loadMore: Task<Void, Never>?
     @State private var search = ""
     @State private var playback: TVNASFile?
+    @State private var audioPlayback: TVAudioPresentation?
+    @State private var pendingAudioResume: (file: TVNASFile, position: Double)?
     @State private var information: TVNASFile?
+
+    private struct TVAudioPresentation: Identifiable {
+        let id = UUID()
+        let requests: [TVAudioTrackRequest]
+        let startingIndex: Int
+    }
     @State private var sort = TVNASFileSort.name
     @State private var ascending = true
     @State private var total: Int?
@@ -1046,8 +1341,19 @@ struct TVNASFiles: View {
                                 NavigationLink { TVNASFiles(client: client, path: file.path, title: file.name) }
                                     label: { fileRow(file) }
                             } else {
-                                Button { if file.isMedia { playback = file } else { information = file } }
-                                    label: { fileRow(file) }
+                                Button {
+                                    if file.isAudio {
+                                        if let saved = TVAudioFolderQueueBuilder.savedResume(for: file, client: client) {
+                                            pendingAudioResume = (file, saved.position)
+                                        } else {
+                                            startAudioPlayback(for: file, fromBeginning: false)
+                                        }
+                                    } else if file.isMedia {
+                                        playback = file
+                                    } else {
+                                        information = file
+                                    }
+                                } label: { fileRow(file) }
                             }
                         }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.files.item." + file.path)
                             .contextMenu { Button("文件信息", systemImage: "info.circle") { information = file } }
@@ -1085,9 +1391,36 @@ struct TVNASFiles: View {
             } catch { if !Task.isCancelled && generation == requestID { self.error = nasError(error) } }
         }
         .onDisappear { loadMore?.cancel() }
-        .fullScreenCover(item: $playback) { file in TVNASPlayerView(client: client, file: file) }
-        .sheet(item: $information) { file in TVNASFileInformation(file: file) }
-        .sheet(isPresented: $showingSort) {
+        .fullScreenCover(item: $playback) { file in
+            TVNASPlayerView(client: client, file: file, siblingSubtitles: matchingSubtitles(for: file))
+        }
+        .fullScreenCover(item: $audioPlayback) { payload in
+            TVAudioPlayerView(requests: payload.requests, startingIndex: payload.startingIndex, client: client)
+        }
+        .confirmationDialog(
+            pendingAudioResume?.file.name ?? "",
+            isPresented: Binding(
+                get: { pendingAudioResume != nil },
+                set: { if !$0 { pendingAudioResume = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pending = pendingAudioResume {
+                Button("继续播放（\(audioResumeClock(pending.position))）") {
+                    pendingAudioResume = nil
+                    startAudioPlayback(for: pending.file, fromBeginning: false)
+                }
+                Button("从头播放") {
+                    pendingAudioResume = nil
+                    startAudioPlayback(for: pending.file, fromBeginning: true)
+                }
+                Button("取消", role: .cancel) {
+                    pendingAudioResume = nil
+                }
+            }
+        }
+        .fullScreenCover(item: $information) { file in TVNASFileInformation(file: file) }
+        .fullScreenCover(isPresented: $showingSort) {
             TVNASFileSortOptions(sort: $sort, ascending: $ascending, sharedFolders: path == "/")
         }
     }
@@ -1107,6 +1440,30 @@ struct TVNASFiles: View {
                 .font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 24)
         }.padding(.horizontal, 24).padding(.vertical, 15)
     }
+    private func matchingSubtitles(for file: TVNASFile) -> [TVNASFile] {
+        let nonDirs = files.filter { !$0.isdir }
+        let matchedPaths = SidecarSubtitleMatcher.matchingPaths(videoPath: file.path, candidates: nonDirs.map(\.path))
+        let byPath = Dictionary(uniqueKeysWithValues: nonDirs.map { ($0.path, $0) })
+        return matchedPaths.compactMap { byPath[$0] }
+    }
+
+    private func startAudioPlayback(for file: TVNASFile, fromBeginning: Bool) {
+        let built = TVAudioFolderQueueBuilder.build(
+            from: visibleFiles,
+            selected: file,
+            client: client,
+            playFromBeginning: fromBeginning
+        )
+        audioPlayback = TVAudioPresentation(requests: built.requests, startingIndex: built.startingIndex)
+    }
+
+    private func audioResumeClock(_ seconds: Double) -> String {
+        let n = Int(seconds.isFinite ? max(0, seconds) : 0)
+        return n >= 3600
+            ? String(format: "%d:%02d:%02d", n / 3600, (n / 60) % 60, n % 60)
+            : String(format: "%02d:%02d", (n / 60) % 60, n % 60)
+    }
+
     private func append(_ page: TVNASFilePage) {
         var seen = Set(files.map(\.path))
         files += page.items.filter { seen.insert($0.path).inserted }
@@ -1125,7 +1482,13 @@ private struct TVNASFileSortOptions: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                TVPageHeading(title: "文件排序", subtitle: "按所选顺序重新读取整个目录")
+                HStack(alignment: .top) {
+                    TVPageHeading(title: "文件排序", subtitle: "按所选顺序重新读取整个目录")
+                    Spacer()
+                    Button("关闭", systemImage: "xmark") { dismiss() }
+                        .buttonStyle(TVTileStyle())
+                        .accessibilityIdentifier("tv.files.sort.close")
+                }.focusSection()
                 Text("排序方式").font(TVType.section)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 24) {
                     ForEach(TVNASFileSort.allCases.filter { !sharedFolders || $0 == .name || $0 == .modified }) { option in
@@ -1137,31 +1500,49 @@ private struct TVNASFileSortOptions: View {
                 }
                 Text("顺序").font(TVType.section)
                 HStack(spacing: 24) {
-                    Button { ascending = true; dismiss() } label: { Label("升序", systemImage: ascending ? "checkmark.circle.fill" : "circle") }
-                        .accessibilityIdentifier("tv.files.sort.ascending")
-                    Button { ascending = false; dismiss() } label: { Label("降序", systemImage: !ascending ? "checkmark.circle.fill" : "circle") }
-                        .accessibilityIdentifier("tv.files.sort.descending")
+                    Button { ascending = true; dismiss() } label: {
+                        Label("升序", systemImage: ascending ? "checkmark.circle.fill" : "circle")
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                    }
+                    .buttonStyle(TVTileStyle())
+                    .accessibilityIdentifier("tv.files.sort.ascending")
+                    Button { ascending = false; dismiss() } label: {
+                        Label("降序", systemImage: !ascending ? "checkmark.circle.fill" : "circle")
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                    }
+                    .buttonStyle(TVTileStyle())
+                    .accessibilityIdentifier("tv.files.sort.descending")
                 }.font(TVType.body)
             }.tvPageInsets()
-        }.tvPageTheme().tvNavigationBack()
+        }.tvPageTheme().tvNavigationBack().onExitCommand { dismiss() }
     }
 }
 
 private struct TVNASFileInformation: View {
+    @Environment(\.dismiss) private var dismiss
     let file: TVNASFile
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                TVPageHeading(title: "文件信息", subtitle: file.name)
-                TVInformationCard(rows: [("类型", file.kindDescription), ("路径", file.path),
+                HStack(alignment: .top, spacing: 24) {
+                    TVPageHeading(title: "文件信息", subtitle: file.name)
+                    Spacer()
+                    Button("关闭", systemImage: "xmark") { dismiss() }
+                        .buttonStyle(TVTileStyle())
+                        .accessibilityIdentifier("tv.files.information.close")
+                }.focusSection()
+                TVInformationCard(rows: [
+                    ("类型", file.kindDescription),
+                    ("路径", file.path),
                     ("大小", file.isdir ? "未统计文件夹内容" : file.formattedSize),
-                    ("修改时间", file.modifiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "未提供")])
+                    ("修改时间", file.modifiedAt?.formatted(date: .abbreviated, time: .shortened) ?? "未提供"),
+                ])
                 if !file.isdir && !file.isMedia {
                     Text("此类型暂未提供电视端预览，可在 iPhone 或 iPad 上继续查看。")
                         .font(TVType.caption).foregroundStyle(.secondary)
                 }
             }.tvPageInsets()
-        }.tvPageTheme().tvInformationLayout().tvNavigationBack()
+        }.tvPageTheme().tvInformationLayout().tvNavigationBack().onExitCommand { dismiss() }
             .accessibilityIdentifier("tv.files.information")
     }
 }
@@ -1174,8 +1555,23 @@ struct TVNASPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     let client: TVDSMClient
     let file: TVNASFile
+    var siblingSubtitles: [TVNASFile] = []
     var body: some View {
-        TVUnifiedPlaybackView(source: .file(client: client, file: file)) { dismiss() }
+        TVUnifiedPlaybackView(source: .file(client: client, file: file, subtitleFiles: siblingSubtitles)) { dismiss() }
+    }
+}
+
+private final class TVExternalSubtitleDataSource: SubtitleDataSouce {
+    let infos: [any SubtitleInfo]
+
+    init(tracks: [TVExternalSubtitleTrack]) {
+        infos = tracks.enumerated().map { offset, track in
+            URLSubtitleInfo(
+                subtitleID: String(10_000 + offset),
+                name: "外挂 · " + track.title,
+                url: track.url
+            )
+        }
     }
 }
 
@@ -1202,22 +1598,96 @@ private struct TVNetworkLibraryPlayer: View {
     @Published private(set) var subtitles: [TVPlayerControlsModel.Track] = []
     @Published private(set) var selectedAudio = -1
     @Published private(set) var selectedSubtitle = -1
-    @Published var fillsScreen = false
+    @Published var pictureMode: VideoPictureMode = .fit
+    @Published private(set) var subtitlePreferences = TVSubtitlePreferences.load()
+    var fillsScreen: Bool {
+        get { pictureMode == .fill }
+        set { pictureMode = newValue ? .fill : .fit }
+    }
     var canDisableSubtitles: Bool { !subtitles.isEmpty || coordinator.subtitleModel.selectedSubtitleInfo != nil }
     var onReady: (() -> Void)?
     private var timer: AnyCancellable?
     private var seekState = PlaybackSeekState()
     private var pendingSeek: Double? { seekState.pendingTarget }
     var seekGeneration: Int { seekState.generation }
-    init() { KSOptions.firstPlayerType = KSMEPlayer.self }
+    private var externalTracks: [TVExternalSubtitleTrack] = []
+    private var preferredAudioTrackID: Int?
+    private var preferredSubtitleTrackID: Int?
+    private var preferredSubtitlesDisabled = false
+    private var didApplySavedTracks = false
+
+    init() {
+        KSOptions.firstPlayerType = KSMEPlayer.self
+        applySubtitleAppearance(subtitlePreferences)
+    }
+
+    func configureSubtitles(external: [TVExternalSubtitleTrack]) {
+        externalTracks = external
+        didApplySavedTracks = false
+        subtitlePreferences = TVSubtitlePreferences.load()
+        applySubtitleAppearance(subtitlePreferences)
+    }
+
+    func updateSubtitlePreferences(_ next: TVSubtitlePreferences) {
+        subtitlePreferences = next
+        next.save()
+        applySubtitleAppearance(next)
+    }
+
+    private func applySubtitleAppearance(_ prefs: TVSubtitlePreferences) {
+        SubtitleModel.textFontSize = CGFloat(prefs.sizePreset.tvFontSize)
+        var position = SubtitleModel.textPosition
+        position.verticalAlign = .bottom
+        position.verticalMargin = CGFloat(prefs.verticalPosition.verticalMargin)
+        SubtitleModel.textPosition = position
+        coordinator.subtitleModel.subtitleDelay = prefs.delaySeconds
+    }
+
     func restoreIntent(playing: Bool, muted: Bool, rate: Float, fillsScreen: Bool) {
-        self.playing = playing; self.muted = muted; self.rate = rate; self.fillsScreen = fillsScreen
+        restoreIntent(playing: playing, muted: muted, rate: rate, pictureMode: fillsScreen ? .fill : .fit)
+    }
+
+    func restoreIntent(
+        playing: Bool,
+        muted: Bool,
+        rate: Float,
+        pictureMode: VideoPictureMode,
+        preferredAudioTrackID: Int? = nil,
+        preferredSubtitleTrackID: Int? = nil,
+        preferredSubtitlesDisabled: Bool = false
+    ) {
+        self.playing = playing; self.muted = muted; self.rate = rate; self.pictureMode = pictureMode
+        self.preferredAudioTrackID = preferredAudioTrackID
+        self.preferredSubtitleTrackID = preferredSubtitleTrackID
+        self.preferredSubtitlesDisabled = preferredSubtitlesDisabled
+        didApplySavedTracks = false
         coordinator.onStateChanged = { [weak self] layer, state in
             guard let self, state == .readyToPlay else { return }
             layer.player.isMuted = self.muted
             layer.player.playbackRate = self.rate
             self.coordinator.isMuted = self.muted
-            self.coordinator.isScaleAspectFill = self.fillsScreen
+            self.coordinator.videoContentMode = self.pictureMode.ksContentMode
+            if !self.externalTracks.isEmpty {
+                let source = TVExternalSubtitleDataSource(tracks: self.externalTracks)
+                self.coordinator.subtitleModel.addSubtitle(dataSouce: source)
+                self.externalTracks = []
+            }
+            self.applySubtitleAppearance(self.subtitlePreferences)
+            if !self.didApplySavedTracks {
+                self.didApplySavedTracks = true
+                if let audioID = self.preferredAudioTrackID {
+                    self.selectAudio(audioID)
+                }
+                if self.preferredSubtitlesDisabled {
+                    self.selectSubtitle(-1)
+                } else if let subID = self.preferredSubtitleTrackID {
+                    self.selectSubtitle(subID)
+                } else if self.coordinator.subtitleModel.selectedSubtitleInfo == nil,
+                          let firstExternal = self.coordinator.subtitleModel.subtitleInfos.first(where: { (Int($0.subtitleID) ?? -1) >= 10_000 }),
+                          let extID = Int(firstExternal.subtitleID) {
+                    self.selectSubtitle(extID)
+                }
+            }
             // pause() also clears the layer's autoplay flag before readyToPlay
             // proceeds, so a paused replacement cannot briefly resume itself.
             if !self.playing { layer.pause() }
@@ -1317,13 +1787,35 @@ enum TVServiceCategory: String, CaseIterable, Identifiable {
 }
 extension TVDiscoveredService {
     var defaultLaunchpadVisible: Bool {
-        kind == "容器"
+        let hints = ServiceWebUIProber.parseDockerLabels(dockerLabels)
+        if let explicitVisibility = hints.explicitVisibility {
+            return explicitVisibility
+        }
+        guard kind == "容器" else { return false }
+        guard running != false else { return false }
+        if ServiceWebUIProber.isInfrastructureImage(detail) { return false }
+        if NASServiceCategory.defaultVisibleContainer(name: name, image: detail, hasAddress: true) {
+            return true
+        }
+        return isWebUISniffed
+    }
+    var visibilityReasonText: String {
+        if running == false { return "已停止" }
+        if ServiceWebUIProber.isInfrastructureImage(detail) { return "后端基础设施" }
+        if isWebUISniffed { return "自动嗅探 · Web" }
+        if kind == "容器", NASServiceCategory.defaultVisibleContainer(name: name, image: detail, hasAddress: true) {
+            return "已识别 Web UI"
+        }
+        if kind == "套件" { return "NAS 套件" }
+        if ports.isEmpty && endpoints.isEmpty { return "未开放端口" }
+        return "无网页或未识别"
     }
     var symbolName: String {
         NASServiceCategory.symbolName(name: name, detail: detail) ?? (kind == "容器" ? "shippingbox" : "app.dashed")
     }
     var category: TVServiceCategory {
-        TVServiceCategory(rawValue: (NASServiceCategory.matching(name: name, detail: detail) ?? .tools).rawValue) ?? .tools
+        let resolved = inferredCategory ?? NASServiceCategory.matching(name: name, detail: detail) ?? .tools
+        return TVServiceCategory(rawValue: resolved.rawValue) ?? .tools
     }
 }
 struct TVServiceGroup: View {
@@ -1376,9 +1868,24 @@ struct TVServiceGroup: View {
         HStack(spacing: 20) {
             TVIconBadge(symbol: service.symbolName)
             VStack(alignment: .leading, spacing: 8) {
-                Text(service.name).font(TVType.body).lineLimit(1)
-                if showDetails { Text(service.detail).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1) }
-                else if interactive && showCardSubtitle { Text(action).font(TVType.caption).foregroundStyle(.secondary) }
+                HStack(spacing: 10) {
+                    Text(service.name).font(TVType.body).lineLimit(1)
+                    if service.isWebUISniffed {
+                        Text("自动嗅探")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(TVTheme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(TVTheme.accent.opacity(0.16), in: Capsule())
+                    }
+                }
+                if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
+                    Text(sniffedTitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else if showDetails {
+                    Text(service.detail).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else if interactive && showCardSubtitle {
+                    Text(action).font(TVType.caption).foregroundStyle(.secondary)
+                }
             }; Spacer()
             if showServiceStatus {
                 Circle().fill(service.running == true ? .green : .gray).frame(width: 8, height: 8)
@@ -1476,9 +1983,23 @@ struct TVServiceVisibilityView: View {
     }
 }
 struct TVServiceDetailView: View {
+    @EnvironmentObject private var serviceSync: TVCloudSyncStore
     let service: TVDiscoveredService
     let client: TVDSMClient
     @State private var endpoint: URL?
+    private var redactedFingerprint: String {
+        ServiceWebUIProber.redactedFingerprint(
+            source: service.kind,
+            serviceName: service.name,
+            imageOrPackage: service.detail,
+            ports: service.ports.map { "\($0)/tcp" },
+            category: service.category.rawValue,
+            visibilityReason: service.visibilityReasonText,
+            sniffedTitle: service.sniffedWebTitle,
+            endpoint: service.managementEndpoints.first,
+            labels: service.dockerLabels
+        )
+    }
     var body: some View {
         GeometryReader { viewport in
             // Take the width outside the scroll content, where it is bounded.
@@ -1486,7 +2007,59 @@ struct TVServiceDetailView: View {
             let contentWidth = max(0, viewport.size.width - 2 * horizontalInset)
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    TVPageHeading(title: service.name, subtitle: service.kind + " · " + (service.running.map { $0 ? "运行中" : "已停止" } ?? "状态未知"))
+                    TVPageHeading(title: service.name, subtitle: service.kind + " · " + (service.running.map { $0 ? "运行中" : "已停止" } ?? "状态未知") + " · " + service.visibilityReasonText)
+                    if service.kind == "容器" {
+                        Button {
+                            Task { await serviceSync.toggle(service) }
+                        } label: {
+                            TVFeatureTile(
+                                title: serviceSync.isVisible(service) ? "从启动台隐藏" : "显示到启动台",
+                                subtitle: "当前策略：\(service.visibilityReasonText)",
+                                symbol: serviceSync.isVisible(service) ? "eye.slash" : "eye"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle())
+                        .frame(width: contentWidth, alignment: .leading)
+                    }
+                    if [.navidrome, .subsonic].contains(MediaServiceProduct.hint(name: service.name, detail: service.detail)) {
+                        NavigationLink {
+                            TVNavidromeEntry(initialServer: service.managementEndpoints.first)
+                        } label: {
+                            TVFeatureTile(
+                                title: "打开音乐库（\(service.name)）",
+                                subtitle: service.managementEndpoints.first?.host ?? "进入 Navidrome / Subsonic 音乐库",
+                                symbol: "music.note.list"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle())
+                        .frame(width: contentWidth, alignment: .leading)
+                    }
+                    if MediaServiceProduct.hint(name: service.name, detail: service.detail) == .plex {
+                        NavigationLink {
+                            TVPlexEntry(initialServer: service.managementEndpoints.first)
+                        } label: {
+                            TVFeatureTile(
+                                title: "打开 Plex 媒体库",
+                                subtitle: service.managementEndpoints.first?.host ?? "使用 PIN 码或服务器令牌连接",
+                                symbol: "play.circle"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle())
+                        .frame(width: contentWidth, alignment: .leading)
+                    }
+                    if MediaServiceProduct.hint(name: service.name, detail: service.detail) == .emby {
+                        NavigationLink {
+                            TVEmbyEntry(initialServer: service.managementEndpoints.first)
+                        } label: {
+                            TVFeatureTile(
+                                title: "打开 Emby 媒体库",
+                                subtitle: service.managementEndpoints.first?.host ?? "使用用户名密码或 API Key 连接",
+                                symbol: "play.tv"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle())
+                        .frame(width: contentWidth, alignment: .leading)
+                    }
                     ForEach(service.managementEndpoints, id: \.self) { url in
                         Button { endpoint = url } label: {
                             TVFeatureTile(title: "在手机上管理", subtitle: url.host ?? "服务管理地址", symbol: "qrcode")
@@ -1496,6 +2069,9 @@ struct TVServiceDetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         Text("当前服务").font(TVType.section)
                         Text(service.detail.isEmpty ? service.name : service.detail).font(TVType.body)
+                        if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
+                            Text("网页标题：" + sniffedTitle).font(TVType.caption).foregroundStyle(TVTheme.accent)
+                        }
                         Text("公布端口：" + (service.ports.isEmpty ? "无" : service.ports.map(String.init).joined(separator: "、"))).font(TVType.caption).foregroundStyle(.secondary)
                         Text(service.managementEndpoints.isEmpty ? "当前未提供管理地址，可查看运行状态、服务信息和公布端口。" : "用手机扫码打开当前 NAS 提供的管理地址，访问范围取决于设备所在网络。")
                             .font(TVType.caption).foregroundStyle(.secondary)
@@ -1507,6 +2083,17 @@ struct TVServiceDetailView: View {
                     .focusable()
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("tv.service.info")
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("脱敏适配指纹（不含 IP、域名与凭据）").font(TVType.section)
+                        Text(redactedFingerprint)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(30)
+                    .frame(width: contentWidth, alignment: .leading)
+                    .tvCardSurface(radius: TVLayout.radius)
+                    .focusable()
                 }.frame(width: contentWidth, alignment: .leading)
                     .padding(.horizontal, horizontalInset)
                     .padding(.top, TVLayout.pageTop)
@@ -1514,7 +2101,7 @@ struct TVServiceDetailView: View {
             }
             .accessibilityIdentifier("tv.service.detail")
         }.tvPageTheme()
-        .sheet(isPresented: Binding(get: { endpoint != nil }, set: { if !$0 { endpoint = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { endpoint != nil }, set: { if !$0 { endpoint = nil } })) {
             if let endpoint { TVServiceQRView(url: endpoint) }
         }
     }
@@ -1535,6 +2122,8 @@ private struct TVServiceQRView: View {
             if let code { Image(uiImage: code).interpolation(.none).resizable().scaledToFit().frame(width: 360, height: 360).padding(28).background(.white, in: RoundedRectangle(cornerRadius: 20)) }
             Text("使用手机相机扫描二维码，打开服务管理页。").font(TVType.body)
             Text(url.absoluteString).font(TVType.caption).foregroundStyle(.secondary)
+            Button("关闭", systemImage: "xmark") { dismiss() }
+                .buttonStyle(TVTileStyle())
         }.padding(70).frame(maxWidth: .infinity, maxHeight: .infinity).background(TVTheme.background)
             .focusable().onExitCommand { dismiss() }
     }
@@ -1588,7 +2177,7 @@ struct TVInformationCard: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 if index > 0 { Divider() }
                 HStack(alignment: .top, spacing: 28) {
-                    Text(row.0).font(TVType.body).foregroundStyle(.secondary).frame(width: compact ? 220 : 260, alignment: .leading)
+                    Text(row.0).font(TVType.body).foregroundStyle(.secondary).frame(width: compact ? 200 : 230, alignment: .leading)
                     Text(row.1).font(TVType.body).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1844,21 +2433,99 @@ struct TVAgentStatusView: View {
 struct TVPlayerSettingsView: View {
     @EnvironmentObject private var state: TVAppState
     @State private var services: [TVDiscoveredService] = []
+    @State private var hdrPrefs = TVHDRPreferences.load()
+    @State private var subtitlePrefs = TVSubtitlePreferences.load()
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                TVPageHeading(title: "播放器", subtitle: "默认行为与服务集成")
+                TVPageHeading(title: "播放器", subtitle: "动态范围 HDR、默认字幕与服务集成")
                 NastartSettingsText(key: "mine.players.defaults", fallback: "默认方式").font(TVType.section)
                 VStack(alignment: .leading, spacing: 20) { NastartPlayerDefaultsRows() }
                     .padding(30).frame(maxWidth: .infinity, alignment: .leading)
                     .tvCardSurface(radius: TVLayout.radius).focusable()
+
+                Text("HDR 与动态范围输出").font(TVType.section)
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(AVPlayer.eligibleForHDRPlayback ? "当前 Apple TV 显示通道支持 HDR / 杜比视界输出。" : "当前显示链路暂报告仅支持 SDR，若需 HDR 请在系统设置开启匹配动态范围。")
+                        .font(TVType.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(TVDynamicRangeMode.allCases) { mode in
+                        Button {
+                            hdrPrefs.dynamicRangeMode = mode
+                            hdrPrefs.save()
+                        } label: {
+                            TVFeatureTile(
+                                title: mode.title,
+                                subtitle: mode.summary,
+                                symbol: hdrPrefs.dynamicRangeMode == mode ? "checkmark.circle.fill" : "circle"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle())
+                    }
+                    Button {
+                        hdrPrefs.matchFrameRate.toggle()
+                        hdrPrefs.save()
+                    } label: {
+                        TVFeatureTile(
+                            title: hdrPrefs.matchFrameRate ? "匹配片源帧率与动态范围：已开启" : "匹配片源帧率与动态范围：已关闭",
+                            subtitle: "由系统显示管理器根据视频流动态切换刷新率与 HDR",
+                            symbol: hdrPrefs.matchFrameRate ? "sparkles.tv.fill" : "sparkles.tv"
+                        )
+                    }
+                    .buttonStyle(TVTileStyle())
+                }
+                .focusSection()
+
+                Text("默认字幕样式").font(TVType.section)
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("字号：\(subtitlePrefs.sizePreset.title) · 位置：\(subtitlePrefs.verticalPosition.title) · 时间微调：\(subtitlePrefs.formattedDelay)")
+                        .font(TVType.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 16) {
+                        ForEach(TVSubtitleSizePreset.allCases) { preset in
+                            Button {
+                                subtitlePrefs.sizePreset = preset
+                                subtitlePrefs.save()
+                            } label: {
+                                Label(preset.title, systemImage: subtitlePrefs.sizePreset == preset ? "checkmark.circle.fill" : "textformat.size")
+                                    .font(TVType.caption)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 12)
+                            }
+                            .buttonStyle(TVTileStyle())
+                        }
+                    }
+                    HStack(spacing: 16) {
+                        ForEach(TVSubtitleVerticalPosition.allCases) { pos in
+                            Button {
+                                subtitlePrefs.verticalPosition = pos
+                                subtitlePrefs.save()
+                            } label: {
+                                Label("位置 · \(pos.title)", systemImage: subtitlePrefs.verticalPosition == pos ? "checkmark.circle.fill" : "rectangle.bottomhalf.inset.filled")
+                                    .font(TVType.caption)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 12)
+                            }
+                            .buttonStyle(TVTileStyle())
+                        }
+                    }
+                }
+                .focusSection()
+
                 Text("已安装的外部播放器").font(TVType.section)
                 TVInformationCard(rows: [("外部打开", "电视端暂未提供外部播放器发现与跳转")])
                 Text("服务集成").font(TVType.section)
                 VStack(alignment: .leading, spacing: 16) {
                     NastartPlayerIntegrationRows { product in
-                        let found = services.contains { ($0.name + " " + $0.detail).localizedCaseInsensitiveContains(product.title) }
-                        return product == .jellyfin && state.account != nil ? .savedAuthorization : (found ? .discovered : .notObserved)
+                        let matching = services.filter { ($0.name + " " + $0.detail).localizedCaseInsensitiveContains(product.title) }
+                        if product == .jellyfin, state.account != nil { return .savedAuthorization }
+                        if product == .emby, matching.contains(where: { $0.managementEndpoints.contains(where: { TVAccountVault.hasEmbySession(endpoint: $0) }) }) {
+                            return .savedAuthorization
+                        }
+                        if product == .plex, matching.contains(where: { $0.managementEndpoints.contains(where: { TVAccountVault.hasPlexServerSession(endpoint: $0) }) }) {
+                            return .savedAuthorization
+                        }
+                        return matching.isEmpty ? .notObserved : .discovered
                     }
                 }.padding(30).frame(maxWidth: .infinity, alignment: .leading)
                     .tvCardSurface(radius: TVLayout.radius).focusable()
@@ -1866,6 +2533,8 @@ struct TVPlayerSettingsView: View {
             }.tvPageInsets()
         }.tvPageTheme().tvInformationLayout().tvNavigationBack().accessibilityIdentifier("tv.player.settings")
         .task {
+            hdrPrefs = TVHDRPreferences.load()
+            subtitlePrefs = TVSubtitlePreferences.load()
             guard let account = state.nasAccount else { return }
             if let result = try? await TVDSMClient(account: account).discoverServices(), !Task.isCancelled { services = result.services }
         }

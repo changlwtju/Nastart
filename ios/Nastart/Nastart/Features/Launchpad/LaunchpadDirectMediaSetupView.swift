@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DirectMediaPlayerSetupView: View {
+    @Environment(\.appPlaybackHost) private var playbackHost
     @State private var address: String
     @State private var playbackRequest: MediaPlaybackRequest?
     private let usesGreenfieldPlayer = true
@@ -32,10 +33,13 @@ struct DirectMediaPlayerSetupView: View {
                         return
                     }
                     let request = MediaPlaybackRequest(url: url, title: url.lastPathComponent)
-                    if usesGreenfieldPlayer && !request.isAudioOnly {
+                    if request.isAudioOnly, let playbackHost {
+                        playbackHost.openAudio(request)
+                    } else if usesGreenfieldPlayer && !request.isAudioOnly {
                         PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
                         greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
                     } else {
+                        if !request.isAudioOnly { playbackHost?.stopAudio() }
                         playbackRequest = request
                     }
                 } label: {

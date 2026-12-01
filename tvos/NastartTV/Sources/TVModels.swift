@@ -34,6 +34,9 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
     let MediaStreams: [TVDetailStream]?
     let MediaSources: [TVDetailSource]?
     private var detailStreams: [TVDetailStream] { MediaSources?.first?.MediaStreams ?? MediaStreams ?? [] }
+    var videoDynamicRangeHint: String? {
+        detailStreams.first(where: { $0.kind == "Video" })?.VideoRangeType
+    }
     var videoDescription: String? {
         guard let stream = detailStreams.first(where: { $0.kind == "Video" }) else { return nil }
         let range = stream.VideoRangeType?.lowercased()
@@ -44,6 +47,8 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
         guard let stream = detailStreams.first(where: { $0.kind == "Audio" }) else { return nil }
         return MediaDetailDesign.audioDescription(codec: stream.Codec, channels: stream.Channels, fallback: stream.DisplayTitle)
     }
+    var isFavorite: Bool { UserData?.IsFavorite == true }
+    var isPlayed: Bool { UserData?.Played == true }
     var posterID: String {
         if kind == "Episode", let series = SeriesId, !series.isEmpty, let tag = SeriesPrimaryImageTag, !tag.isEmpty { return series }
         return Id
@@ -91,7 +96,17 @@ struct TVPerson: Decodable, Identifiable, Hashable {
     var id: String { Id ?? Name + (Role ?? kind ?? "") }
 }
 struct TVStudio: Decodable, Hashable { let Name: String }
-struct TVUserData: Decodable, Hashable { let PlaybackPositionTicks: Int64? }
+struct TVUserData: Decodable, Hashable {
+    let PlaybackPositionTicks: Int64?
+    let IsFavorite: Bool?
+    let Played: Bool?
+
+    init(PlaybackPositionTicks: Int64? = nil, IsFavorite: Bool? = nil, Played: Bool? = nil) {
+        self.PlaybackPositionTicks = PlaybackPositionTicks
+        self.IsFavorite = IsFavorite
+        self.Played = Played
+    }
+}
 struct TVLoginResponse: Decodable {
     struct User: Decodable { let Id: String; let Name: String }
     let AccessToken: String

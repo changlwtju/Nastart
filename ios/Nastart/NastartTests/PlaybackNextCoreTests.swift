@@ -1069,7 +1069,7 @@ final class PlaybackNextCoreTests: XCTestCase {
     }
 
     func testSeekCapacityObservationIgnoresPreSeekQueuesAndFinishesOnReadiness() {
-        var observation = PlaybackSeekCapacityObservation(generation: 7, started: 100)
+        var observation = PlaybackSeekCapacityObservation(generation: 7, started: 100, target: nil)
         XCTAssertNil(observation.sample(now: 100.1, isSeek: false, playable: true))
         XCTAssertEqual(observation.sample(now: 100.2, isSeek: true, playable: false), "waiting")
         XCTAssertNil(observation.sample(now: 100.3, isSeek: true, playable: false))
@@ -1079,7 +1079,7 @@ final class PlaybackNextCoreTests: XCTestCase {
     }
 
     func testSeekCapacityObservationBoundsVolumeAndKeepsTerminalSample() {
-        var observation = PlaybackSeekCapacityObservation(generation: 2, started: 0)
+        var observation = PlaybackSeekCapacityObservation(generation: 2, started: 0, target: nil)
         let waiting = (0..<1_000).compactMap {
             observation.sample(now: Double($0) / 100, isSeek: true, playable: false)
         }
@@ -1089,13 +1089,13 @@ final class PlaybackNextCoreTests: XCTestCase {
     }
 
     func testSeekCapacityObservationRejectsInvalidTimeAndExpiresWithoutSeek() {
-        var observation = PlaybackSeekCapacityObservation(generation: 3, started: 20)
+        var observation = PlaybackSeekCapacityObservation(generation: 3, started: 20, target: nil)
         XCTAssertNil(observation.sample(now: .nan, isSeek: true, playable: false))
         XCTAssertNil(observation.sample(now: 19, isSeek: true, playable: false))
         XCTAssertNil(observation.sample(now: 20.1, isSeek: false, playable: true))
         XCTAssertEqual(observation.sample(now: 30.1, isSeek: false, playable: false), "expired")
         XCTAssertNil(observation.sample(now: 31, isSeek: true, playable: true))
-        observation = PlaybackSeekCapacityObservation(generation: 4, started: 40)
+        observation = PlaybackSeekCapacityObservation(generation: 4, started: 40, target: nil)
         XCTAssertEqual(observation.sample(now: 40, isSeek: true, playable: false), "waiting")
     }
 #endif

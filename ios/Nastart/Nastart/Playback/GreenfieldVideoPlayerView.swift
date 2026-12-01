@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import Combine
 import NetworkMedia
 #if canImport(KSPlayer)
 import KSPlayer
@@ -109,10 +110,18 @@ struct GreenfieldVideoPlayerView: View {
     private let closePresentation: (() -> Void)?
     private let minimizePresentation: (() -> Void)?
     private let restorePresentation: ((@escaping (Bool) -> Void) -> Void)?
+    private let folderPlayback: FolderPlaybackSession?
+    private let folderItemID: UUID?
+    private let openQueue: (() -> Void)?
     init(request: GreenfieldPlaybackLaunchRequest,
          closePresentation: (() -> Void)? = nil,
          minimizePresentation: (() -> Void)? = nil,
-         restorePresentation: ((@escaping (Bool) -> Void) -> Void)? = nil) {
+         restorePresentation: ((@escaping (Bool) -> Void) -> Void)? = nil,
+         folderPlayback: FolderPlaybackSession? = nil,
+         openQueue: (() -> Void)? = nil) {
+        self.folderPlayback = folderPlayback
+        self.openQueue = openQueue
+        self.folderItemID = request.mediaRequest?.id
         self.closePresentation = closePresentation
         self.minimizePresentation = minimizePresentation
         self.restorePresentation = restorePresentation
@@ -173,6 +182,7 @@ struct GreenfieldVideoPlayerView: View {
                     qualityChange: nil,
                     previousEpisode: episodeAction(-1),
                     nextEpisode: episodeAction(1),
+                    folderControls: folderTransportControls,
                     downloadStatus: downloadStatus,
                     openExternal: { handoffRequest = uiRequest }) {
                 GreenfieldKSPlayerRenderer(
@@ -181,7 +191,10 @@ struct GreenfieldVideoPlayerView: View {
                     onUnsupported: model.handleKSPlayerRendererUnsupported,
                     onStateChanged: model.handleKSPlayerStateChanged,
                     onPlaybackTime: model.handleKSPlayerPlaybackTime,
-                    onFinished: model.handleKSPlayerFinished,
+                    onFinished: { error, snapshot in
+                        guard model.renderingPlan?.id == plan.id else { return }
+                        model.handleKSPlayerFinished(error, snapshot: snapshot)
+                    },
                     onBufferChanged: model.handleKSPlayerBufferChanged,
                     preparedCoordinator: preparedKSCoordinator
                 )
@@ -200,6 +213,7 @@ struct GreenfieldVideoPlayerView: View {
                     qualityChange: nil,
                     previousEpisode: episodeAction(-1),
                     nextEpisode: episodeAction(1),
+                    folderControls: folderTransportControls,
                     downloadStatus: downloadStatus,
                     openExternal: { handoffRequest = uiRequest }) {
                     GreenfieldAVPlayerSurface(player: model.player, controls: avControls)
@@ -310,10 +324,21 @@ struct GreenfieldVideoPlayerView: View {
             episodeNavigation = (request.id, navigation)
         }
         .task(id: model.renderingPlan?.id) {
+            folderRendererAvailable()
             await downloadStatus.follow(controls, request: uiRequest)
         }
-        .onChange(of: controls.currentSeconds) { _ in saveLocalProgress() }
+        .onChange(of: controls.currentSeconds) { _ in
+            saveLocalProgress()
+            publishFolderClock()
+        }
+        .onChange(of: controls.isPictureInPictureActive) { _ in folderRendererAvailable() }
+        .onChange(of: controls.isPictureInPictureStarting) { _ in folderRendererAvailable() }
+        .onChange(of: changingSource) { isChanging in
+            if let folderItemID { folderPlayback?.sourceChangeUpdated(isChanging, itemID: folderItemID) }
+        }
+        .onChange(of: controls.durationSeconds) { _ in publishFolderClock() }
         .onChange(of: controls.isPlaying) { playing in
+            publishFolderClock()
             if !playing, uiRequest.source == .jellyfin, !controls.wantsPlayback {
                 saveLocalProgress(force: true, boundary: .pause)
             }
@@ -345,6 +370,12 @@ struct GreenfieldVideoPlayerView: View {
                     return replacement
                 }))
             }
+        }
+        .task(id: model.errorMessage) {
+            guard model.errorMessage != nil, uiRequest.source == .emby, !changingSource,
+                  let load = uiRequest.compatibilityFallbackRequestLoader else { return }
+            let state = controls.isReady ? controls.runtimeState(orientationMode: uiRequest.initialOrientationMode) : nil
+            submitSourceChange(.automatic, automatic: AutomaticSourceChange(load: { await load(state) }))
         }
         .task(id: activeRequest.id) {
             // This loader negotiates a lower bitrate. A device file's Range
@@ -548,6 +579,19 @@ struct GreenfieldVideoPlayerView: View {
             guard !didInitializeSession else { return }
             didInitializeSession = true
             let resumeRequest = uiRequest
+            if let folderPlayback, let folderItemID, resumeRequest.episodeNavigationLoader == nil {
+                folderPlayback.connect(itemID: folderItemID, clock: { [weak model, weak ksControls, weak avControls] in
+                    Self.folderRenderer(model, ksControls, avControls)?.preciseCurrentSeconds ?? 0
+                }, restart: { [weak model, weak ksControls, weak avControls] in
+                    Self.folderRenderer(model, ksControls, avControls)?.seek(toAbsoluteSeconds: 0) == true
+                }, canReplaceRenderer: { [weak model, weak ksControls, weak avControls] in
+                    guard let renderer = Self.folderRenderer(model, ksControls, avControls) else { return false }
+                    return !renderer.isPictureInPictureActive && !renderer.isPictureInPictureStarting
+                })
+                model.onPlaybackEnded = { [weak folderPlayback] in folderPlayback?.finished(itemID: folderItemID) }
+            } else {
+                model.onPlaybackEnded = { _ = PlaybackSleepTimer.shared.handleCurrentItemCompleted() }
+            }
             for control in [ksControls, avControls] {
                 control.resumeBoundaryAction = { [weak control, weak model] in
                     guard let control, let model else { return }
@@ -585,9 +629,32 @@ struct GreenfieldVideoPlayerView: View {
             sourceLoadTask?.cancel()
             saveLocalProgress(force: true, boundary: .viewDisappear)
             model.stop(finalPositionSeconds: controls.currentSeconds)
-            PlayerOrientationController.setPlayerActive(false)
+            if folderPlayback == nil { PlayerOrientationController.setPlayerActive(false) }
         }
     }
+
+    private static func folderRenderer(_ model: GreenfieldVideoPlayerModel?, _ ks: GreenfieldPlaybackControls?,
+                                       _ av: GreenfieldPlaybackControls?) -> GreenfieldPlaybackControls? {
+        guard let plan = model?.renderingPlan else { return nil }
+        return plan.enginePolicy == .ksPlayer && PlaybackEngineAvailability.ksPlayerLinked ? ks : av
+    }
+
+    private var folderTransportControls: FolderTransportControls? {
+        guard let folderPlayback, let folderItemID, let openQueue, uiRequest.episodeNavigationLoader == nil
+        else { return nil }
+        return folderPlayback.transportControls(from: folderItemID, openQueue: openQueue)
+    }
+
+    private func folderRendererAvailable() {
+        if let folderItemID { folderPlayback?.rendererAvailable(itemID: folderItemID) }
+    }
+
+    private func publishFolderClock() {
+        guard let folderPlayback, let folderItemID, folderPlayback.active?.request.id == folderItemID else { return }
+        folderPlayback.publishVideoNowPlaying(seconds: controls.currentSeconds, duration: controls.durationSeconds,
+                                              rate: controls.isPlaying ? Double(controls.rate) : 0)
+    }
+
     private enum ResumeSaveBoundary: String {
         case close, pause, viewDisappear, sceneInactive, sceneWillDeactivate, sceneDidEnterBackground, nativeCallback, pipWillStart
     }
@@ -717,9 +784,10 @@ struct GreenfieldVideoPlayerView: View {
     private func prepareSourceChange(_ attempt: PlaybackSourceChangeCoordinator.Attempt,
                                      automatic: AutomaticSourceChange? = nil) {
         let target = attempt.target
-        let keepPlayingDuringPreparation = !target.holdsPlayback
-        let staticPredictionBitrate = automatic?.staticPredictionBitrate
         let outgoingRequest = uiRequest
+        let recoveringEmby = outgoingRequest.source == .emby && model.errorMessage != nil
+        let keepPlayingDuringPreparation = !target.holdsPlayback && !recoveringEmby
+        let staticPredictionBitrate = automatic?.staticPredictionBitrate
         let orientation = sourceChangeOrientation ?? outgoingRequest.initialOrientationMode
         let oldControls = controls
         let initialSeekGeneration = oldControls.seekGeneration
@@ -1016,6 +1084,8 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
     private var recorder: PlaybackDiagnosticsRecorder?
     private var periodicTimeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
+    private var endObservation: (any NSObjectProtocol)?
+    var onPlaybackEnded: (() -> Void)?
     private var timeControlObservation: NSKeyValueObservation?
 #if DEBUG
     private var avFrameOutput: AVPlayerItemVideoOutput?
@@ -1223,6 +1293,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
+        removeEndObservation()
         timeControlObservation?.invalidate()
         timeControlObservation = nil
         telemetrySampler?.stop(reason: "viewDisappear")
@@ -1439,6 +1510,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         Task {
             await coordinator?.finishPlayback(plan: plan)
         }
+        onPlaybackEnded?()
     }
 
     private func sanitizedKSPlayerTime(
@@ -1552,7 +1624,13 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
     }
 
+    private func removeEndObservation() {
+        if let endObservation { NotificationCenter.default.removeObserver(endObservation) }
+        endObservation = nil
+    }
+
     private func installPlayerItem(for plan: PlaybackPlan) {
+        removeEndObservation()
         if plan.intent.sourceKind == .jellyfin {
             AuthenticatedMediaStreamProxy.shared.setPlaylistStart(plan.primaryRoute.url, seconds: plan.timeline.startTime)
         }
@@ -1609,6 +1687,19 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard self?.player.currentItem === item else { return }
                 self?.handleItemStatus(item.status)
+            }
+        }
+        if onPlaybackEnded != nil {
+            endObservation = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+            ) { [weak self, weak item] _ in
+                Task { @MainActor [weak self, weak item] in
+                    guard let self, let item, self.player.currentItem === item,
+                          self.renderingPlan?.id == plan.id else { return }
+                    self.avWantsPlayback = false
+                    self.avControls?.isPlaying = false
+                    self.onPlaybackEnded?()
+                }
             }
         }
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) {
@@ -2351,7 +2442,7 @@ struct GreenfieldAVPlayerSurface: UIViewRepresentable {
     }
     func updateUIView(_ view: SurfaceView, context: Context) {
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = controls.fillsScreen ? .resizeAspectFill : .resizeAspect
+        view.playerLayer.videoGravity = controls.pictureMode.avVideoGravity
         // A quality change reuses this surface but disconnects the old session.
         // Rebind the action even when makeUIView is not called again.
         context.coordinator.connectControls(controls)
@@ -2441,9 +2532,13 @@ extension View {
     func greenfieldPlaybackCover(item: Binding<GreenfieldPlaybackLaunchRequest?>) -> some View {
         background(GreenfieldPlaybackPresenter(request: item).frame(width: 0, height: 0))
     }
+
+    func folderPlaybackCover(host: AppPlaybackHost) -> some View {
+        background(GreenfieldPlaybackPresenter(request: .constant(nil), folderHost: host).frame(width: 0, height: 0))
+    }
 }
 
-private final class GreenfieldPlaybackHostingController: UIHostingController<GreenfieldVideoPlayerView> {
+private final class GreenfieldPlaybackHostingController<Content: View>: UIHostingController<Content> {
     // The full-screen surface can place a bitmap subtitle in the lower black
     // bar. Let UIKit hide the idle Home indicator instead of covering that cue.
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -2451,6 +2546,8 @@ private final class GreenfieldPlaybackHostingController: UIHostingController<Gre
 
 private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
     @Binding var request: GreenfieldPlaybackLaunchRequest?
+    var folderHost: AppPlaybackHost?
+    @Environment(\.appPlaybackHost) private var appPlaybackHost
     final class Anchor: UIViewController {
         var becameVisible: (() -> Void)?
         override func viewDidAppear(_ animated: Bool) {
@@ -2465,44 +2562,203 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
         // UIKit has finished dismissing the full-screen controller.
         private static var retainedPresentation: Coordinator?
         var binding: Binding<GreenfieldPlaybackLaunchRequest?>
+        private weak var folderHost: AppPlaybackHost?
+        private var folderUpdates: AnyCancellable?
+        weak var appPlaybackHost: AppPlaybackHost?
         weak var anchor: Anchor?
-        var host: UIHostingController<GreenfieldVideoPlayerView>?
+        private weak var window: UIWindow?
+        var host: UIViewController?
         var currentID: UUID?
         var minimized = false
         private var closing = false
         private var proxyRouteLease: PlaybackProxyRouteLease?
-        init(binding: Binding<GreenfieldPlaybackLaunchRequest?>) { self.binding = binding }
+        private var presentationOrientation: (() -> PlayerOrientationMode)?
+        private var folderSession: FolderPlaybackSession?
+
+        private var audioIsDismissed = false
+        private var isChangingAudioPresentation = false
+        private var closePending = false
+        private var afterClose: (() -> Void)?
+        private var retryWorkItem: DispatchWorkItem?
+
+        init(binding: Binding<GreenfieldPlaybackLaunchRequest?>) {
+            self.binding = binding
+        }
+
+        func observeFolderHost(_ host: AppPlaybackHost?) {
+            guard folderHost !== host else { return }
+            folderHost = host
+            // A dismissed hosting controller cannot rely on a view update to restore itself.
+            folderUpdates = host?.objectWillChange.sink { [weak self] in
+                DispatchQueue.main.async { self?.update() }
+            }
+        }
+
         func update() {
-            guard !closing else { return }
-            guard let request = binding.wrappedValue else {
-                if host != nil && !minimized { close() }
+            guard !closing, !isChangingAudioPresentation else { return }
+            if let visibleWindow = anchor?.viewIfLoaded?.window { window = visibleWindow }
+            let request = binding.wrappedValue
+            let folder = folderHost?.folder
+            let id = folder?.id ?? request?.id
+            if let currentID {
+                if id != currentID {
+                    if folderHost != nil || !minimized { close() }
+                } else if let folderHost {
+                    if host == nil || (!folderHost.isAudioMinimized && !audioIsDismissed && host?.presentingViewController == nil && host?.isBeingPresented == false) {
+                        // Recover if an earlier UIKit presentation failed silently during an active transition.
+                        self.currentID = nil
+                        host = nil
+                        folderSession = nil
+                        if Self.retainedPresentation === self { Self.retainedPresentation = nil }
+                        scheduleRetry()
+                    } else {
+                        updateAudioPresentation(minimized: folderHost.isAudioMinimized)
+                    }
+                }
                 return
             }
-            if let previous = Self.retainedPresentation, previous !== self,
-               previous.currentID == request.id {
+            guard let id else { return }
+            if let previous = Self.retainedPresentation, previous !== self, previous.currentID == id {
                 previous.binding = binding
+                previous.observeFolderHost(folderHost)
                 return
             }
-            guard currentID != request.id, let anchor, anchor.viewIfLoaded?.window != nil else { return }
-            guard host == nil else { return }
-            if let prior = Self.retainedPiP, prior !== self { prior.close() }
-            currentID = request.id
-            proxyRouteLease = request.proxyRouteLease
-            let controller = GreenfieldPlaybackHostingController(rootView: GreenfieldVideoPlayerView(request: request,
-                closePresentation: { [weak self] in self?.close() },
-                minimizePresentation: { [weak self] in self?.minimize() },
-                restorePresentation: { [weak self] completion in self?.restore(completion) ?? completion(false) }))
+            guard let presenter = visiblePresenter() else { return }
+            if request != nil { appPlaybackHost?.stopAudio() }
+            if let prior = Self.retainedPresentation, prior !== self,
+               prior.audioIsDismissed || prior.isChangingAudioPresentation
+                || prior.folderSession?.active?.request.isAudioOnly == true || prior === Self.retainedPiP {
+                prior.afterClose = { [weak self] in self?.update() }
+                prior.close()
+                return
+            }
+            currentID = id
+            let onClose: () -> Void = { [weak self] in self?.close() }
+            let onMinimize: () -> Void = { [weak self] in self?.minimize() }
+            let onRestore: (@escaping (Bool) -> Void) -> Void = { [weak self] completion in
+                guard let self else { completion(false); return }
+                self.restore(completion)
+            }
+            let controller: UIViewController
+            if let folder {
+                folderSession = folder
+                folder.start()
+                presentationOrientation = {
+                    guard let video = folder.active?.video else { return .automatic }
+                    return video.orientationMode
+                }
+                PlayerOrientationController.prepareForPresentation(presentationOrientation?() ?? .automatic)
+                controller = GreenfieldPlaybackHostingController(rootView: FolderPlaybackPresentation(
+                    playback: folder, close: onClose, minimizeVideo: onMinimize, minimizeAudio: { [weak folderHost, weak folder] in
+                        if let folder { folderHost?.minimizeAudio(folder) }
+                    }, restore: onRestore))
+            } else if let request {
+                proxyRouteLease = request.proxyRouteLease
+                PlayerOrientationController.prepareForPresentation(request.orientationMode)
+                let video = GreenfieldPlaybackHostingController(rootView: GreenfieldVideoPlayerView(request: request,
+                    closePresentation: onClose, minimizePresentation: onMinimize, restorePresentation: onRestore))
+                presentationOrientation = { [weak video] in video?.rootView.presentationOrientation ?? request.orientationMode }
+                controller = video
+            } else { return }
             controller.modalPresentationStyle = .fullScreen
             host = controller
             Self.retainedPresentation = self
             // Present from the visible hosting hierarchy, not the zero-sized
             // representable. Its anchor may be retired during a SwiftUI update,
             // which otherwise dismisses the player before its first frame.
-            var presenter: UIViewController = anchor
-            while let parent = presenter.parent { presenter = parent }
-            while let presented = presenter.presentedViewController { presenter = presented }
-            presenter.present(controller, animated: true)
+            isChangingAudioPresentation = folder?.audioTrack != nil
+            presenter.present(controller, animated: true) { [weak self, weak controller] in
+                guard let self else { return }
+                self.isChangingAudioPresentation = false
+                if self.closePending {
+                    self.closePending = false
+                    self.close()
+                    return
+                }
+                if let controller,
+                   controller.presentingViewController == nil,
+                   self.host === controller,
+                   !self.closing,
+                   !(self.folderHost?.isAudioMinimized ?? false) {
+                    self.host = nil
+                    self.currentID = nil
+                    self.folderSession = nil
+                    if Self.retainedPresentation === self { Self.retainedPresentation = nil }
+                    self.scheduleRetry()
+                    return
+                }
+                self.update()
+            }
         }
+
+        private func scheduleRetry(delay: TimeInterval = 0.06) {
+            retryWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                self?.retryWorkItem = nil
+                self?.update()
+            }
+            retryWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+
+        private func visiblePresenter() -> UIViewController? {
+            var presenter: UIViewController
+            if let anchor, anchor.viewIfLoaded?.window != nil {
+                presenter = anchor
+                while let parent = presenter.parent { presenter = parent }
+            } else if folderHost != nil, let root = window?.rootViewController {
+                // A full-screen library can detach the tab controller's view.
+                presenter = root
+            } else {
+                return nil
+            }
+            while let presented = presenter.presentedViewController { presenter = presented }
+            if presenter.isBeingDismissed || presenter.isBeingPresented {
+                if let coordinator = presenter.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                        self?.update()
+                    }
+                } else {
+                    scheduleRetry()
+                }
+                return nil
+            }
+            return presenter
+        }
+
+        private func updateAudioPresentation(minimized: Bool) {
+            guard let host, minimized != audioIsDismissed else { return }
+            if minimized {
+                guard host.presentingViewController != nil else { return }
+                isChangingAudioPresentation = true
+                host.dismiss(animated: true) { [self] in
+                    PlayerOrientationController.setPlayerActive(false)
+                    audioIsDismissed = true
+                    isChangingAudioPresentation = false
+                    if closePending {
+                        closePending = false
+                        close()
+                        return
+                    }
+                    update()
+                }
+            } else {
+                guard let presenter = visiblePresenter() else { return }
+                PlayerOrientationController.prepareForPresentation(presentationOrientation?() ?? .automatic)
+                isChangingAudioPresentation = true
+                presenter.present(host, animated: true) { [self] in
+                    audioIsDismissed = host.presentingViewController == nil
+                    isChangingAudioPresentation = false
+                    if closePending {
+                        closePending = false
+                        close()
+                        return
+                    }
+                    update()
+                }
+            }
+        }
+
         func minimize() {
             guard let host else { return }
             minimized = true
@@ -2520,7 +2776,7 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
                 while let presented = presenter?.presentedViewController { presenter = presented }
             }
             guard let presenter else { completion(false); return }
-            PlayerOrientationController.prepareForPresentation(host.rootView.presentationOrientation)
+            PlayerOrientationController.prepareForPresentation(presentationOrientation?() ?? .automatic)
             presenter.present(host, animated: true) {
                 self.minimized = false
                 completion(true)
@@ -2529,20 +2785,38 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
         }
         func close() {
             guard !closing else { return }
+            if isChangingAudioPresentation {
+                closePending = true
+                return
+            }
+            retryWorkItem?.cancel()
+            retryWorkItem = nil
+            closePending = false
             closing = true
+            let dismissedID = currentID
+            if let folderSession { folderHost?.stop(folderSession) }
             let finish = { [self] in
                 host = nil
                 currentID = nil
                 minimized = false
-                binding.wrappedValue = nil
+                audioIsDismissed = false
+                if binding.wrappedValue?.id == dismissedID { binding.wrappedValue = nil }
+                presentationOrientation = nil
+                folderSession = nil
                 proxyRouteLease = nil
                 if Self.retainedPiP === self { Self.retainedPiP = nil }
                 PlayerOrientationController.setPlayerActive(false)
                 if Self.retainedPresentation === self { Self.retainedPresentation = nil }
                 closing = false
+                let nextPresentation = afterClose
+                afterClose = nil
+                if let nextPresentation { nextPresentation() }
+                else { update() }
             }
-            if let host, host.presentingViewController != nil {
-                host.dismiss(animated: true, completion: finish)
+            if let host, let presenter = host.presentingViewController {
+                // A folder queue sheet can still be presented when clearing the queue.
+                let dismissFrom = folderSession != nil && host.presentedViewController != nil ? presenter : host
+                dismissFrom.dismiss(animated: true, completion: finish)
             } else {
                 finish()
             }
@@ -2553,11 +2827,15 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
         let anchor = Anchor()
         anchor.view.backgroundColor = .clear
         context.coordinator.anchor = anchor
+        context.coordinator.observeFolderHost(folderHost)
+        context.coordinator.appPlaybackHost = appPlaybackHost
         anchor.becameVisible = { [weak coordinator = context.coordinator] in coordinator?.update() }
         return anchor
     }
     func updateUIViewController(_ controller: Anchor, context: Context) {
         context.coordinator.binding = $request
+        context.coordinator.observeFolderHost(folderHost)
+        context.coordinator.appPlaybackHost = appPlaybackHost
         DispatchQueue.main.async { context.coordinator.update() }
     }
 }

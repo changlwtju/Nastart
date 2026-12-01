@@ -84,6 +84,7 @@ struct TVDSMClient {
     let server: URL
     let account: TVNASAccount?
     let session: URLSession
+    var transportSession: URLSession { session }
     init(server: URL, session: URLSession = TVDSMTransport.session) {
         self.server = server; self.session = session; account = nil
     }
@@ -170,6 +171,7 @@ struct TVDSMClient {
         var parts = URLComponents(url: try Self.apiURL(server: server, path: entry.path), resolvingAgainstBaseURL: false)!
         parts.queryItems = [.init(name: "api", value: "SYNO.FileStation.Download"), .init(name: "version", value: "2"),
             .init(name: "method", value: "download"), .init(name: "mode", value: "\"open\""), .init(name: "path", value: encoded), .init(name: "_sid", value: account.sid)]
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return parts.url!
     }
     func logout() async {
@@ -203,6 +205,10 @@ struct TVDiscoveredService: Identifiable {
     var endpoints: [URL] = []
     var verifiedJellyfin: URL?
     var launchpadVisibilityKey: String?
+    var sniffedWebTitle: String? = nil
+    var isWebUISniffed: Bool = false
+    var inferredCategory: NASServiceCategory? = nil
+    var dockerLabels: [String: String] = [:]
     var managementEndpoints: [URL] {
         endpoints.filter { url in
             guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
@@ -230,7 +236,10 @@ extension TVDSMClient {
     static let discoveryAPIs = ["SYNO.ContainerManager.Container", "SYNO.Docker.Container", "SYNO.Core.Package", "SYNO.Core.AppPortal.ReverseProxy"]
 
     /// Refresh the API catalog without replacing the user's existing DSM session.
-    func discoverServices(publicTransport: any PublicMediaServiceTransport = PublicMediaServiceHTTP()) async throws -> TVServiceDiscovery {
+    func discoverServices(
+        publicTransport: any PublicMediaServiceTransport = PublicMediaServiceHTTP(),
+        probeTransport: ServiceWebUIProber.ProbeTransport? = nil
+    ) async throws -> TVServiceDiscovery {
         guard let account else { throw TVDSMError.unavailableAPI }
         let catalog = try await send(request(path: "query.cgi", values: [
             .init(name: "api", value: "SYNO.API.Info"), .init(name: "version", value: "1"),
@@ -289,7 +298,98 @@ extension TVDSMClient {
                 try Task.checkCancellation()
             }
         }
+        let customCandidateIndices = result.services.indices.filter { index in
+            let service = result.services[index]
+            guard service.kind == "容器", service.running != false, !service.isJellyfin else { return false }
+            if NASServiceCategory.defaultVisibleContainer(name: service.name, image: service.detail, hasAddress: true) {
+                return false
+            }
+            if ServiceWebUIProber.isInfrastructureImage(service.detail) {
+                return false
+            }
+            return true
+        }
+        if !customCandidateIndices.isEmpty {
+            let transport = probeTransport ?? refreshed.webUIProbeTransport()
+            let allowLANPortCandidates = Self.isPrivateLANHost(server.host)
+            await withTaskGroup(of: (Int, WebUIProbeResult?).self) { group in
+                for index in customCandidateIndices.prefix(10) {
+                    let service = result.services[index]
+                    let labels = ServiceWebUIProber.parseDockerLabels(service.dockerLabels)
+                    var candidates = service.endpoints
+                    if allowLANPortCandidates {
+                        for port in service.ports.prefix(4) {
+                            var parts = URLComponents(url: server, resolvingAgainstBaseURL: false)!
+                            parts.port = port
+                            parts.path = ""
+                            parts.query = nil
+                            parts.fragment = nil
+                            if let url = parts.url, !candidates.contains(url) {
+                                candidates.append(url)
+                            }
+                        }
+                    }
+                    guard !candidates.isEmpty else { continue }
+                    group.addTask {
+                        for candidate in candidates.prefix(4) {
+                            let resolvedCandidate = ServiceWebUIProber.resolveCandidateEndpoint(
+                                baseEndpoint: candidate,
+                                fallbackHostURL: nil,
+                                labelHints: labels
+                            ) ?? candidate
+                            if let probe = await ServiceWebUIProber.probeWebUI(
+                                url: resolvedCandidate,
+                                serviceName: service.name,
+                                image: service.detail,
+                                labels: labels,
+                                timeout: 1.5,
+                                transport: transport
+                            ), probe.isWebUI {
+                                return (index, probe)
+                            }
+                        }
+                        return (index, nil)
+                    }
+                }
+                for await (index, probe) in group {
+                    guard let probe else { continue }
+                    result.services[index].isWebUISniffed = true
+                    result.services[index].sniffedWebTitle = probe.pageTitle
+                    result.services[index].inferredCategory = probe.inferredCategory
+                    if !result.services[index].endpoints.contains(probe.finalURL) {
+                        result.services[index].endpoints.insert(probe.finalURL, at: 0)
+                    }
+                }
+            }
+        }
         return result
+    }
+    private func webUIProbeTransport() -> ServiceWebUIProber.ProbeTransport {
+        let session = self.session
+        return { request in
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw URLError(.badServerResponse)
+            }
+            return ServiceWebUIProber.HTTPResponseSnapshot(
+                statusCode: http.statusCode,
+                contentType: http.value(forHTTPHeaderField: "Content-Type"),
+                finalURL: http.url ?? response.url,
+                bodyPrefix: Data(data.prefix(ServiceWebUIProber.maxSniffBodyBytes))
+            )
+        }
+    }
+    private static func isPrivateLANHost(_ host: String?) -> Bool {
+        guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else {
+            return false
+        }
+        if host == "localhost" || host.hasSuffix(".local") { return true }
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
+        if octets[0] == 10 || octets[0] == 127 { return true }
+        if octets[0] == 192 && octets[1] == 168 { return true }
+        if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
+        return false
     }
     private func isJellyfin(_ base: URL, transport: any PublicMediaServiceTransport) async -> Bool {
         let candidate = MediaServiceCandidate(id: "identity", name: "Jellyfin", hint: .jellyfin, running: nil, endpoints: [base])
@@ -334,9 +434,23 @@ extension TVDSMClient {
             let visibilityKey = discoveryText(row, keys: DSMServiceIdentity.containerNameKeys).map {
                 LaunchpadVisibilityKey.container(name: DSMServiceIdentity.containerDisplayName(name: $0, image: image), detail: image)
             }
-            return TVDiscoveredService(id: "container:" + (string(row, ["id", "Id", "container_id"]) ?? name), name: name,
-                detail: string(row, ["image", "Image", "image_name"]) ?? "", kind: "容器", running: running(row), ports: publishedPorts(row),
-                launchpadVisibilityKey: visibilityKey)
+            let rawLabels = (row["labels"] as? [String: String])
+                ?? (row["Labels"] as? [String: String])
+                ?? ((row["config"] as? [String: Any])?["Labels"] as? [String: String])
+                ?? [:]
+            let sanitizedLabels = ServiceWebUIProber.sanitizeDockerLabels(rawLabels)
+            let hints = ServiceWebUIProber.parseDockerLabels(sanitizedLabels)
+            return TVDiscoveredService(
+                id: "container:" + (string(row, ["id", "Id", "container_id"]) ?? name),
+                name: hints.displayTitle ?? name,
+                detail: string(row, ["image", "Image", "image_name"]) ?? "",
+                kind: "容器",
+                running: running(row),
+                ports: publishedPorts(row),
+                launchpadVisibilityKey: visibilityKey,
+                inferredCategory: hints.category,
+                dockerLabels: sanitizedLabels
+            )
         }
     }
     static func packageServices(_ rows: [[String: Any]]) -> [TVDiscoveredService] {
@@ -399,6 +513,9 @@ struct TVNASStatusSnapshot {
     var storage: Double?
     var storageTotal: Double?
     var storageUsed: Double?
+    var storageUsedRatio: Double? {
+        DSMStorageMetrics.ratioFromPercentage(storage)
+    }
     var uptimeMinutes: Int?
     var temperature: Double?
     var reachable = false
@@ -445,18 +562,21 @@ struct TVNASStatusSnapshot {
     }
     mutating func apply(storage object: [String: Any]) {
         let rows = ["volumes", "volume", "volume_list", "volumeList"].compactMap { object[$0] as? [[String: Any]] }.first ?? []
-        let capacities = rows.compactMap { row -> (Double, Double)? in
+        let samples = rows.compactMap { row -> DSMStorageVolumeSample? in
             let size = row["size"] as? [String: Any] ?? row
             guard let total = Self.number(size, ["total", "size_total", "total_size", "total_bytes", "capacity"]), total > 0 else { return nil }
             let used = Self.number(size, ["used", "size_used", "used_size", "used_bytes"])
                 ?? Self.number(size, ["free", "size_free", "available"]).map { total - $0 }
             guard let used, used >= 0, used <= total else { return nil }
-            return (total, used)
+            let id = (row["id"] ?? row["volume_id"] ?? row["volumeId"] ?? row["device"]) as? String
+            let name = (row["display_name"] ?? row["displayName"] ?? row["volume_path"] ?? row["volumePath"] ?? row["mount_path"] ?? row["path"]) as? String
+            let status = (row["status"] ?? row["state"]) as? String
+            return DSMStorageVolumeSample(id: id, name: name, status: status, totalBytes: total, usedBytes: used)
         }
-        guard !capacities.isEmpty else { return }
-        let total = capacities.reduce(0) { $0 + $1.0 }, used = capacities.reduce(0) { $0 + $1.1 }
-        guard total.isFinite, used.isFinite, total > 0 else { return }
-        storageTotal = total; storageUsed = used; storage = used / total * 100
+        guard let summary = DSMStorageMetrics.selectPrimarySummary(from: samples) else { return }
+        storageTotal = summary.totalBytes
+        storageUsed = summary.usedBytes
+        storage = summary.usedPercentage
     }
 }
 

@@ -9,7 +9,7 @@ import NetworkMedia
 /// Race authenticated probes for the same original file. A transcode or local
 /// proxy is created only after a winning original route has been selected.
 enum PlaybackOriginalRouteRace {
-    enum Source: Sendable { case jellyfin, fileStation }
+    enum Source: Sendable { case jellyfin, emby, fileStation }
     struct Route: Sendable {
         let url: URL
         let source: Source
@@ -1055,8 +1055,10 @@ struct MediaPlaybackRequest: Identifiable {
     let qualityRequestLoader: ((String, MediaPlaybackRuntimeState) async -> MediaPlaybackRequest?)?
     let playbackTraceID: String?
     let audioLyricsURL: URL?
+    let audioArtworkURL: URL?
     let episodeNavigationLoader: (() async -> MediaPlaybackEpisodeNavigation?)?
     var localResumeKey: String?
+    var sourceTrackID: String?
 
     init(
         requestedAt: Date = Date(),
@@ -1101,8 +1103,10 @@ struct MediaPlaybackRequest: Identifiable {
         qualityRequestLoader: ((String, MediaPlaybackRuntimeState) async -> MediaPlaybackRequest?)? = nil,
         playbackTraceID: String? = nil,
         audioLyricsURL: URL? = nil,
+        audioArtworkURL: URL? = nil,
         episodeNavigationLoader: (() async -> MediaPlaybackEpisodeNavigation?)? = nil,
-        localResumeKey: String? = nil
+        localResumeKey: String? = nil,
+        sourceTrackID: String? = nil
     ) {
         self.requestedAt = requestedAt
         self.url = url
@@ -1147,7 +1151,9 @@ struct MediaPlaybackRequest: Identifiable {
         self.playbackTraceID = playbackTraceID?.isEmpty == false ? playbackTraceID : nil
         self.episodeNavigationLoader = episodeNavigationLoader
         self.audioLyricsURL = audioLyricsURL
+        self.audioArtworkURL = audioArtworkURL
         self.localResumeKey = localResumeKey ?? networkSource.map { "network-file:" + $0.stableID }
+        self.sourceTrackID = sourceTrackID
     }
 
     var fileExtensionHint: String {
@@ -1321,6 +1327,7 @@ struct MediaPlaybackRequest: Identifiable {
             qualityRequestLoader: qualityRequestLoader,
             playbackTraceID: playbackTraceID,
             audioLyricsURL: audioLyricsURL,
+            audioArtworkURL: audioArtworkURL,
             episodeNavigationLoader: episodeNavigationLoader,
             localResumeKey: localResumeKey
         )
@@ -1415,6 +1422,7 @@ struct MediaPlaybackRequest: Identifiable {
             qualityRequestLoader: qualityRequestLoader,
             playbackTraceID: playbackTraceID,
             audioLyricsURL: audioLyricsURL,
+            audioArtworkURL: audioArtworkURL,
             episodeNavigationLoader: episodeNavigationLoader,
             localResumeKey: localResumeKey
         )
@@ -1689,6 +1697,8 @@ enum MediaPlaybackSource: String {
     case directURL = "direct"
     case dsmFile = "dsmFile"
     case jellyfin
+    case emby
+    case plex
 }
 
 private final class MediaProbeTrustDelegate: NSObject, URLSessionDelegate {

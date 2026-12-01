@@ -115,6 +115,42 @@ public enum MediaFilenameParser {
               let range = Range(match.range(at: 1), in: folder) else { return nil }
         return String(folder[range])
     }
+    /// Resolves human-friendly display titles when a media server uses a raw release filename as its item name.
+    public static func resolveDisplayTitles(rawTitle: String, originalTitle: String? = nil) -> (primary: String, secondary: String?) {
+        let trimmedRaw = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOriginal = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRaw.isEmpty else { return (rawTitle, originalTitle) }
+        guard looksLikeReleaseFilename(trimmedRaw) else {
+            return (trimmedRaw, trimmedOriginal?.isEmpty == false ? trimmedOriginal : nil)
+        }
+        if let trimmedOriginal, !trimmedOriginal.isEmpty, !looksLikeReleaseFilename(trimmedOriginal) {
+            return (trimmedOriginal, trimmedRaw)
+        }
+        let stem = trimmedRaw.replacingOccurrences(of: #"\.(mkv|mp4|mov|m4v|avi|ts|m2ts)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let parsed = ((try? DAVPath(trimmedRaw)) ?? (try? DAVPath(trimmedRaw + ".mkv"))).map { identify($0).title } ?? stem
+        if let hanPrefix = leadingLocalizedPrefix(in: stem) {
+            return (hanPrefix, trimmedRaw)
+        }
+        let clean = parsed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty, clean != trimmedRaw {
+            return (clean, trimmedRaw)
+        }
+        return (trimmedRaw, trimmedOriginal)
+    }
+
+    private static func looksLikeReleaseFilename(_ text: String) -> Bool {
+        let separators = text.filter { $0 == "." || $0 == "_" }.count
+        guard separators >= 2 else { return false }
+        let releaseTagPattern = #"(?:^|[._\-\[\( ])(?:2160p|1080p|720p|480p|4k|uhd|bluray|bdrip|remux|web[._-]?dl|webrip|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|avc|10bit|8bit|2audio|dts|truehd|atmos|aac|ddp?5\.?1)(?:$|[._\-\]\) ])"#
+        return text.range(of: releaseTagPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func leadingLocalizedPrefix(in stem: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"^\[?([\p{Han}][^.\]\s]{0,30})\]?\.[A-Za-z]"#),
+              let match = regex.firstMatch(in: stem, range: NSRange(stem.startIndex..., in: stem)),
+              let range = Range(match.range(at: 1), in: stem) else { return nil }
+        return String(stem[range])
+    }
     /// What a release name states about its streams. Only used where no sidecar says otherwise.
     static func technicalDetails(_ path: DAVPath) -> LocalMediaDetails? {
         let name = path.name.lowercased()

@@ -64,6 +64,7 @@ enum LaunchpadDefaultVisibilityReason: Equatable {
     case coreNAS
     case synologyApp
     case recognizedWebUI
+    case sniffedWebUI
     case noReachableEndpoint
     case manual
     case systemOrUnknown
@@ -73,6 +74,7 @@ enum LaunchpadDefaultVisibilityReason: Equatable {
         case .coreNAS: return "launchpad.visibility.reason.core_nas"
         case .synologyApp: return "launchpad.visibility.reason.synology_app"
         case .recognizedWebUI: return "launchpad.visibility.reason.web_ui"
+        case .sniffedWebUI: return "launchpad.visibility.reason.sniffed_web_ui"
         case .noReachableEndpoint: return "launchpad.visibility.reason.no_endpoint"
         case .manual: return "launchpad.visibility.reason.manual"
         case .systemOrUnknown: return "launchpad.visibility.reason.system_unknown"
@@ -277,7 +279,8 @@ enum DSMServiceIdentity {
 
     static func isInfrastructureContainer(image: String) -> Bool {
         let repository = image.lowercased().split(separator: "@").first.map(String.init) ?? image.lowercased()
-        return repository.split(separator: "/").last?.split(separator: ":").first == "docker-socket-proxy"
+        let name = repository.split(separator: "/").last?.split(separator: ":").first.map(String.init) ?? ""
+        return ["docker-socket-proxy", "nastart-agent", "nastart-agent-proxy", "nastart-agent-discovery"].contains(name)
     }
 
     static func displayName(for rawName: String) -> String {

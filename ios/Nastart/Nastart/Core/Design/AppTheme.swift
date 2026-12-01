@@ -1,5 +1,8 @@
 import SwiftUI
 import NetworkMedia
+#if os(iOS)
+import StoreKit
+#endif
 
 /// Shared film-detail vocabulary; device layouts keep their own input model.
 enum MediaDetailDesign {
@@ -105,15 +108,35 @@ struct NastartSettingsText: View {
 }
 
 struct NastartSettingsItemLabel: View {
-    let destination: NastartSettingsDestination
+    let titleKey: String
+    let fallback: String
+    let symbolName: String
+    let televisionSubtitle: String
+
+    init(destination: NastartSettingsDestination) {
+        titleKey = destination.titleKey
+        fallback = destination.title
+        symbolName = destination.symbol
+        televisionSubtitle = destination.televisionSubtitle
+    }
+
+    init(titleKey: String, fallback: String, symbol: String, televisionSubtitle: String = "") {
+        self.titleKey = titleKey
+        self.fallback = fallback
+        self.symbolName = symbol
+        self.televisionSubtitle = televisionSubtitle
+    }
+
     var body: some View {
         #if os(tvOS)
         // Same badge-and-text rhythm as TVFeatureTile, so settings tiles match the other TV cards.
         HStack(spacing: 22) {
-            TVIconBadge(symbol: destination.symbol).accessibilityHidden(true)
+            TVIconBadge(symbol: symbolName).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
                 title.font(TVType.body.weight(.semibold)).lineLimit(1)
-                Text(destination.televisionSubtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !televisionSubtitle.isEmpty {
+                    Text(televisionSubtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
         }.padding(24).frame(maxWidth: .infinity, alignment: .leading).frame(height: TVLayout.cardHeight)
@@ -124,9 +147,9 @@ struct NastartSettingsItemLabel: View {
         }.padding(.vertical, 2)
         #endif
     }
-    private var title: some View { NastartSettingsText(key: destination.titleKey, fallback: destination.title) }
+    private var title: some View { NastartSettingsText(key: titleKey, fallback: fallback) }
     private func symbol(size: CGFloat, side: CGFloat, radius: CGFloat) -> some View {
-        Image(systemName: destination.symbol).font(.system(size: size, weight: .medium))
+        Image(systemName: symbolName).font(.system(size: size, weight: .medium))
             .foregroundStyle(AppTheme.accent).frame(width: side, height: side)
             .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: radius))
             .accessibilityHidden(true)
@@ -321,7 +344,7 @@ struct NastartTVSyncOverview: View {
 }
 #endif
 
-/// Presentation only: the owner supplies the current membership, never a receipt.
+/// The membership shown by the iOS Plus page and the shared previews.
 enum NastartPlusMembership: Equatable {
     case free, active, expired, unavailable
     var key: String {
@@ -342,12 +365,13 @@ enum NastartPlusMembership: Equatable {
     }
 }
 
-/// The same read-only overview is mounted by both real Plus pages and previews.
-/// Its surface is supplied by the host so it never owns a theme/account store.
 struct NastartPlusOverview: View {
     let membership: NastartPlusMembership
     let surface: AnyView
     var showsMembership = true
+    #if os(iOS)
+    var subscriptionStore: EntitlementStore? = nil
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     private let features: [(key: String, title: String, symbol: String, detail: String)] = [
         ("cards", "更多启动台卡片", "square.grid.2x2", "按需安排常用服务"),
@@ -358,28 +382,42 @@ struct NastartPlusOverview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if showsMembership {
-            panel {
-                VStack(alignment: .leading, spacing: 16) {
-                    Label("Nastart Plus", systemImage: "sparkles")
-                        .font(titleFont).foregroundStyle(AppTheme.accent)
-                    NastartSettingsText(key: "plus.overview.intro", fallback: "为常用的设备、服务与日常管理，留出更多可能。")
-                        .font(bodyFont).fixedSize(horizontal: false, vertical: true)
-                    Label {
-                        NastartSettingsText(key: membership.key, fallback: membership.title)
-                    } icon: {
-                        Image(systemName: membership == .active ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(membership == .active ? Color.green : .secondary)
-                    }.font(bodyFont).accessibilityIdentifier("plus.overview.status")
+                panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Label("Nastart Plus", systemImage: "sparkles")
+                            .font(titleFont).foregroundStyle(AppTheme.accent)
+                        NastartSettingsText(key: "plus.overview.intro", fallback: "为常用的设备、服务与日常管理，留出更多可能。")
+                            .font(bodyFont).fixedSize(horizontal: false, vertical: true)
+                        Label {
+                            NastartSettingsText(key: membership.key, fallback: membership.title)
+                        } icon: {
+                            Image(systemName: membership == .active ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(membership == .active ? Color.green : .secondary)
+                        }.font(bodyFont).accessibilityIdentifier("plus.overview.status")
+                        #if os(iOS) && DEBUG
+                        if subscriptionStore?.isDebugPlusActive == true {
+                            Text("plus.status.debug_active")
+                                .font(captionFont).foregroundStyle(.secondary)
+                        }
+                        #endif
+                    }
                 }
-            }
-            if membership != .active { panel {
-                VStack(alignment: .leading, spacing: 10) {
-                    NastartSettingsText(key: "plus.overview.purchase_title", fallback: "购买暂未开放")
-                        .font(sectionFont).accessibilityAddTraits(.isHeader)
-                    NastartSettingsText(key: "plus.overview.purchase_detail", fallback: "当前版本尚未开放购买与恢复。正式价格和购买方式将在开放时展示。")
-                        .font(bodyFont).fixedSize(horizontal: false, vertical: true)
-                }.accessibilityIdentifier("plus.overview.availability")
-            } }
+                #if os(iOS)
+                if let subscriptionStore {
+                    panel { NastartPlusPurchaseOptions(store: subscriptionStore) }
+                }
+                #else
+                if membership != .active {
+                    panel {
+                        VStack(alignment: .leading, spacing: 10) {
+                            NastartSettingsText(key: "plus.overview.purchase_title", fallback: "购买暂未开放")
+                                .font(sectionFont).accessibilityAddTraits(.isHeader)
+                            NastartSettingsText(key: "plus.overview.purchase_detail", fallback: "当前版本尚未开放购买与恢复。正式价格和购买方式将在开放时展示。")
+                                .font(bodyFont).fixedSize(horizontal: false, vertical: true)
+                        }.accessibilityIdentifier("plus.overview.availability")
+                    }
+                }
+                #endif
             }
             featureSection
         }.frame(maxWidth: contentWidth, alignment: .leading).frame(maxWidth: .infinity)
@@ -470,8 +508,103 @@ struct NastartPlusOverview: View {
     }
 }
 
+#if os(iOS)
+private struct NastartPlusPurchaseOptions: View {
+    @ObservedObject var store: EntitlementStore
+    @State private var showsSubscriptionManagement = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if store.plusStatus == .active {
+                Button("plus.action.manage") { showsSubscriptionManagement = true }
+                    .accessibilityIdentifier("plus.subscription.manage")
+            } else {
+                Text("plus.pricing").font(.headline).accessibilityAddTraits(.isHeader)
+                catalog
+            }
+            Button("plus.action.restore") {
+                Task { await store.restorePurchases() }
+            }.accessibilityIdentifier("plus.purchase.restore")
+
+            if store.isOperating {
+                ProgressView().accessibilityLabel(Text("plus.purchase.processing"))
+            }
+            if let feedback = store.feedback {
+                Text(LocalizedStringKey(feedback.rawValue))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("plus.purchase.feedback")
+            }
+            Text("plus.subscription.footer")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .disabled(store.isOperating)
+        .manageSubscriptionsSheet(isPresented: $showsSubscriptionManagement)
+        .onChange(of: showsSubscriptionManagement) { isPresented in
+            if !isPresented { Task { await store.refreshEntitlements() } }
+        }
+    }
+
+    @ViewBuilder
+    private var catalog: some View {
+        if !AppStore.canMakePayments {
+            Text("plus.error.restricted").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            switch store.catalog {
+            case .loading:
+                ProgressView("plus.pricing.loading")
+            case .unavailable:
+                retryCatalog
+            case .available(let products):
+                ForEach(PlusStore.Plan.allCases, id: \.self) { plan in
+                    if let product = products[plan] {
+                        planButton(plan, product: product)
+                    }
+                }
+                if products.count < PlusStore.Plan.allCases.count { retryCatalog }
+                Text("plus.pricing.note").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var retryCatalog: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("plus.purchase.unavailable").font(.footnote).foregroundStyle(.secondary)
+            Button("plus.action.retry") { Task { await store.loadProducts() } }
+        }
+    }
+
+    private func planButton(_ plan: PlusStore.Plan, product: Product) -> some View {
+        let title: LocalizedStringKey = plan == .monthly ? "plus.plan.monthly" : "plus.plan.yearly"
+        let price: LocalizedStringKey = plan == .monthly
+            ? "plus.plan.monthly.display_price \(product.displayPrice)"
+            : "plus.plan.yearly.display_price \(product.displayPrice)"
+        return Button {
+            Task { await store.purchase(plan) }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title).fontWeight(.semibold)
+                    Spacer()
+                    Text(price)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).fontWeight(.semibold)
+                    Text(price)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.vertical, 5)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier(plan.rawValue)
+    }
+}
+#endif
+
 /// Storage scope, not a query of saved accounts or cached media.
 struct NastartPrivacyDataRows: View {
+    #if os(iOS)
+    var showsPolicyLink = false
+    #endif
+
     private let rows: [(id: String, title: String, symbol: String, detail: String)] = [
         ("credentials", "登录凭据", "key", "保存在当前设备的系统钥匙串中"),
         ("local", "本机内容", "internaldrive", "媒体索引、设备文件进度、事项与外观保存在本机"),
@@ -501,6 +634,13 @@ struct NastartPrivacyDataRows: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
         }
+        #if os(iOS)
+        if showsPolicyLink, let policyURL = URL(string: "https://nastart.lagransun.cn/privacy.html") {
+            Link(destination: policyURL) {
+                NastartPrivacyActionLabel(key: "mine.privacy.policy", symbol: "arrow.up.right.square")
+            }.accessibilityIdentifier("privacy.policy.link")
+        }
+        #endif
     }
     private func detail(_ row: (id: String, title: String, symbol: String, detail: String)) -> some View {
         NastartSettingsText(key: "privacy.summary." + row.id + ".detail", fallback: row.detail)
@@ -1122,13 +1262,19 @@ private struct NastartPageTheme: ViewModifier {
 
 /// iPad 等宽屏上把列表和正文限制在约 720pt 的可读宽度并居中；滚动区域和背景仍铺满整屏，
 /// 页边空白处也能滚动。iPhone（紧凑宽度）不变；iOS 16 没有 `contentMargins`，保持原样。
-private struct NastartReadableWidth: ViewModifier {
-    static let maxWidth: CGFloat = 720
+struct NastartReadableWidth: ViewModifier {
+    static func readableWidth(for containerWidth: CGFloat) -> CGFloat {
+        guard containerWidth > 0 else { return 720 }
+        if containerWidth <= 820 { return max(0, containerWidth - 32) }
+        return min(1080, max(760, containerWidth * 0.88))
+    }
+
     @Environment(\.horizontalSizeClass) private var widthClass
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 17.0, *), widthClass == .regular {
             GeometryReader { proxy in
-                content.contentMargins(.horizontal, max(0, (proxy.size.width - Self.maxWidth) / 2), for: .scrollContent)
+                let targetWidth = Self.readableWidth(for: proxy.size.width)
+                content.contentMargins(.horizontal, max(0, (proxy.size.width - targetWidth) / 2), for: .scrollContent)
             }
         } else { content }
     }
@@ -1279,7 +1425,7 @@ private struct NastartOfflineLocalLibraryScene: View {
     let dataStore: AppDataStore
     let connectionStore: NASConnectionStore
     let appearanceStore: AppearanceStore
-    let entitlementStore = EntitlementStore()
+    let entitlementStore = EntitlementStore(offlineFixtureStatus: .active)
     let mediaLibraryRouter = MediaLibraryRouter()
 
     /// `theme`/`dark` 来自 `--offline-ui-theme`/`--offline-ui-appearance`，只写进临时域。

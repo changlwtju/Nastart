@@ -469,6 +469,18 @@ final class TVDSMClientTests: XCTestCase {
         XCTAssertEqual(snapshot.storage ?? -1, 43.75, accuracy: 0.001)
         var missing = TVNASStatusSnapshot(); missing.apply(storage: ["volumes": [["size": ["total": 100, "used": 101]]]])
         XCTAssertNil(missing.storage); XCTAssertNil(missing.storageTotal)
+
+        var multi = TVNASStatusSnapshot()
+        multi.apply(storage: [
+            "volumes": [
+                ["id": "volume_2", "size": ["total": 20_000, "used": 4_200]],
+                ["id": "volume_1", "size": ["total": 7_700, "used": 462]],
+            ]
+        ])
+        XCTAssertEqual(multi.storageTotal, 7_700)
+        XCTAssertEqual(multi.storageUsed, 462)
+        XCTAssertEqual(multi.storage ?? -1, 6.0, accuracy: 0.001)
+        XCTAssertEqual(multi.storageUsedRatio ?? -1, 0.06, accuracy: 0.0001)
     }
     func testUptimeUsesNASReportedDurationAndMissingMetricsRemainUnknown() {
         XCTAssertEqual(TVNASStatusSnapshot.uptime(90061), 1501)
@@ -658,6 +670,59 @@ final class TVDSMClientTests: XCTestCase {
         XCTAssertEqual(found.services.count, 1)
         XCTAssertEqual(found.services[0].verifiedJellyfin, URL(string: "https://nas.example.test:8096"))
         XCTAssertEqual(found.warnings.count, 1) // Missing package API must not silently mean no packages.
+    }
+    func testDiscoverySniffsUndocumentedWebUIContainerAndHidesInfrastructureContainers() async throws {
+        let session = stubSession(); defer { session.invalidateAndCancel() }
+        TVDSMStub.reply = { [self] request in
+            let values = try form(request)
+            if values["api"] == "SYNO.API.Info" {
+                return ["success": true, "data": [
+                    "SYNO.Docker.Container": ["path": "entry.cgi", "minVersion": 1, "maxVersion": 1],
+                    "SYNO.Core.Package": ["path": "entry.cgi", "minVersion": 1, "maxVersion": 2],
+                    "SYNO.Core.AppPortal.ReverseProxy": ["path": "entry.cgi", "minVersion": 1, "maxVersion": 1],
+                ]]
+            }
+            switch values["api"] {
+            case "SYNO.Docker.Container":
+                return ["success": true, "data": ["containers": [
+                    ["name": "custom-reader", "image": "ghcr.io/custom/ebook-reader:latest", "state": "running", "ports": [["local_port": 8084]]],
+                    ["name": "postgres", "image": "postgres:16-alpine", "state": "running", "ports": [["local_port": 5432]]],
+                ]]]
+            case "SYNO.Core.Package":
+                return ["success": true, "data": ["packages": []]]
+            case "SYNO.Core.AppPortal.ReverseProxy":
+                return ["success": true, "data": ["entries": [
+                    ["source": ["protocol": "https", "hostname": "books.example.test", "port": 443], "destination": ["port": 8084]],
+                    ["source": ["protocol": "https", "hostname": "db.example.test", "port": 443], "destination": ["port": 5432]],
+                ]]]
+            default:
+                return ["success": false]
+            }
+        }
+        let found = try await TVDSMClient(account: account, session: session).discoverServices(
+            publicTransport: TVPublicProbeFixture(session: session),
+            probeTransport: { request in
+                if request.url?.host == "books.example.test" {
+                    return ServiceWebUIProber.HTTPResponseSnapshot(
+                        statusCode: 200,
+                        contentType: "text/html",
+                        finalURL: URL(string: "https://books.example.test/library"),
+                        bodyPrefix: Data("<html><head><title>Calibre Media Reader</title></head></html>".utf8)
+                    )
+                }
+                throw URLError(.badServerResponse)
+            }
+        )
+        let reader = try XCTUnwrap(found.services.first { $0.name == "custom-reader" })
+        XCTAssertTrue(reader.isWebUISniffed)
+        XCTAssertEqual(reader.sniffedWebTitle, "Calibre Media Reader")
+        XCTAssertTrue(reader.defaultLaunchpadVisible)
+        XCTAssertEqual(reader.category, .media)
+        XCTAssertEqual(reader.endpoints.first?.absoluteString, "https://books.example.test/library")
+
+        let db = try XCTUnwrap(found.services.first { $0.name == "postgres" })
+        XCTAssertFalse(db.isWebUISniffed)
+        XCTAssertFalse(db.defaultLaunchpadVisible)
     }
     func testDeniedDiscoveryRemainsAnExplicitWarningAndDoesNotInvalidateLogin() async throws {
         let session = stubSession(); defer { session.invalidateAndCancel() }
@@ -1033,4 +1098,340 @@ private final class DeferredSeekNativePlayer: MediaPlayerProtocol {
     func thumbnailImageAtCurrentTime() async -> CGImage? { nil }
     func tracks(mediaType: AVMediaType) -> [MediaPlayerTrack] { [] }
     func select(track: some MediaPlayerTrack) {}
+}
+
+@MainActor
+final class TVAudioAndPictureAdaptationTests: XCTestCase {
+    private func makeTestStore() -> (LocalPlaybackResumeStore, UserDefaults, String) {
+        let suite = "TVAudioAdaptation.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        return (LocalPlaybackResumeStore(defaults: defaults), defaults, suite)
+    }
+
+    func testTVAudioFolderQueueBuilderMatchesLRCPlusEncodingAndResume() throws {
+        let (store, defaults, suite) = makeTestStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let apis = ["SYNO.FileStation.Download": TVDSMAPI(path: "entry.cgi", minVersion: 1, maxVersion: 2)]
+        let account = TVNASAccount(server: URL(string: "https://nas.example.test:5001")!,
+                                   user: "tester", sid: "sid1", apis: apis)
+        let client = TVDSMClient(account: account)
+
+        let files = [
+            TVNASFile(name: "Cover.jpg", path: "/music/Cover.jpg", isdir: false, additional: nil),
+            TVNASFile(name: "Track+One.flac", path: "/music/Track+One.flac", isdir: false,
+                      additional: .init(size: 1024, time: nil)),
+            TVNASFile(name: "Track+One.lrc", path: "/music/Track+One.lrc", isdir: false, additional: nil),
+            TVNASFile(name: "TrackTwo.mp3", path: "/music/TrackTwo.mp3", isdir: false,
+                      additional: .init(size: 2048, time: nil)),
+        ]
+        let key = TVAudioFolderQueueBuilder.resumeKey(client: client, file: files[1])
+        XCTAssertEqual(
+            store.save(
+                key: key,
+                position: 42,
+                duration: 180,
+                audioTrackID: nil,
+                subtitleTrackID: nil,
+                subtitlesDisabled: false
+            ).status,
+            .submitted
+        )
+        let saved = try XCTUnwrap(TVAudioFolderQueueBuilder.savedResume(for: files[1], client: client, resumeStore: store))
+        XCTAssertEqual(saved.position, 42, accuracy: 0.1)
+
+        let resumed = TVAudioFolderQueueBuilder.build(from: files, selected: files[1], client: client,
+                                                      resumeStore: store, playFromBeginning: false)
+        XCTAssertEqual(resumed.requests.count, 2)
+        XCTAssertEqual(resumed.startingIndex, 0)
+        XCTAssertEqual(resumed.requests[0].initialPosition, 42, accuracy: 0.1)
+        XCTAssertNotNil(resumed.requests[0].subtitleLyricsURL)
+        XCTAssertNotNil(resumed.requests[0].artworkURL)
+        XCTAssertTrue(resumed.requests[0].artworkURL?.absoluteString.contains("Cover.jpg") ?? false)
+        XCTAssertTrue(resumed.requests[0].url.absoluteString.contains("%2B"))
+        XCTAssertNil(resumed.requests[1].subtitleLyricsURL)
+        XCTAssertNotNil(resumed.requests[1].artworkURL)
+
+        let restarted = TVAudioFolderQueueBuilder.build(from: files, selected: files[1], client: client,
+                                                        resumeStore: store, playFromBeginning: true)
+        XCTAssertEqual(restarted.requests[0].initialPosition, 0, accuracy: 0.001)
+    }
+
+    func testTVAudioSessionQueueLoopShuffleAndCompletionClearsResume() {
+        let (store, defaults, suite) = makeTestStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let t1 = TVAudioTrackRequest(title: "Alpha.flac", url: URL(string: "https://nas.example.test/1.flac")!,
+                                     fileExtension: "flac", path: "/music/Alpha.flac",
+                                     resumeKey: "tv.audio.1", durationSeconds: 120, initialPosition: 0)
+        let t2 = TVAudioTrackRequest(title: "Beta.mp3", url: URL(string: "https://nas.example.test/2.mp3")!,
+                                     fileExtension: "mp3", path: "/music/Beta.mp3",
+                                     resumeKey: "tv.audio.2", durationSeconds: 150, initialPosition: 35)
+        XCTAssertEqual(
+            store.save(
+                key: "tv.audio.1",
+                position: 45,
+                duration: 120,
+                audioTrackID: nil,
+                subtitleTrackID: nil,
+                subtitlesDisabled: false
+            ).status,
+            .submitted
+        )
+
+        let session = TVAudioPlaybackSession(requests: [t1, t2], startingIndex: 1,
+                                             resumeStore: store, managesEngine: false)
+        session.start()
+        XCTAssertEqual(session.currentTrack?.id, t2.id)
+        XCTAssertEqual(session.elapsedSeconds, 35, accuracy: 0.1)
+
+        // > 3s on track 2 restarts track 2; second previous steps back to track 1
+        XCTAssertTrue(session.playPrevious())
+        XCTAssertEqual(session.currentTrack?.id, t2.id)
+        XCTAssertEqual(session.elapsedSeconds, 0, accuracy: 0.1)
+        XCTAssertTrue(session.playPrevious())
+        XCTAssertEqual(session.currentTrack?.id, t1.id)
+
+        // Cycle repeat modes & shuffle
+        XCTAssertEqual(session.queue.repeatMode, .off)
+        session.cycleRepeatMode()
+        XCTAssertEqual(session.queue.repeatMode, .all)
+        session.toggleShuffle()
+        XCTAssertTrue(session.queue.shuffleEnabled)
+        session.toggleShuffle()
+        XCTAssertFalse(session.queue.shuffleEnabled)
+
+        XCTAssertEqual(TVAudioStageMode.allCases, [.cover, .lyrics, .queue])
+        let line = AudioLyricLine(id: 7, seconds: 64.5, text: "窗外的麻雀")
+        session.seekToLyric(line)
+        XCTAssertEqual(session.elapsedSeconds, 64.5, accuracy: 0.1)
+        XCTAssertEqual(session.displayedLyricID, 7)
+
+        // Reset repeat off & finish track 1 naturally -> resets bookmark 1 to 0 & starts track 2 at 0
+        session.cycleRepeatMode() // .one
+        session.cycleRepeatMode() // .off
+        session.handleNaturalTrackCompletion()
+        XCTAssertEqual(store.entry(for: "tv.audio.1")?.positionSeconds ?? -1, 0, accuracy: 0.001)
+        XCTAssertNil(TVAudioFolderQueueBuilder.savedResumeTimeline(for: "tv.audio.1", playsFromBeginning: false, resumeStore: store))
+        XCTAssertEqual(session.currentTrack?.id, t2.id)
+        XCTAssertEqual(session.elapsedSeconds, 0, accuracy: 0.1)
+    }
+
+    func testTVPictureModeSupportsFitFillAndStretch() {
+        let controls = TVUnifiedPlaybackControls()
+        XCTAssertEqual(controls.pictureMode, .fit)
+        XCTAssertFalse(controls.fillsScreen)
+
+        controls.pictureMode = .fill
+        XCTAssertTrue(controls.fillsScreen)
+        controls.pictureMode = .stretch
+        XCTAssertFalse(controls.fillsScreen)
+        XCTAssertEqual(controls.pictureMode, .stretch)
+    }
+
+    @MainActor
+    func testTVAudioSleepTimerStopsAtEndOfCurrentTrackAndCancelsOnExpiration() {
+        let (store, defaults, suite) = makeTestStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let timer = PlaybackSleepTimer(clearNowPlaying: {})
+        let t1 = TVAudioTrackRequest(
+            title: "First Song.flac",
+            url: URL(string: "https://nas.example.test/1.flac")!,
+            fileExtension: "flac",
+            path: "/music/First Song.flac",
+            resumeKey: "tv.sleep.1",
+            durationSeconds: 180,
+            initialPosition: 0
+        )
+        let t2 = TVAudioTrackRequest(
+            title: "Second Song.flac",
+            url: URL(string: "https://nas.example.test/2.flac")!,
+            fileExtension: "flac",
+            path: "/music/Second Song.flac",
+            resumeKey: "tv.sleep.2",
+            durationSeconds: 180,
+            initialPosition: 0
+        )
+
+        let session = TVAudioPlaybackSession(
+            requests: [t1, t2],
+            startingIndex: 0,
+            resumeStore: store,
+            managesEngine: false,
+            sleepTimer: timer
+        )
+        session.start()
+        defer { session.stop() }
+
+        timer.select(.afterCurrentItem)
+        session.handleNaturalTrackCompletion()
+
+        // Must stop on track 1 and NOT advance to track 2.
+        XCTAssertEqual(session.currentTrack?.id, t1.id)
+        XCTAssertTrue(session.didFinishQueue)
+        XCTAssertFalse(session.isPlaying)
+        XCTAssertEqual(timer.mode, .off)
+    }
+
+    @MainActor
+    func testTVAudioSessionQueueAppendInsertNextMoveAndClearNotifyObserver() {
+        let store = LocalPlaybackResumeStore()
+        let t1 = TVAudioTrackRequest(title: "One.flac", url: URL(string: "https://nas.example.test/1.flac")!, fileExtension: "flac", path: "/1.flac", resumeKey: "tv.q.1", sourceSongID: "s1")
+        let t2 = TVAudioTrackRequest(title: "Two.flac", url: URL(string: "https://nas.example.test/2.flac")!, fileExtension: "flac", path: "/2.flac", resumeKey: "tv.q.2", sourceSongID: "s2")
+        let t3 = TVAudioTrackRequest(title: "Three.flac", url: URL(string: "https://nas.example.test/3.flac")!, fileExtension: "flac", path: "/3.flac", resumeKey: "tv.q.3", sourceSongID: "s3")
+        let t4 = TVAudioTrackRequest(title: "Four.flac", url: URL(string: "https://nas.example.test/4.flac")!, fileExtension: "flac", path: "/4.flac", resumeKey: "tv.q.4", sourceSongID: "s4")
+
+        var changeCount = 0
+        let session = TVAudioPlaybackSession(
+            requests: [t1, t2],
+            startingIndex: 0,
+            initialRepeatMode: .all,
+            initialShuffleEnabled: false,
+            onQueueChange: { _ in changeCount += 1 },
+            resumeStore: store,
+            managesEngine: false
+        )
+        session.append([t3])
+        XCTAssertEqual(session.queue.playbackOrder.map(\.id), [t1.id, t2.id, t3.id])
+        XCTAssertEqual(session.queue.repeatMode, .all)
+
+        session.insertNext([t4])
+        XCTAssertEqual(session.queue.playbackOrder.map(\.id), [t1.id, t4.id, t2.id, t3.id])
+
+        session.moveTrack(id: t3.id, by: -1)
+        XCTAssertEqual(session.queue.playbackOrder.map(\.id), [t1.id, t4.id, t3.id, t2.id])
+        XCTAssertGreaterThanOrEqual(changeCount, 3)
+
+        session.clearQueue()
+        XCTAssertEqual(session.queue.count, 0)
+        XCTAssertTrue(session.didFinishQueue)
+    }
+
+    @MainActor
+    func testTVTaskSyncMigrationMuteCompleteDeleteAndAutoDetection() async throws {
+        let suiteName = "com.nastart.tv.tasks.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let legacy = [
+            TVTaskRecord(title: "Legacy Cert", due: now.addingTimeInterval(3 * 86_400), kind: "certificate", target: "nas.test"),
+            TVTaskRecord(title: "Legacy Done", due: now.addingTimeInterval(-86_400), completed: true, kind: "service", target: "done.test")
+        ]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: TVCloudSyncStore.legacyTasksKey)
+
+        let store = TVCloudSyncStore(defaults: defaults, now: { now })
+        XCTAssertEqual(store.taskWorkspace.pendingTasks.count, 1)
+        XCTAssertEqual(store.taskWorkspace.completedTasks.count, 1)
+
+        // Auto-detect expiring cert on TV and mute/delete transitions.
+        await store.applyAutoDetection(
+            input: TaskAutoInput(
+                certificateHost: "tv.nas.local",
+                certificateValidUntil: now.addingTimeInterval(4 * 86_400),
+                storageTarget: "tv-nas",
+                storageUsedRatio: 0.90
+            )
+        )
+        let certID = TaskAutoDetectionEngine.stableID(forAutoKey: "cert:tv.nas.local")
+        let storageID = TaskAutoDetectionEngine.stableID(forAutoKey: "storage:tv-nas")
+        XCTAssertTrue(store.taskWorkspace.pendingTasks.contains { $0.id == certID && $0.isUrgent })
+        XCTAssertTrue(store.taskWorkspace.pendingTasks.contains { $0.id == storageID })
+
+        await store.setTaskMuted(certID, muted: true)
+        XCTAssertTrue(store.taskWorkspace.pendingTasks.first(where: { $0.id == certID })?.isMuted == true)
+
+        await store.deleteTask(storageID)
+        XCTAssertFalse(store.taskWorkspace.pendingTasks.contains { $0.id == storageID })
+        XCTAssertTrue(store.taskWorkspace.deletedTasks.contains { $0.id == storageID })
+
+        // Re-running detection never resurrects deleted storage task.
+        await store.applyAutoDetection(
+            input: TaskAutoInput(
+                certificateHost: "tv.nas.local",
+                certificateValidUntil: now.addingTimeInterval(4 * 86_400),
+                storageTarget: "tv-nas",
+                storageUsedRatio: 0.90
+            )
+        )
+        XCTAssertFalse(store.taskWorkspace.pendingTasks.contains { $0.id == storageID })
+    }
+
+    @MainActor
+    func testTVEmbySessionIsolationAndJellyfinParityFields() throws {
+        let epA = URL(string: "http://emby-a.local:8096/")!
+        let epANoSlash = URL(string: "http://EMBY-A.LOCAL:8096")!
+        let epB = URL(string: "http://emby-b.local:8096")!
+        XCTAssertEqual(TVAccountVault.embySlot(for: epA), TVAccountVault.embySlot(for: epANoSlash))
+        XCTAssertNotEqual(TVAccountVault.embySlot(for: epA), TVAccountVault.embySlot(for: epB))
+
+        let sessionData = Data(#"""
+        {
+          "endpoint": "http://emby-a.local:8096/",
+          "serverID": "srv-a",
+          "userID": "user-1",
+          "username": "alice",
+          "token": "tok-a",
+          "authorization": "password"
+        }
+        """#.utf8)
+        let sessionA = try JSONDecoder().decode(EmbySession.self, from: sessionData)
+        XCTAssertEqual(sessionA.token, "tok-a")
+        XCTAssertEqual(sessionA.authorization, .password)
+        if (try? TVAccountVault.saveEmbySession(sessionA)) != nil {
+            XCTAssertTrue(TVAccountVault.hasEmbySession(endpoint: URL(string: "http://emby-a.local:8096")!))
+            XCTAssertFalse(TVAccountVault.hasEmbySession(endpoint: epB))
+            XCTAssertEqual(TVAccountVault.loadEmbySession(endpoint: epA)?.token, "tok-a")
+            try? TVAccountVault.clearEmbySession(endpoint: epA)
+        }
+
+        let json = Data(#"""
+        {
+          "Id": "m-hdr",
+          "Name": "HDR Movie",
+          "UserData": { "PlaybackPositionTicks": 120000000, "IsFavorite": true, "Played": true },
+          "MediaSources": [{
+            "MediaStreams": [
+              { "Type": "Video", "Height": 2160, "Codec": "hevc", "VideoRangeType": "DOVI" },
+              { "Type": "Audio", "Codec": "eac3", "Channels": 6 }
+            ]
+          }]
+        }
+        """#.utf8)
+        let decoded = try JSONDecoder().decode(TVMediaItem.self, from: json)
+        XCTAssertTrue(decoded.isFavorite)
+        XCTAssertTrue(decoded.isPlayed)
+        XCTAssertEqual(decoded.videoDynamicRangeHint, "DOVI")
+        XCTAssertEqual(TVHDRPreferences.detectedSourceRange(from: decoded.videoDynamicRangeHint), .dolbyVision)
+    }
+
+    @MainActor
+    func testTVUnifiedControlsSubtitlePreferencesHDRAndSidecar() {
+        let originalSubs = TVSubtitlePreferences.load()
+        let originalHDR = TVHDRPreferences.load()
+        defer {
+            originalSubs.save()
+            originalHDR.save()
+        }
+
+        let controls = TVUnifiedPlaybackControls()
+        controls.updateSubtitlePreferences(TVSubtitlePreferences(sizePreset: .extraLarge, verticalPosition: .raised, delaySeconds: 1.5))
+        XCTAssertEqual(SubtitleModel.textFontSize, CGFloat(TVSubtitleSizePreset.extraLarge.tvFontSize), accuracy: 0.01)
+        XCTAssertEqual(SubtitleModel.textPosition.verticalMargin, CGFloat(TVSubtitleVerticalPosition.raised.verticalMargin), accuracy: 0.01)
+        XCTAssertEqual(controls.ks.coordinator.subtitleModel.subtitleDelay, 1.5, accuracy: 0.01)
+
+        controls.updateHDRPreferences(TVHDRPreferences(dynamicRangeMode: .sdrOnly, matchFrameRate: false))
+        XCTAssertEqual(controls.resolvedHDRMode, .sdr)
+        XCTAssertEqual(controls.options.destinationDynamicRange, .sdr)
+
+        controls.updateHDRPreferences(TVHDRPreferences(dynamicRangeMode: .auto, matchFrameRate: true))
+        XCTAssertNil(controls.options.destinationDynamicRange)
+
+        let matched = SidecarSubtitleMatcher.matchingPaths(
+            videoPath: "/video/TestMovie.mkv",
+            candidates: ["/video/TestMovie.en.srt", "/video/TestMovie.zh.ass", "/video/Other.srt"]
+        )
+        XCTAssertEqual(matched, ["/video/TestMovie.zh.ass", "/video/TestMovie.en.srt"])
+    }
 }

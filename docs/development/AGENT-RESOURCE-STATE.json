@@ -3,6 +3,51 @@
   "timezone": "Asia/Shanghai",
   "coordinator": "Codex",
   "statusIsAdvisoryNotAnOSLock": true,
+  "globalAuditRepair20261201": {
+    "baselineHead": "aa35948e",
+    "includesExistingWorkingTreeChanges": true,
+    "codexT01": {
+      "status": "integrated-device-draft-protection-passed-hosted-opt-out-commit-passed",
+      "sourceFiles": [
+        "ios/Nastart/Nastart/Features/Launchpad/LaunchpadConnectionViews.swift",
+        "ios/Nastart/Nastart/Core/Stores/KeychainStore.swift",
+        "ios/Nastart/Nastart/en.lproj/Localizable.strings",
+        "ios/Nastart/Nastart/zh-Hans.lproj/Localizable.strings",
+        "ios/Nastart/NastartTests/NonPlaybackPolicyTests.swift"
+      ],
+      "heavyBuildOwner": null,
+      "simulatorScope": "Disposable iPhone 17e simulator removed after hosted opt-out commit verification",
+      "offlineReport": "docs/archive/handoffs/2026-12/CODEX-2026-12-01-AUDIT-T01-DSM-REMEMBERED-LOGIN.md",
+      "acceptanceReport": "docs/archive/handoffs/2026-12/MUSE-TO-CODEX-2026-12-01-AUDIT-T01-T02-DEVICE-ACCEPTANCE.md",
+      "physicalDeviceOrNASWindow": false
+    },
+    "geminiT02": {
+      "status": "integrated-device-reopen-passed-hosted-keychain-round-trip-passed",
+      "sourceScope": "TMDBCredentialVault in NetworkMedia TMDBSettingsView.swift and isolated NetworkMedia tests",
+      "sharedBuildSlotGranted": false,
+      "offlineReport": "docs/archive/handoffs/2026-12/CODEX-2026-12-01-AUDIT-T02-INTEGRATION-SIGNED-DEBUG.md",
+      "acceptanceReport": "docs/archive/handoffs/2026-12/MUSE-TO-CODEX-2026-12-01-AUDIT-T01-T02-DEVICE-ACCEPTANCE.md"
+    },
+    "codexT03": {
+      "status": "independent-candidate-offline-passed",
+      "worktree": "/Users/lagransun/workspace/Nastart-Codex-T03-20261201",
+      "branch": "codex/t03-trust-20261201",
+      "baseSourceManifestSHA256": "a55ab64471f5fd07230c6170bea1378e6ec26fbdfb95366be7c9b60423a4c740",
+      "offlineReport": "docs/archive/handoffs/2026-12/CODEX-2026-12-01-AUDIT-T03-TRUST-START.md",
+      "heavyBuildOwner": null,
+      "sourceFiles": [
+        "ios/Nastart/Nastart/Core/Stores/AppStateStores.swift",
+        "ios/Nastart/Nastart/Core/Stores/DSMClient.swift",
+        "ios/Nastart/Nastart/en.lproj/Localizable.strings",
+        "ios/Nastart/Nastart/zh-Hans.lproj/Localizable.strings",
+        "ios/Nastart/NastartTests/NonPlaybackPolicyTests.swift",
+        "ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/WebDAV.swift",
+        "ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/WebDAVMediaResource.swift",
+        "ios/Nastart/Packages/NetworkMedia/Tests/NetworkMediaTests/WebDAVMediaHTTPTests.swift"
+      ],
+      "physicalDeviceOrNASWindow": false
+    }
+  },
   "claudeSessionStartedByCodex": true,
   "claudeAcknowledgedAgreement": true,
   "parallelImplementationWorktreePrepared": false,

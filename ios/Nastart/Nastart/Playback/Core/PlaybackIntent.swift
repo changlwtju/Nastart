@@ -2,6 +2,8 @@ import Foundation
 
 enum PlaybackSourceKind: String, Codable, Sendable {
     case jellyfin
+    case emby
+    case plex
     case dsmFile
     case smbFile
     case webDAVFile

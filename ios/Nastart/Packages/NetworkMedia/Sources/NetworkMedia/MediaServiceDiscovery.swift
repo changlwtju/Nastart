@@ -84,10 +84,14 @@ public struct MediaServiceObservation: Equatable, Sendable {
         guard let identity else { return false }
         return identity.product != candidate.hint && !([MediaServiceProduct.navidrome, .subsonic].contains(identity.product) && [.navidrome, .subsonic].contains(candidate.hint))
     }
-    /// Only the existing Jellyfin client is integrated. Saved credentials still require validation on entry.
+    /// Saved credentials still require validation on entry.
     public func nativeEndpoint(for candidate: MediaServiceCandidate) -> MediaServiceEndpoint? {
-        guard candidate.hint == .jellyfin, !conflicts(with: candidate) else { return nil }
-        if let endpoint, identity?.product == .jellyfin, candidate.endpoints.contains(endpoint) { return endpoint }
+        guard [.jellyfin, .emby, .navidrome, .subsonic].contains(candidate.hint), !conflicts(with: candidate) else { return nil }
+        if let endpoint, let identity, !conflicts(with: candidate),
+           identity.product == candidate.hint || (identity.product.isMusic && candidate.hint.isMusic && identity.product != .audioStation && candidate.hint != .audioStation),
+           candidate.endpoints.contains(endpoint) {
+            return endpoint
+        }
         return candidate.endpoints.first { candidate.savedLoginEndpoints.contains($0) }
     }
 }

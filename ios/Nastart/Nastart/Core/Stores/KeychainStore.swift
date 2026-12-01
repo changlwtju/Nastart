@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import NetworkMedia
 #if os(iOS)
 import UIKit
 
@@ -116,9 +117,16 @@ enum JellyfinSessionEndpointPolicy {
                               serverID: session.serverID)
     }
 
-    static func configuredEndpoints(for service: LaunchpadService, dsmBaseURL: URL?) -> [URL] {
-        let effective = ServiceEndpointOverrides.load(service: service, deviceHost: dsmBaseURL?.host)
-            ?? service.preferredEndpoint(for: dsmBaseURL)
+    static func configuredEndpoints(
+        for service: LaunchpadService,
+        dsmBaseURL: URL?,
+        session: DSMSession? = nil
+    ) -> [URL] {
+        let effective = (
+            session != nil
+                ? ServiceEndpointOverrides.load(service: service, session: session)
+                : ServiceEndpointOverrides.load(service: service, deviceHost: dsmBaseURL?.host)
+        ) ?? service.preferredEndpoint(for: dsmBaseURL)
         return [effective, service.endpoint, service.alternateEndpoint].compactMap { $0 }
     }
 
@@ -193,10 +201,17 @@ final class KeychainStore {
     }
 
     func clearNASCredentials() {
-        SecItemDelete([
+        try? removeNASCredentials()
+    }
+
+    func removeNASCredentials() throws {
+        let status = SecItemDelete([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service
         ] as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainStoreError.unexpectedStatus(status)
+        }
     }
 
     func saveJellyfinSession(_ session: StoredJellyfinSession, endpoint: URL) throws {
@@ -377,6 +392,162 @@ final class KeychainStore {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    @MainActor
+    func embyDeviceID() throws -> String {
+        let query = embyQuery(account: "device-id")
+        if let data = try loadEmbyData(query: query),
+           let value = String(data: data, encoding: .utf8), UUID(uuidString: value) != nil {
+            return value
+        }
+        let value = UUID().uuidString
+        try save(data: Data(value.utf8), query: query)
+        return value
+    }
+
+    func saveEmbySession(_ session: EmbySession) throws {
+        try save(data: JSONEncoder().encode(session), query: embyQuery(account: session.endpoint.absoluteString))
+    }
+
+    func loadEmbySession(endpoint: URL) throws -> EmbySession? {
+        guard let data = try loadEmbyData(query: embyQuery(account: endpoint.absoluteString)) else { return nil }
+        let session = try JSONDecoder().decode(EmbySession.self, from: data)
+        guard MediaServiceEndpoint.matches(session.endpoint, endpoint) else { return nil }
+        return session
+    }
+
+    func clearEmbySession(endpoint: URL) throws {
+        let status = SecItemDelete(embyQuery(account: endpoint.absoluteString) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainStoreError.unexpectedStatus(status)
+        }
+    }
+
+    func saveSubsonicSession(_ session: SubsonicSession) throws {
+        try save(data: JSONEncoder().encode(session), query: subsonicQuery(account: subsonicAccountKey(for: session.endpoint)))
+    }
+
+    func loadSubsonicSession(endpoint: URL) throws -> SubsonicSession? {
+        for account in [subsonicAccountKey(for: endpoint), endpoint.absoluteString] {
+            if let data = try loadEmbyData(query: subsonicQuery(account: account)),
+               let session = try? JSONDecoder().decode(SubsonicSession.self, from: data),
+               MediaServiceEndpoint.matches(session.endpoint, endpoint) {
+                return session
+            }
+        }
+        return nil
+    }
+
+    func hasSubsonicSession(endpoint: URL) -> Bool {
+        (try? loadSubsonicSession(endpoint: endpoint)) != nil
+    }
+
+    func clearSubsonicSession(endpoint: URL) throws {
+        for account in [subsonicAccountKey(for: endpoint), endpoint.absoluteString] {
+            let status = SecItemDelete(subsonicQuery(account: account) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw KeychainStoreError.unexpectedStatus(status)
+            }
+        }
+    }
+
+    private func subsonicAccountKey(for endpoint: URL) -> String {
+        endpoint.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private func subsonicQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.nastart.app.subsonic",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    @MainActor
+    func plexClientIdentifier() throws -> String {
+        let query = plexQuery(account: "client-id")
+        if let data = try loadEmbyData(query: query),
+           let value = String(data: data, encoding: .utf8), !value.isEmpty {
+            return value
+        }
+        let value = "nastart-ios-" + UUID().uuidString.lowercased()
+        try save(data: Data(value.utf8), query: query)
+        return value
+    }
+
+    func savePlexAccountSession(_ session: PlexAccountSession) throws {
+        try save(data: JSONEncoder().encode(session), query: plexQuery(account: "plex.tv.account"))
+    }
+
+    func loadPlexAccountSession() throws -> PlexAccountSession? {
+        guard let data = try loadEmbyData(query: plexQuery(account: "plex.tv.account")) else { return nil }
+        return try? JSONDecoder().decode(PlexAccountSession.self, from: data)
+    }
+
+    func clearPlexAccountSession() throws {
+        let status = SecItemDelete(plexQuery(account: "plex.tv.account") as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainStoreError.unexpectedStatus(status)
+        }
+    }
+
+    func savePlexServerSession(_ session: PlexServerSession) throws {
+        try save(data: JSONEncoder().encode(session), query: plexQuery(account: subsonicAccountKey(for: session.endpoint)))
+    }
+
+    func loadPlexServerSession(endpoint: URL) throws -> PlexServerSession? {
+        for account in [subsonicAccountKey(for: endpoint), endpoint.absoluteString] {
+            if let data = try loadEmbyData(query: plexQuery(account: account)),
+               let session = try? JSONDecoder().decode(PlexServerSession.self, from: data),
+               MediaServiceEndpoint.matches(session.endpoint, endpoint) {
+                return session
+            }
+        }
+        return nil
+    }
+
+    func hasPlexServerSession(endpoint: URL) -> Bool {
+        (try? loadPlexServerSession(endpoint: endpoint)) != nil
+    }
+
+    func clearPlexServerSession(endpoint: URL) throws {
+        for account in [subsonicAccountKey(for: endpoint), endpoint.absoluteString] {
+            let status = SecItemDelete(plexQuery(account: account) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw KeychainStoreError.unexpectedStatus(status)
+            }
+        }
+    }
+
+    private func plexQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.nastart.app.plex",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    private func loadEmbyData(query: [String: Any]) throws -> Data? {
+        var query = query
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainStoreError.unexpectedStatus(status) }
+        return value as? Data
+    }
+
+    private func embyQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.nastart.app.emby",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: false
+        ]
     }
 
     private func save(data: Data, query: [String: Any],

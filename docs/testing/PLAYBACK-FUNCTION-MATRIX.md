@@ -1,5 +1,17 @@
 # Nastart 播放功能验收矩阵（历史76格＋新iPad38格）
 
+2026-12-01 iPhone 13 包 `0761620a` 补《功夫》PGS 双页签、延时读数、复位及持久化，实际时序仍待录屏；本窗无 SRT／ASS、PiP 或跨机整格证据。记录片尾 1:39:26 重播点按与 WDA 拖动疑似非线性，T11 分别复核。 [Muse 验收](../archive/handoffs/2026-12/MUSE-TO-CODEX-2026-12-01-B02-B03-IPHONE13-ACCEPTANCE.md)
+
+2026-11-29 增加迷你播放器真机覆盖。用短 MP3/FLAC 检查迷你态自然切歌、手动切歌、无封面回落、展开与锁屏，再以文件视频、混合队列和健康 Jellyfin 剧集检查互斥。iPhone 13 与 iPad 待签名覆盖。 [本批回执](../archive/handoffs/2026-11/CODEX-2026-11-29-PLAYER-BASICS-PIECE-03-MINI-PLAYER.md)
+
+2026-11-29 Jellyfin F1 的两个样本在同一服务网页和 NAS 原文件探测中复现容器错误。保留两轮 iPhone 13 失败记录，待健康片源重新具备后核原两集出画和换集。 [本批取证](../archive/handoffs/2026-11/CODEX-2026-11-29-JELLYFIN-ANSWER-ME-1988-F1.md)
+
+2026-11-28 循环、随机和队列管理待以签名包在 iPhone 13 与 iPad 验收。按 VLC 短音频、KSPlayer 与 AVPlayer 短视频、单文件及 Jellyfin 对照记录；保留第 1 件的 KSPlayer 卡住和 Jellyfin 播放准备失败。 [第 2 件操作表](../archive/handoffs/2026-11/CODEX-2026-11-28-PLAYER-BASICS-PIECE-02-LOOP-SHUFFLE-QUEUE.md)
+
+2026-11-28 Muse 在 iPhone 13 部分验证文件夹队列第 1 件。VLC 音频手动换曲和自然结束通过，控制中心部分通过，锁屏未直接测试。KSPlayer 卡住，AVPlayer 未测，Jellyfin 剧集准备失败，iPad 未装。 [第 1 件真机验收](../archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-28-PLAYER-BASICS-PIECE-01-QUEUE-ACCEPTANCE.md)
+
+2026-11-26 新增 iOS Emby 播放入口，后续在独立本机 Emby 服务验证原流、HLS、两类授权进度写回及同用户恢复。当前证据为离线协议测试和编译链接，114 个播放验收格未新增通过。 [本批交接](../archive/handoffs/2026-11/CODEX-2026-11-26-OTHER-MEDIA-PIECE-01-EMBY.md)
+
 2026-11-21 电视读库、服务详情返回及子页宽度已有源码候选和离线验证，三项修后真机验收均未完成；既有失败及播放验收状态保持。 [电视修正候选](../archive/handoffs/2026-11/CODEX-2026-11-21-TV-THREE-ISSUES-FIX.md)
 
 2026-11-21 Jellyfin 恢复及续播的代码与离线回归已完成。iPad/iPhone 13 S19 同条件实播、seek 与退出书签，以及 iPhone 13/18 交替登录需 Muse 用签名包验收。各格待验状态保留。 [本批交接](../archive/handoffs/2026-11/CODEX-2026-11-21-JELLYFIN-PLAYBACK-AND-SESSION.md)
@@ -574,6 +586,12 @@ TV边界补充（2026-10-19）：[照片/现场复核](../archive/handoffs/2026-
 | TC-12 真正画质/声音输出 | S08/S11/S19及实际输出设备 | 源格式、实际流/输出分别核验；低码率不卡顿不构成画质通过，PCM不冒充Atmos，元数据识别不等于HDR/DV点亮 |
 
 TC-07/08仍需要实际内容与听音证据；自动化控件点击、菜单勾选、内部时钟或稀疏截图不能补齐缺失项。手动清晰度Q UI仍按总账暂缓，自动回退另记；PiP、剧集、ISO及竞品保留后文及各专项完整要求。
+
+2026-11-28 iOS 独立音频页补充三项用例。内嵌歌词、LRCLIB 在线与旁路歌词优先级，用同一入口对照真实出声、当前行、切换封面和标题信息。另验 Jellyfin 回退与在线服务不可达时的起播。当前为离线验证，真机结果待 Muse。 [样本与预期](../archive/handoffs/2026-11/CODEX-2026-11-28-MUSIC-LYRICS.md#真机验收样本)
+
+2026-11-28 iPad 在线歌词补验包含《晴天》首播歌词及标识、封面往返、复播缓存，iPhone 复跑内嵌、旁路、在线。Muse 旧包 iPhone 13 三条已过，iPad 在线失败，修后真机另记。 [iPad 在线歌词交接](../archive/handoffs/2026-11/CODEX-2026-11-28-IPAD-ONLINE-LYRICS.md)
+
+2026-11-28 全屏音频页补简体显示、时间戳行点按、自然推进后居中、两端封面往返、内嵌红色图片、无词回落及初始进度。物理设备的 NAS 港版文件和实装版本继续记在验收回传。 [本轮用例](../archive/handoffs/2026-11/CODEX-2026-11-28-AUDIO-PLAYER-OPTIMIZATION.md)
 
 ### D. 执行批次与停止条件
 

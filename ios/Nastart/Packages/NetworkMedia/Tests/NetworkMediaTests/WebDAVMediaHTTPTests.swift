@@ -11,9 +11,13 @@ final class WebDAVMediaHTTPTests: XCTestCase {
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try await startPeer(useTLS: false)
+    }
+
+    private func startPeer(useTLS: Bool) async throws {
         process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-u", "-c", #"""
-import http.server,pathlib,sys,json,time,re,hashlib
+import http.server,pathlib,sys,json,time,re,hashlib,ssl
 root=pathlib.Path(sys.argv[1])
 class Handler(http.server.BaseHTTPRequestHandler):
  protocol_version='HTTP/1.1'
@@ -22,9 +26,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.send_response(status)
   for k,v in headers.items():self.send_header(k,v)
   self.send_header('Content-Length','0');self.send_header('Connection','close');self.end_headers();self.close_connection=True
+ def do_PROPFIND(self):
+  self.rfile.read(int(self.headers.get('Content-Length','0')))
+  body=b'''<d:multistatus xmlns:d="DAV:">
+   <d:response><d:href>/ok/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+   <d:response><d:href>/ok/video.mp4</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>65536</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+   </d:multistatus>'''
+  self.send_response(207);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def do_GET(self):
   mode=self.path.split('/')[1]
   with (root/'requests').open('a')as f:f.write(json.dumps({'path':self.path,'range':self.headers.get('Range'),'version':self.headers.get('If-Match'),'date':self.headers.get('If-Unmodified-Since'),'encoding':self.headers.get('Accept-Encoding'),'auth':self.headers.get('Authorization')is not None,'cookie':self.headers.get('Cookie')is not None})+'\n')
+  sidecar={'/ok/video.nfo':b'<movie><title>Fixture</title></movie>', '/ok/poster.jpg':b'fixture-artwork'}.get(self.path)
+  if sidecar is not None:
+   self.send_response(200);self.send_header('Content-Length',str(len(sidecar)));self.end_headers();self.wfile.write(sidecar);return
   if mode in ['auth','reject-auth']and(self.headers.get('Authorization')!='Basic dGVzdDp0ZXN0'or mode=='reject-auth'):
    return self.empty(401,{'WWW-Authenticate':'Basic realm="fixture"'})
   if mode=='digest':
@@ -61,8 +75,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
    else:self.wfile.write(body)
   except(BrokenPipeError,ConnectionResetError):pass
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_threads=True
+if sys.argv[2]=='tls':
+ context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ context.load_cert_chain(root/'cert.pem',root/'cert.key')
+ server.socket=context.wrap_socket(server.socket,server_side=True)
 (root/'port').write_text(str(server.server_port));server.serve_forever()
-"""#, directory.path]
+"""#, directory.path, useTLS ? "tls" : "http"]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run()
         for _ in 0..<200 {
@@ -75,8 +93,9 @@ server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_th
         if process?.isRunning == true { process.terminate(); process.waitUntilExit() }
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
-    private func resource(_ mode: String, dateVersion: Bool = false) throws -> WebDAVMediaResource {
-        var library = NetworkLibrary(name: "fixture", scope: try WebDAVScope(address: "http://127.0.0.1:\(port)/"), root: try DAVPath(mode))
+    private func resource(_ mode: String, dateVersion: Bool = false, useTLS: Bool = false) throws -> WebDAVMediaResource {
+        let scheme = useTLS ? "https" : "http"
+        var library = NetworkLibrary(name: "fixture", scope: try WebDAVScope(address: "\(scheme)://127.0.0.1:\(port)/"), root: try DAVPath(mode))
         let file = RemoteMediaEntry(path: try DAVPath(mode + "/video.mp4"), isDirectory: false, size: ["bridge", "bridge-change"].contains(mode) ? 2097169 : 65536,
                                     modified: "Tue, 27 Oct 2026 00:00:00 GMT", etag: dateVersion ? "W/\"weak\"" : "\"v1\"")
         library.files = [file]; return try WebDAVMediaResource(library: library, file: file)
@@ -84,6 +103,88 @@ server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_th
     private func requests() throws -> [[String: Any]] {
         guard let data = try? String(contentsOf: directory.appendingPathComponent("requests")) else { return [] }
         return try data.split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+    }
+
+    func testApprovedHTTPSAnchorIsUsedForListingMetadataArtworkAndRanges() async throws {
+        process.terminate()
+        process.waitUntilExit()
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("port"))
+
+        let config = directory.appendingPathComponent("openssl.cnf")
+        try """
+        [req]
+        distinguished_name=dn
+        x509_extensions=ext
+        prompt=no
+        [dn]
+        CN=localhost
+        [ext]
+        basicConstraints=critical,CA:TRUE
+        keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign
+        extendedKeyUsage=serverAuth
+        subjectAltName=DNS:localhost,IP:127.0.0.1
+        """.write(to: config, atomically: true, encoding: .utf8)
+        let pem = directory.appendingPathComponent("cert.pem").path
+        let key = directory.appendingPathComponent("cert.key").path
+        let der = directory.appendingPathComponent("cert.der")
+        for arguments in [
+            ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2",
+             "-config", config.path, "-keyout", key, "-out", pem],
+            ["x509", "-in", pem, "-outform", "DER", "-out", der.path]
+        ] {
+            let openssl = Process()
+            openssl.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            openssl.arguments = arguments
+            openssl.standardOutput = FileHandle.nullDevice
+            openssl.standardError = FileHandle.nullDevice
+            try openssl.run()
+            openssl.waitUntilExit()
+            XCTAssertEqual(openssl.terminationStatus, 0)
+        }
+        let anchor = try Data(contentsOf: der)
+        try await startPeer(useTLS: true)
+        let fixturePort = port
+        defer { NetworkMediaTLSAnchorRegistry.reset() }
+
+        let scope = try WebDAVScope(address: "https://127.0.0.1:\(port)/")
+        let client = WebDAVClient(scope: scope)
+        NetworkMediaTLSAnchorRegistry.reset()
+        do {
+            _ = try await client.list(DAVPath("ok"))
+            XCTFail("The untrusted fixture requires an approved certificate")
+        } catch is URLError {}
+        NetworkMediaTLSAnchorRegistry.register { url in
+            url.host == "127.0.0.1" && url.port == fixturePort ? anchor : nil
+        }
+        let root = try DAVPath("ok")
+        let listed = try await client.list(root)
+        XCTAssertEqual(listed.map(\.path.displayPath), ["ok/video.mp4"])
+        let nfo = try await client.readNFO(DAVPath("ok/video.nfo"), root: root)
+        XCTAssertEqual(nfo, Data("<movie><title>Fixture</title></movie>".utf8))
+        let poster = LocalArtworkReference(RemoteMediaEntry(path: try DAVPath("ok/poster.jpg"), isDirectory: false))
+        let artwork = try await client.readArtwork(poster, root: root)
+        XCTAssertEqual(artwork, Data("fixture-artwork".utf8))
+        let media = try resource("ok", useTLS: true)
+        let direct = try await media.read(offset: 2, count: 4)
+        XCTAssertEqual(direct, Data([2, 3, 4, 5]))
+        let reader = WebDAVMediaByteReader(resource: media, credential: nil)
+        var bytes = Data()
+        try await reader.stream(offset: 6, count: 4) { bytes.append($0) }
+        XCTAssertEqual(bytes, Data([6, 7, 8, 9]))
+
+        NetworkMediaTLSAnchorRegistry.register { url in
+            url.host == "127.0.0.1" && url.port == fixturePort ? Data([0x00]) : nil
+        }
+        do {
+            _ = try await client.list(DAVPath("ok"))
+            XCTFail("A different pin must reject the listing")
+        } catch is URLError {}
+        let rejected = WebDAVMediaByteReader(resource: media, credential: nil)
+        do {
+            try await rejected.stream(offset: 6, count: 4) { _ in XCTFail("A different pin must reject the range") }
+            XCTFail("A different pin must fail playback")
+        } catch is URLError {}
+        XCTAssertEqual(try requests().count, 4)
     }
     func testFiniteSeekWindowsAndChunkedBodiesUseExactBytesWithoutCookies() async throws {
         for mode in ["ok", "chunked"] {

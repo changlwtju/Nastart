@@ -268,4 +268,19 @@ final class LocalMetadataTests: XCTestCase {
         let empty = RemoteMediaEntry(path: try DAVPath(folder + "/Kill.Bill-poster.jpg"), isDirectory: false, size: 0)
         XCTAssertEqual(LocalArtworkSelection(siblings: [mkv, empty, set]).candidate(video: mkv)?.path, set.path)
     }
+
+    func testResolveDisplayTitlesPromotesCleanNameOverReleaseFilename() {
+        let raw = "功夫.Kung.Fu.Hustle.2004.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS"
+        let withOriginal = MediaFilenameParser.resolveDisplayTitles(rawTitle: raw, originalTitle: "功夫")
+        XCTAssertEqual(withOriginal.primary, "功夫")
+        XCTAssertEqual(withOriginal.secondary, raw)
+
+        let withoutOriginal = MediaFilenameParser.resolveDisplayTitles(rawTitle: raw, originalTitle: nil)
+        XCTAssertEqual(withoutOriginal.primary, "功夫")
+        XCTAssertEqual(withoutOriginal.secondary, raw)
+
+        let curated = MediaFilenameParser.resolveDisplayTitles(rawTitle: "功夫", originalTitle: "Kung Fu Hustle")
+        XCTAssertEqual(curated.primary, "功夫")
+        XCTAssertEqual(curated.secondary, "Kung Fu Hustle")
+    }
 }

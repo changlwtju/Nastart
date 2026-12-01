@@ -1,5 +1,17 @@
 # 当前视频播放技术路线
 
+2026-11-30 iOS / iPadOS 视频播放字幕链路补齐外观与时间调节（`PX-08` / `PX-09` / `PX-10`）：`VideoPlayerInteractionPolicy.swift` 新增 `PlaybackSubtitleAppearanceStore`（`偏小 0.82x / 标准 1.0x / 放大 1.25x / 特大 1.5x` 字号档位与 `-0.02...0.16` 垂直偏移）、`PlaybackSubtitleLayoutPolicy` 与按视频持久化 `PlaybackSubtitleDelayStore`（`-10.0...10.0s`、`0.5s` 步进）；`PlaybackSubtitleViewport`、`GreenfieldSubtitleOverlay` 与 `CJKSubtitleOverlayModel` 共用同一缩放/偏移与 `currentTime - delaySeconds` 偏移公式，`GreenfieldKSPlayerRenderer` 将同一延时同步给 `coordinator.subtitleModel.subtitleDelay`（seek 与切轨后保真）及 `pipExternalSubtitle`，`GreenfieldPiPSubtitleCompositor` 通过锁保护外观快照同步缩放与定位 PiP 文本字幕。当前完成 Xcode 26.6 模拟器 245 项回归（1 既跳过，0 失败）与 `Debug-iphoneos` 签名构建（`335e34cc…`），真机全屏/PiP 实拍验收待续。 [iOS 字幕调优交接](../archive/handoffs/2026-11/CODEX-2026-11-30-IOS-SUBTITLE-TUNING-PX08-09-10.md)
+
+2026-11-30 网络媒体库接入只读 SFTP（`sftp://`，默认端口 `22`）并关闭 FTPS（`ftpes://` / `ftps://`）二次连接阻塞：`WebDAVConnectionFields` 通过 `NetworkMediaTLSAnchorRegistry` 向 `FTPLibrarySource` / `FTPMediaResource` 传递已信任证书锚点，同时 `FTPWire` 禁用 TLS session tickets 与 session resumption 以保证控制连接与拉流连接每次均完整校验叶证书及 Pin；`SFTPClient` 实现纯 Swift RFC SFTP v3 只读客户端、`SFTPLibrarySource` 与 `SFTPMediaResource`（`128 KiB` 分片拼接、禁符号链接及 `size`/`mtime` `staleFile` 校验），`NetworkMediaPlaybackSource` 与 `NetworkLibraryPlaybackView` 按 `scope.isSFTP` 分发并通过 `NIOSSHSFTPTransport` + `SFTPHostKeyStore` 在 iOS/iPadOS 与 tvOS 建立加密 `"sftp"` 子系统通道。当前已通过 macOS 回环、iOS `NIOSSH` 实时握手及 tvOS 单元测试，真实 NAS/SFTP/FTPS 服务端呈像验收待现场复核。 [SFTP 与 FTPS 交接](../archive/handoffs/2026-11/CODEX-2026-11-30-SFTP-AND-FTP-CLOSURE.md)
+
+2026-11-29 Jellyfin F1 对照中，媒体库条目及播放器入口可达，服务器 FFmpeg 和 Mac 从共享原文件均在容器探测阶段失败。S1E2/S1E3 无有效 EBML 头，两集故障归源文件。 [本批取证](../archive/handoffs/2026-11/CODEX-2026-11-29-JELLYFIN-ANSWER-ME-1988-F1.md)
+
+2026-11-28 文件夹播放由 `MediaPlaybackQueue` 分别保存原序和随机播放顺序，`FolderPlaybackSession` 统一处理自然结束、回绕、从头重播及删除与清空。VLC、KSPlayer、AVPlayer 共用 `FolderTransportRow` 和 `NowPlayingListView`，渲染器准备成功后才提交换曲。 [源码映射与本地验证](../archive/handoffs/2026-11/CODEX-2026-11-28-PLAYER-BASICS-PIECE-02-LOOP-SHUFFLE-QUEUE.md)
+
+2026-11-28 iOS 设备文件详情以 `MediaPlaybackQueue` 保存同级可播文件顺序，由 `FolderPlaybackSession` 准备当前项，按媒体类型交给 VLC 或 Greenfield。KSPlayer 的正常结束和当前 AVPlayerItem 结束通知都进入同一个自动推进逻辑。新文件沿用 File Station 原流、字幕与既有代理准备，Jellyfin 剧集走原有导航。 [实现与验收](../archive/handoffs/2026-11/CODEX-2026-11-28-PLAYER-BASICS-PIECE-01-QUEUE.md)
+
+2026-11-26 iOS Emby 由 `EmbyClient.playback` 在 `PlaybackInfo` 协商后优先取获准原流，或采用服务端 HLS。 `EmbyLibraryStore` 通过限定源的 `AuthenticatedMediaStreamProxy` 送入 Greenfield，原流报错时同媒体版本协商一次 HLS。播放器的开始、进度、停止回调由 Emby 会话上报，与本地按端点、用户及条目隔离的书签合并。当前完成 arm64 编译链接与离线协议验证，真实首帧与另进续播待隔离 Emby 复核。 [映射与验证](../archive/handoffs/2026-11/CODEX-2026-11-26-OTHER-MEDIA-PIECE-01-EMBY.md)
+
 2026-11-21 tvOS `TVJellyfinClient.request` 在标准 MediaBrowser Authorization 中携带 token；首页三路 401 均可请求同账号有界续登，由 TVAppState 保存新会话并通过 session revision 重建页面。服务详情 Menu 交由 NavigationStack 原生回退；本批无播放器选路改动。编译链接/HTTP 夹具已过，完整签名包和电视实际呈现未验收。 [源码候选与验证边界](../archive/handoffs/2026-11/CODEX-2026-11-21-TV-THREE-ISSUES-FIX.md)
 
 2026-11-21 `GreenfieldVideoPlayerView` 对 Jellyfin 使用已确认播放时钟判断停滞，通过既有换源协调器和来源加载器从确认位置重新协商。`JellyfinStallRecovery` 限定超时、重试次数和冷却。`LocalPlaybackResumeStore` 保留 2 秒本地检查点，Jellyfin 跟踪器以 4 秒进度间隔及暂停、生命周期边界上报。`JellyfinLibraryStore` 用同一书签决策处理详情和起播，`PlaybackSeekBar` 在手势结束时提交一次跳转。iOS 与 tvOS App 已编译链接，呈现与持续供给归 Muse 真机验收。 [本批交接](../archive/handoffs/2026-11/CODEX-2026-11-21-JELLYFIN-PLAYBACK-AND-SESSION.md)
@@ -351,6 +363,10 @@ NAS冷恢复由`DSMConnectionOperations.login`启用配置地址准备，`DSMCli
 
 入口在 `DevicesView.swift`：从 DSM 会话构造 File Station 读取地址，读取文件大小、扩展名及相邻目录信息，按需要解析旁挂字幕。目录失败、登录失效、字幕解析和媒体下载分别诊断，不能都计作播放器解码慢。
 
+2026-11-28 iOS 的 `DSMSession.fileStationOpenURL(s)` 构造 `SYNO.FileStation.Download` 时用 `DSMURLBuilder.formEncodedQuery()`。单地址与候选地址的整个查询都遵守 File Station 表单编码，字面 `+` 正确还原，之后进入已有 Range 校验。含加号路径的下载地址已通过模拟 DSM 解码的回归，原报告的各视频播放仍待真机复现。 [本批记录](../archive/handoffs/2026-11/CODEX-2026-11-28-FILE-BROWSER-THUMBNAILS-FOLLOWUP.md)
+
+2026-11-28 iOS 文件列表视频的 `Thumb` 无图时，`AppDataStore.loadFileThumbnail` 使用已认证 DSM 会话的 `fileStationOpenURL(path:)`。通过 `AuthenticatedMediaStreamProxy.registerOriginalStream` 交给 `FileVideoThumbnail` 按需读取并抽帧，沿用播放器的 Range 和自签名证书处理。抽帧和代理的生命周期归属 `FileThumbnailCache` 的该次请求，10 秒到期取消，代理在任务结束时释放。画帧进入原内存和 PNG 磁盘缓存，真实设备效果待验。 [缩略图交接](../archive/handoffs/2026-11/CODEX-2026-11-28-FILE-BROWSER-VIDEO-THUMBNAIL-LOCAL-FALLBACK.md)
+
 原流交给解码器前需通过认证 Range 校验，排除登录页或 API 错误 JSON。本地优先分支中，同文件Jellyfin查询/验证与DSM LAN Range使用现有PlaybackOriginalRouteRace并行，取消败者后由外层再次核当前准备所有权；仅将获胜Jellyfin路线标记为Jellyfin原流，不由迟到查询覆盖。可用 Jellyfin 原流与 File Station 原流的竞争仅针对**同一个已验证文件**，不竞争启动多个转码器。蜂窝且已有合格公网 HTTPS 候选时，文件路线优先尝试公网，避免先耗在不可达私网；失败后仍有受控回退。
 
 设备文件在当前 Debug 路线可查找同 NAS 上的 Jellyfin 对应文件，核对路径/文件身份、大小等证据后，取得媒体信息及必要的兼容 HLS。不是按影片标题相似就替换文件。没有匹配、没有有效登录或轨道无法验证时，不能宣称已具备与 Jellyfin 相同的回退能力。Release 不继承该 Debug 能力结论。
@@ -422,6 +438,12 @@ NAS冷恢复由`DSMConnectionOperations.login`启用配置地址准备，`DSMCli
 `GreenfieldKSPlayerRenderer` 对接共用控件及 KSPlayer，底层修改在 `ios/Nastart/Packages/KSPlayer`。 `GreenfieldPlaybackControls.pictureInPictureFrameTransform(for:transform:)`用完整`renderingPlanID`、active和弱owner过滤退休回调，再进入既有字幕变换；KS/AV的`connectControls`调用`beginSession`设置plan UUID，`disconnect`先清身份，renderer退休清理也核同UUID。返回nil沿原有KS路径提交原帧；SDR合成及PQ/HLG保护保持。硬解启用、帧被接受、向渲染器提交、屏幕真实呈现分别观测；文件名含 HDR/DV/Atmos、识别到编码或解成 PCM 均不证明对应显示/音频输出已实现。
 
 元数据边界（10-20静态复核）：frame上的`isDovi`/静态`edrMetaData`未传给当前仅接收CVPixelBuffer/时间的PiP变换；Metal层EDR赋值与sample-buffer路径分开。硬解像素可能自带附件，实际可用性未知，不能把局部DOVI侧数据读取或PQ标签当完整DV处理。原PQ/HLG保护保持，候选接线须先满足[帧上下文/资源门槛](../development/HDR-PIP-COMPOSITION-CONTRACT.md)，本批无产品链路变化。
+
+iOS 音频生命周期（核对 2026-11-29）由 AppTabRootView 持有 AppPlaybackHost。FilePreviewView 准备 File Station 的初始请求与可跨页面执行的队列准备闭包，随后由 FolderPlaybackSession 持有队列及当前 AudioPlaybackTrack。AudioPlaybackTrack 启动 MobileVLCKit 的 AudioPlaybackSession，负责标签、内嵌封面、歌词及 Now Playing 信息；全屏 DedicatedAudioPlayerView 与 MiniPlayerBar 观察同一曲目和播放时钟。全屏收起只撤下 UIKit 展示，点击迷你条重用同一个 FolderPlaybackPresentation。上一曲、下一曲和自然播完经队列切换，锁屏命令仍由会话持有。有效的标签信息在迷你状态即可同步，旧曲目更换时取消其加载任务和远程控制。 [本批回执](../archive/handoffs/2026-11/CODEX-2026-11-29-PLAYER-BASICS-PIECE-03-MINI-PLAYER.md)
+
+曲目标签由 AudioTrackMetadata 使用 AVFoundation 与 ID3/FLAC 补读。歌词来源顺序仍为旁路 LRC → 内嵌 → Jellyfin API → LRCLIB，在线查询及本地缓存经 AudioLyrics。VLC 会话发布首个有效时长供在线查询，时钟和曲目数据在展开后直接恢复显示。清空队列、删光队列、关闭迷你条或非循环播完队尾结束会话。切到混合队列的下一段视频时先释放音频，再从迷你状态恢复视频全屏；其他 Greenfield 视频统一在呈现前停止现有音频。视频 PiP 继续由 Greenfield 展示层负责。
+
+2026-11-28 iOS 音频页的简体展示使用 Foundation 转换。歌词显示保留行 ID 和时间戳，原始曲目标识继续提供给查询及缓存；点按时间戳行复用 AudioPlaybackSession 的 seek。播放时钟负责滚动和高亮。音质徽标使用音频轨道格式描述或 FLAC STREAMINFO 采样率。 [优化交接](../archive/handoffs/2026-11/CODEX-2026-11-28-AUDIO-PLAYER-OPTIMIZATION.md)
 
 ## 7. 起播、续播与准备耗时
 

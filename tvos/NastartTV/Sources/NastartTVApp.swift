@@ -132,6 +132,14 @@ private struct TVOfflineBoldText: UIViewRepresentable {
 
 @main
 struct NastartTVApp: App {
+    init() {
+        SFTPTransportRegistry.register(
+            connector: NIOSSHSFTPTransport.openSubsystem,
+            loadTrustedHostKey: { SFTPHostKeyStore.shared.trustedHostKey(for: $0) },
+            saveTrustedHostKey: { try SFTPHostKeyStore.shared.saveTrustedHostKey($0, for: $1) }
+        )
+    }
+
     var body: some Scene {
         WindowGroup {
 #if DEBUG

@@ -1,4 +1,5 @@
 import XCTest
+import Security
 @testable import NetworkMedia
 
 private final class FakeTMDB: TMDBTransport, @unchecked Sendable {
@@ -202,4 +203,182 @@ final class TMDBMetadataTests: XCTestCase {
         do { try await body(); XCTFail("did not throw", file: file, line: line) }
         catch { XCTAssertEqual(error as? TMDBError, expected, file: file, line: line) }
     }
+}
+
+private final class InMemoryKeychainBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (data: Data, accessible: String)] = [:]
+    var updateCalls = 0
+    var addCalls = 0
+    var deleteCalls = 0
+    var queuedUpdateStatuses: [OSStatus] = []
+    var nextAddStatus: OSStatus?
+
+    private func entryKey(_ query: [String: Any]) -> String {
+        let service = query[kSecAttrService as String] as? String ?? ""
+        let account = query[kSecAttrAccount as String] as? String ?? ""
+        let sync = (query[kSecAttrSynchronizable as String] as? Bool) ?? false
+        return "\(service)|\(account)|\(sync)"
+    }
+
+    var backend: TMDBCredentialVault.KeychainBackend {
+        TMDBCredentialVault.KeychainBackend(
+            copyMatching: { [self] query in
+                lock.withLock {
+                    guard let entry = entries[entryKey(query)] else {
+                        return (errSecItemNotFound, nil)
+                    }
+                    return (errSecSuccess, entry.data)
+                }
+            },
+            update: { [self] query, attributes in
+                lock.withLock {
+                    updateCalls += 1
+                    if !queuedUpdateStatuses.isEmpty {
+                        return queuedUpdateStatuses.removeFirst()
+                    }
+                    let key = entryKey(query)
+                    guard var existing = entries[key] else {
+                        return errSecItemNotFound
+                    }
+                    if let data = attributes[kSecValueData as String] as? Data {
+                        existing.data = data
+                    }
+                    if let accessible = attributes[kSecAttrAccessible as String] as? String {
+                        existing.accessible = accessible
+                    }
+                    entries[key] = existing
+                    return errSecSuccess
+                }
+            },
+            add: { [self] attributes in
+                lock.withLock {
+                    addCalls += 1
+                    if let forced = nextAddStatus {
+                        nextAddStatus = nil
+                        return forced
+                    }
+                    let key = entryKey(attributes)
+                    guard entries[key] == nil else {
+                        return errSecDuplicateItem
+                    }
+                    guard let data = attributes[kSecValueData as String] as? Data else {
+                        return errSecParam
+                    }
+                    let accessible = attributes[kSecAttrAccessible as String] as? String ?? ""
+                    entries[key] = (data, accessible)
+                    return errSecSuccess
+                }
+            },
+            delete: { [self] query in
+                lock.withLock {
+                    deleteCalls += 1
+                    let removed = entries.removeValue(forKey: entryKey(query))
+                    return removed == nil ? errSecItemNotFound : errSecSuccess
+                }
+            }
+        )
+    }
+}
+
+final class TMDBCredentialVaultTests: XCTestCase {
+    func testFirstSaveReplaceFailurePreservesOldKeyAndExplicitDelete() throws {
+        let keychain = InMemoryKeychainBox()
+        let store = TMDBCredentialVault.Store(
+            service: "tests.tmdb.\(UUID().uuidString)",
+            account: "api-credential",
+            backend: keychain.backend
+        )
+        let firstKey = try XCTUnwrap(TMDBCredential(String(repeating: "a1", count: 16)))
+        let secondKey = try XCTUnwrap(TMDBCredential(String(repeating: "b2", count: 16)))
+        let failedKey = try XCTUnwrap(TMDBCredential(String(repeating: "c3", count: 16)))
+
+        XCTAssertNil(store.load())
+
+        // 1. First save writes when item is absent without deleting.
+        try store.save(firstKey)
+        XCTAssertEqual(store.load()?.value, firstKey.value)
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(keychain.addCalls, 1)
+
+        // 2. Replace updates existing item in place without calling delete.
+        try store.save(secondKey)
+        XCTAssertEqual(store.load()?.value, secondKey.value)
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(keychain.addCalls, 1)
+
+        // 3. Failed replace must throw localStore and keep the previous credential intact.
+        keychain.queuedUpdateStatuses = [errSecInteractionNotAllowed]
+        XCTAssertThrowsError(try store.save(failedKey)) { error in
+            XCTAssertEqual(error as? NetworkMediaError, .localStore)
+        }
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(store.load()?.value, secondKey.value)
+
+        // 4. Simulated concurrent insert race + retry update failure still keeps existing credential.
+        keychain.queuedUpdateStatuses = [errSecItemNotFound, errSecIO]
+        keychain.nextAddStatus = errSecDuplicateItem
+        XCTAssertThrowsError(try store.save(failedKey)) { error in
+            XCTAssertEqual(error as? NetworkMediaError, .localStore)
+        }
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(store.load()?.value, secondKey.value)
+
+        // 5. Explicit remove deletes the stored credential.
+        store.remove()
+        XCTAssertEqual(keychain.deleteCalls, 1)
+        XCTAssertNil(store.load())
+    }
+
+    func testInitialSaveFailureLeavesVaultEmpty() throws {
+        let keychain = InMemoryKeychainBox()
+        keychain.nextAddStatus = errSecIO
+        let store = TMDBCredentialVault.Store(
+            service: "tests.tmdb.\(UUID().uuidString)",
+            account: "api-credential",
+            backend: keychain.backend
+        )
+        let dummyKey = try XCTUnwrap(TMDBCredential(String(repeating: "d4", count: 16)))
+
+        XCTAssertThrowsError(try store.save(dummyKey)) { error in
+            XCTAssertEqual(error as? NetworkMediaError, .localStore)
+        }
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertNil(store.load())
+    }
+
+    #if os(iOS) || os(tvOS)
+    func testLiveKeychainFirstSaveReplaceAndExplicitRemove() throws {
+        let service = "tests.tmdb.live.\(UUID().uuidString)"
+        var probe: CFTypeRef?
+        let probeStatus = SecItemCopyMatching([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "api-credential",
+            kSecAttrSynchronizable as String: false
+        ] as CFDictionary, &probe)
+        try XCTSkipIf(probeStatus == errSecMissingEntitlement, "Requires host app keychain entitlement")
+
+        let store = TMDBCredentialVault.Store(
+            service: service,
+            account: "api-credential",
+            backend: .live
+        )
+        defer { store.remove() }
+        store.remove()
+
+        let firstKey = try XCTUnwrap(TMDBCredential(String(repeating: "e5", count: 16)))
+        let replacedKey = try XCTUnwrap(TMDBCredential(String(repeating: "f6", count: 16)))
+
+        XCTAssertNil(store.load())
+        try store.save(firstKey)
+        XCTAssertEqual(store.load()?.value, firstKey.value)
+
+        try store.save(replacedKey)
+        XCTAssertEqual(store.load()?.value, replacedKey.value)
+
+        store.remove()
+        XCTAssertNil(store.load())
+    }
+    #endif
 }

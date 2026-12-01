@@ -5,6 +5,11 @@ import KSPlayer
 import NetworkMedia
 import CryptoKit
 
+struct TVExternalSubtitleTrack: Hashable {
+    let title: String
+    let url: URL
+}
+
 /// Source adapters provide locations and server hooks; they never choose a decoder.
 @MainActor struct TVPlaybackSourceAdapter {
     struct Resource {
@@ -17,6 +22,11 @@ import CryptoKit
         var bytes: Int64? = nil
         var resumeKey: String? = nil
         var serverRoute: TVPlaybackRoute? = nil
+        var externalSubtitles: [TVExternalSubtitleTrack] = []
+        var savedAudioTrackID: Int? = nil
+        var savedSubtitleTrackID: Int? = nil
+        var savedSubtitlesDisabled: Bool = false
+        var contentDynamicRangeHint: String? = nil
         var report: ((String, Double, Bool) async -> Void)? = nil
         var release: (() async -> Void)? = nil
     }
@@ -25,7 +35,7 @@ import CryptoKit
     var compatibility: ((Double) async throws -> Resource)? = nil
     var tracks: ((TVSourceSelection, Double) async throws -> Resource)? = nil
 
-    static func file(client: TVDSMClient, file: TVNASFile) -> Self {
+    static func file(client: TVDSMClient, file: TVNASFile, subtitleFiles: [TVNASFile] = []) -> Self {
         let value = Data((client.server.absoluteString + "|" + (client.account?.user ?? "") + "|" + file.path).utf8)
         let bookmark = "tv.playback.resume." + SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined()
         let key = LocalPlaybackResumeStore.key(server: client.server, account: client.account?.user ?? "",
@@ -33,10 +43,18 @@ import CryptoKit
             modifiedAt: file.additional?.time?.mtime.map(Date.init(timeIntervalSince1970:)))
         return Self(title: file.name, load: {
             let saved = LocalPlaybackResumeStore.shared.entry(for: key)
+            let external = subtitleFiles.compactMap { sidecar -> TVExternalSubtitleTrack? in
+                guard let url = try? client.mediaURL(path: sidecar.path) else { return nil }
+                return TVExternalSubtitleTrack(title: sidecar.name, url: url)
+            }
             return Resource(url: try client.mediaURL(path: file.path), origin: client.server,
                 kind: .dsmFile, identity: file.path,
                 start: saved?.positionSeconds ?? max(0, UserDefaults.standard.double(forKey: bookmark)),
-                duration: saved?.durationSeconds, bytes: file.additional?.size, resumeKey: key)
+                duration: saved?.durationSeconds, bytes: file.additional?.size, resumeKey: key,
+                externalSubtitles: external,
+                savedAudioTrackID: saved?.audioTrackID,
+                savedSubtitleTrackID: saved?.subtitleTrackID,
+                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false)
         })
     }
 
@@ -48,7 +66,10 @@ import CryptoKit
             return Resource(url: url, origin: source.originURL,
                 kind: .webDAVFile, identity: source.stableID,
                 start: saved?.positionSeconds ?? 0, duration: saved?.durationSeconds,
-                bytes: source.byteCount, resumeKey: key)
+                bytes: source.byteCount, resumeKey: key,
+                savedAudioTrackID: saved?.audioTrackID,
+                savedSubtitleTrackID: saved?.subtitleTrackID,
+                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false)
         })
     }
 
@@ -57,6 +78,7 @@ import CryptoKit
             Resource(url: route.url, origin: client.server, kind: .jellyfin, identity: item.Id,
                 start: start, duration: item.RunTimeTicks.map { Double($0) / 10_000_000 },
                 serverRoute: route,
+                contentDynamicRangeHint: item.videoDynamicRangeHint,
                 report: { event, seconds, paused in
                     try? await client.report(event, itemID: item.Id, route: route, seconds: seconds, paused: paused)
                 }, release: {
@@ -73,6 +95,131 @@ import CryptoKit
         }, tracks: { selection, seconds in
             resource(try await client.prepare(item.Id, isAudio: item.isAudio, selection: selection), start: seconds)
         })
+    }
+
+    static func emby(
+        client: EmbyClient,
+        session: EmbySession,
+        item: EmbyMediaEntry,
+        resume: Bool,
+        transcodeOnly: Bool = false
+    ) -> Self {
+        let resumeKey = "emby:" + LocalPlaybackResumeStore.key(
+            server: session.endpoint,
+            account: session.userID,
+            path: session.serverID + "/" + item.id,
+            byteLength: nil,
+            modifiedAt: nil
+        )
+        func buildResource(detail: EmbyMediaEntry, start: Double, forceTranscode: Bool) async throws -> Resource {
+            let route = try await client.playback(session, itemID: detail.id, transcodeOnly: forceTranscode)
+            let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)
+            return Resource(
+                url: route.url,
+                origin: session.endpoint,
+                kind: .emby,
+                identity: detail.id,
+                start: start,
+                duration: detail.duration,
+                resumeKey: resumeKey,
+                savedAudioTrackID: saved?.audioTrackID,
+                savedSubtitleTrackID: saved?.subtitleTrackID,
+                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false,
+                report: { event, seconds, paused in
+                    let ticks = Int(max(0, seconds.isFinite ? seconds : 0) * 10_000_000)
+                    switch event {
+                    case "Playing":
+                        try? await client.report(.start(positionTicks: ticks), session: session, itemID: detail.id, playback: route)
+                    case "Playing/Stopped":
+                        try? await client.report(.stop(positionTicks: ticks, failed: false), session: session, itemID: detail.id, playback: route)
+                    default:
+                        try? await client.report(.progress(positionTicks: ticks, paused: paused), session: session, itemID: detail.id, playback: route)
+                    }
+                },
+                release: {
+                    try? await client.stopTranscoding(route, session: session)
+                }
+            )
+        }
+        return Self(
+            title: item.Name,
+            load: {
+                let detail = try await client.detail(session, itemID: item.id)
+                let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)
+                let ticks = EmbyResumePosition.ticks(
+                    for: detail,
+                    localPosition: saved?.positionSeconds,
+                    localUpdatedAt: saved?.updatedAt
+                )
+                let start = resume ? Double(ticks) / 10_000_000 : 0
+                return try await buildResource(detail: detail, start: start, forceTranscode: transcodeOnly)
+            },
+            compatibility: { seconds in
+                let detail = try await client.detail(session, itemID: item.id)
+                return try await buildResource(detail: detail, start: seconds, forceTranscode: true)
+            }
+        )
+    }
+
+    static func plex(
+        client: PlexClient,
+        session: PlexServerSession,
+        item: PlexMediaItem,
+        resume: Bool,
+        transcodeOnly: Bool = false
+    ) -> Self {
+        let resumeKey = "plex:" + LocalPlaybackResumeStore.key(
+            server: session.endpoint,
+            account: session.username ?? session.clientIdentifier,
+            path: session.serverID + "/" + item.ratingKey,
+            byteLength: nil,
+            modifiedAt: nil
+        )
+        func buildResource(item detail: PlexMediaItem, start: Double, forceTranscode: Bool) throws -> Resource {
+            let route = try client.playback(session, item: detail, transcodeOnly: forceTranscode)
+            let durationMs = detail.durationMs ?? Int((detail.durationSeconds ?? 0) * 1000)
+            return Resource(
+                url: route.url,
+                origin: session.endpoint,
+                kind: .plex,
+                identity: detail.ratingKey,
+                start: start,
+                duration: detail.durationSeconds,
+                resumeKey: resumeKey,
+                report: { event, seconds, paused in
+                    let state: PlexTimelineState
+                    switch event {
+                    case "stopped": state = .stopped
+                    default: state = paused ? .paused : .playing
+                    }
+                    try? await client.reportTimeline(
+                        session,
+                        ratingKey: detail.ratingKey,
+                        state: state,
+                        timeMs: Int(max(0, seconds) * 1000),
+                        durationMs: durationMs
+                    )
+                },
+                release: {
+                    if route.method == .hlsTranscode {
+                        await client.stopTranscode(session, playSessionID: route.playSessionID)
+                    }
+                }
+            )
+        }
+        return Self(
+            title: item.title,
+            load: {
+                let full = try await client.metadata(session, ratingKey: item.ratingKey)
+                let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)?.positionSeconds
+                let start = resume ? (saved ?? full.resumeSeconds ?? 0) : 0
+                return try buildResource(item: full, start: start, forceTranscode: transcodeOnly)
+            },
+            compatibility: { seconds in
+                let full = try await client.metadata(session, ratingKey: item.ratingKey)
+                return try buildResource(item: full, start: seconds, forceTranscode: true)
+            }
+        )
     }
 }
 
@@ -125,7 +272,12 @@ import CryptoKit
             displayTitle: source.title, directURL: next.url, preferredStartTime: next.start,
             connectionContext: connection,
             networkContext: PlaybackNetworkContext(networkClass: .unknown))
-        let resolver = URLPlaybackSourceResolver(sourceKind: next.kind, originURL: next.origin, fileExtensionHint: next.url.pathExtension,
+        let extHint: String = {
+            let urlExt = next.url.pathExtension
+            if !urlExt.isEmpty && urlExt.lowercased() != "cgi" { return urlExt }
+            return URL(fileURLWithPath: next.identity).pathExtension
+        }()
+        let resolver = URLPlaybackSourceResolver(sourceKind: next.kind, originURL: next.origin, fileExtensionHint: extHint,
             byteLength: next.bytes, duration: next.duration)
         let coordinator = PlaybackSessionCoordinator(resolver: resolver)
         let prepared: PlaybackSessionStartupResult
@@ -148,7 +300,7 @@ import CryptoKit
         core = coordinator; plan = prepared.plan
         loading = true; error = nil; reportedStart = false; lastReport = -Double.infinity
         reportTask = nil
-        controls.configure(prepared.plan, sourceRoute: next.serverRoute, restoring: runtime)
+        controls.configure(prepared.plan, source: next, restoring: runtime)
         controls.onFailure = { [weak self] in self?.fallback() }
         controls.onReady = { [weak self] in self?.loading = false }
         controls.av.onSelectSource = { [weak self] selection in self?.select(selection) }
@@ -265,15 +417,19 @@ import CryptoKit
     let options = KSOptions()
     private(set) var player: AVPlayer?
     private(set) var engine = PlaybackEngineCandidate.ksPlayer
+    private var currentPlan: PlaybackPlan?
+    private var contentDynamicRangeHint: String?
+    @Published private(set) var hdrPreferences = TVHDRPreferences.load()
+    @Published private(set) var resolvedHDRMode: TVResolvedHDRMode = .sdr
     var onFailure: (() -> Void)?
     var onReady: (() -> Void)?
     struct Snapshot {
         let playing: Bool
         let muted: Bool
         let rate: Float
-        let fillsScreen: Bool
+        let pictureMode: VideoPictureMode
     }
-    var snapshot: Snapshot { Snapshot(playing: playing, muted: muted, rate: rate, fillsScreen: fillsScreen) }
+    var snapshot: Snapshot { Snapshot(playing: playing, muted: muted, rate: rate, pictureMode: pictureMode) }
     private var subscriptions = Set<AnyCancellable>()
     init() {
         ks.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
@@ -291,37 +447,61 @@ import CryptoKit
     var selectedSubtitle: Int { active.selectedSubtitle }
     var seekGeneration: Int { active.seekGeneration }
     var canDisableSubtitles: Bool { active.canDisableSubtitles }
-    var fillsScreen: Bool {
-        get { active.fillsScreen }
-        set { if engine == .ksPlayer { ks.fillsScreen = newValue } else { av.fillsScreen = newValue } }
+    var subtitlePreferences: TVSubtitlePreferences { ks.subtitlePreferences }
+    var deviceSupportsHDR: Bool { AVPlayer.eligibleForHDRPlayback }
+    var pictureMode: VideoPictureMode {
+        get { active.pictureMode }
+        set { if engine == .ksPlayer { ks.pictureMode = newValue } else { av.pictureMode = newValue } }
     }
-    func configure(_ plan: PlaybackPlan, sourceRoute: TVPlaybackRoute?, restoring snapshot: Snapshot? = nil) {
+    var fillsScreen: Bool {
+        get { pictureMode == .fill }
+        set { pictureMode = newValue ? .fill : .fit }
+    }
+    func configure(_ plan: PlaybackPlan, source: TVPlaybackSourceAdapter.Resource, restoring snapshot: Snapshot? = nil) {
         engine = plan.enginePolicy
+        currentPlan = plan
+        contentDynamicRangeHint = source.contentDynamicRangeHint
+        hdrPreferences = TVHDRPreferences.load()
+        applyHDRPolicy(to: options)
         if engine == .ksPlayer {
             PlaybackKSOptionsPolicy.apply(plan, to: options)
+            applyHDRPolicy(to: options)
             options.startPlayTime = plan.timeline.startTime
             options.startPlayRate = snapshot?.rate ?? plan.intent.playbackRate
-            ks.restoreIntent(playing: snapshot?.playing ?? true, muted: snapshot?.muted ?? false,
-                rate: snapshot?.rate ?? plan.intent.playbackRate, fillsScreen: snapshot?.fillsScreen ?? false)
+            ks.configureSubtitles(external: source.externalSubtitles)
+            ks.restoreIntent(
+                playing: snapshot?.playing ?? true,
+                muted: snapshot?.muted ?? false,
+                rate: snapshot?.rate ?? plan.intent.playbackRate,
+                pictureMode: snapshot?.pictureMode ?? .fit,
+                preferredAudioTrackID: source.savedAudioTrackID,
+                preferredSubtitleTrackID: source.savedSubtitleTrackID,
+                preferredSubtitlesDisabled: source.savedSubtitlesDisabled
+            )
             ks.onReady = { [weak self] in self?.onReady?() }
             ks.coordinator.onFinish = { [weak self] _, failure in
-                if failure != nil { self?.onFailure?() }
+                if failure != nil {
+                    self?.onFailure?()
+                } else {
+                    _ = PlaybackSleepTimer.shared.handleCurrentItemCompleted()
+                }
             }
             ks.start()
         } else {
             let next = AVPlayer(playerItem: AVPlayerItem(url: plan.primaryRoute.url))
             next.defaultRate = plan.intent.playbackRate
-            player = next; av.sourceRoute = sourceRoute
+            player = next; av.sourceRoute = source.serverRoute
             av.attach(next, restoring: TVPlayerControlsModel.RuntimeSnapshot(seconds: plan.timeline.startTime,
                 wantsPlayback: false, rate: snapshot?.rate ?? plan.intent.playbackRate,
                 muted: snapshot?.muted ?? false, revision: 0))
             av.setPlaybackIntent(snapshot?.playing ?? true)
-            av.fillsScreen = snapshot?.fillsScreen ?? false
+            av.pictureMode = snapshot?.pictureMode ?? .fit
         }
         objectWillChange.send()
     }
     func stop() {
         ks.stop(); player?.pause(); player?.replaceCurrentItem(with: nil)
+        options.playerLayerDeinit()
         av.onSelectSource = nil; av.detach(); player = nil; onFailure = nil; onReady = nil
     }
     func toggle() { active.toggle() }
@@ -331,6 +511,37 @@ import CryptoKit
     func setRate(_ rate: Float) { active.setRate(rate) }
     func selectAudio(_ index: Int) { active.selectAudio(index) }
     func selectSubtitle(_ index: Int) { active.selectSubtitle(index) }
+    func updateSubtitlePreferences(_ next: TVSubtitlePreferences) {
+        ks.updateSubtitlePreferences(next)
+        objectWillChange.send()
+    }
+    func updateHDRPreferences(_ next: TVHDRPreferences) {
+        hdrPreferences = next
+        next.save()
+        applyHDRPolicy(to: options)
+        objectWillChange.send()
+    }
+    private func applyHDRPolicy(to options: KSOptions) {
+        let resolved = hdrPreferences.resolvedOutputMode(
+            contentRangeType: contentDynamicRangeHint,
+            deviceSupportsHDR: AVPlayer.eligibleForHDRPlayback
+        )
+        resolvedHDRMode = resolved
+        if hdrPreferences.dynamicRangeMode == .auto, contentDynamicRangeHint == nil {
+            options.destinationDynamicRange = nil
+            return
+        }
+        switch resolved {
+        case .sdr:
+            options.destinationDynamicRange = .sdr
+        case .hdr10:
+            options.destinationDynamicRange = .hdr10
+        case .hlg:
+            options.destinationDynamicRange = .hlg
+        case .dolbyVision:
+            options.destinationDynamicRange = .dolbyVision
+        }
+    }
 }
 
 struct TVUnifiedPlaybackView: View {
@@ -346,15 +557,20 @@ struct TVUnifiedPlaybackView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let plan = session.plan {
-                TVPlaybackPresentation(title: title, info: "", controls: session.controls, finish: finish) { fillsScreen in
+                TVPlaybackPresentation(title: title, info: "", controls: session.controls, finish: finish) { pictureMode in
                     Group {
                         if plan.enginePolicy == .ksPlayer {
                             KSVideoPlayerSurface(coordinator: session.controls.ks.coordinator,
                                 url: plan.primaryRoute.url, options: session.controls.options)
                                 .allowsHitTesting(false)
-                                .onChange(of: fillsScreen) { session.controls.ks.coordinator.isScaleAspectFill = $0 }
+                                .onAppear {
+                                    session.controls.ks.coordinator.videoContentMode = pictureMode.ksContentMode
+                                }
+                                .onChange(of: pictureMode) {
+                                    session.controls.ks.coordinator.videoContentMode = $0.ksContentMode
+                                }
                         } else if let player = session.controls.player {
-                            TVAVVideoSurface(player: player, fillsScreen: fillsScreen)
+                            TVAVVideoSurface(player: player, pictureMode: pictureMode)
                         }
                     }
                 }

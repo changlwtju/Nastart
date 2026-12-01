@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Local-only FTP server for library and video range tests. Serves <dir>/root."""
-import json, os, socket, sys, threading, time
+"""Local-only FTP/FTPS server for library and video range tests. Serves <dir>/root."""
+import json, os, socket, ssl, sys, threading, time
 
 base = sys.argv[1]
 bind = sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1"
 root = os.path.join(base, "root")
 log = []
 lock = threading.Lock()
+tls_config_path = os.path.join(base, "tls.json")
+tls_config = json.load(open(tls_config_path)) if os.path.exists(tls_config_path) else None
+tls_context = None
+if tls_config:
+    tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls_context.load_cert_chain(tls_config["cert"], tls_config["key"])
 
 
 def note(text):
@@ -32,6 +39,10 @@ def facts(path, name):
 
 
 def handle(conn):
+    secure = False
+    if tls_config and tls_config.get("mode") == "implicit":
+        conn = tls_context.wrap_socket(conn, server_side=True)
+        secure = True
     conn.sendall(b"220 ready\r\n")
     reader = conn.makefile("rb")
     listener = None
@@ -47,7 +58,14 @@ def handle(conn):
         verb = verb.upper()
         note(verb if verb != "PASS" else "PASS")
         path = os.path.join(root, arg.lstrip("/"))
-        if verb == "FEAT" and synology():
+        if verb == "AUTH" and arg.upper() == "TLS" and tls_config and tls_config.get("mode") == "explicit":
+            conn.sendall(b"234 AUTH TLS OK\r\n")
+            conn = tls_context.wrap_socket(conn, server_side=True)
+            reader = conn.makefile("rb")
+            secure = True
+        elif verb in ("PBSZ", "PROT"):
+            conn.sendall(b"200 ok\r\n")
+        elif verb == "FEAT" and synology():
             conn.sendall(b"211- Extensions supported:\r\n UTF8\r\n TVFS\r\n REST STREAM\r\n"
                          b" MLST modify*;type*;unique*;size*;UNIX.mode*;UNIX.owner*;UNIX.group*;\r\n"
                          b" MLSD modify*;type*;unique*;size*;UNIX.mode*;UNIX.owner*;UNIX.group*;\r\n211 End.\r\n")
@@ -88,6 +106,8 @@ def handle(conn):
             conn.sendall(b"150 opening\r\n")
             data, _ = listener.accept()
             listener.close()
+            if secure:
+                data = tls_context.wrap_socket(data, server_side=True)
             try:
                 if verb == "MLSD":
                     if not arg:

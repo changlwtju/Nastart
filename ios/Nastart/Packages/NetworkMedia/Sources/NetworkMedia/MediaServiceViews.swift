@@ -128,8 +128,16 @@ struct NetworkMediaServicesSection: View {
 
 private func productSummary(_ product: MediaServiceProduct, candidates: [MediaServiceCandidate]) -> String {
     if candidates.contains(where: \.hasSavedLogin) { return networkL("已有保存的连接") }
-    if !candidates.isEmpty { return networkL("已发现服务线索") + (product == .jellyfin ? "" : networkL(" · 原生接入待完成")) }
-    return networkL("尚未发现") + (product == .jellyfin ? networkL(" · 可从影音媒体库连接") : networkL(" · 原生接入待完成"))
+    if !candidates.isEmpty { return networkL("已发现服务线索") + (hasNativeLibrary(product) ? "" : networkL(" · 原生接入待完成")) }
+    return networkL("尚未发现") + (hasNativeLibrary(product) ? networkL(" · 可从影音媒体库连接") : networkL(" · 原生接入待完成"))
+}
+
+private func hasNativeLibrary(_ product: MediaServiceProduct) -> Bool {
+    #if os(iOS)
+    [.jellyfin, .emby, .plex, .audioStation, .navidrome, .subsonic].contains(product)
+    #else
+    [.jellyfin, .plex, .audioStation, .navidrome, .subsonic].contains(product)
+    #endif
 }
 
 private struct NetworkServiceProductView: View {
@@ -139,10 +147,22 @@ private struct NetworkServiceProductView: View {
     let context: NetworkMediaServicesContext
     var body: some View {
         NetworkContentPage(title: product.title) {
+            if product == .audioStation, let first = candidates.first,
+               let endpoint = first.endpoints.first?.url,
+               let destination = context.nativeDestination(first.id, endpoint) {
+                NetworkContentSection(title: "Audio Station 直通") {
+                    NavigationLink { destination } label: {
+                        NetworkActionLabel(title: "验证权限并打开 Audio Station", symbol: "hifispeaker.fill", subtitle: "支持 FLAC / ALAC / WAV 原流直通播放", semanticText: true)
+                    }.accessibilityIdentifier("network.service.audioStation.open")
+                }
+            }
             if candidates.isEmpty {
                 NetworkContentSection(title: "连接状态") {
                     Text("本轮尚未发现此服务。未广播或隐藏的服务仍可能存在。")
-                    Text(product == .jellyfin ? "可返回存储与媒体，从影音媒体库添加 Jellyfin 连接。" : "此版本尚未接入该服务的独立授权、媒体库浏览与播放。")
+                    Text(product == .jellyfin ? "可返回存储与媒体，从影音媒体库添加 Jellyfin 连接。"
+                        : product == .audioStation ? "可返回存储与媒体直接验证 NAS 上的 Audio Station，或安装群晖 Audio Station 套件后刷新。"
+                        : hasNativeLibrary(product) ? "可返回存储与媒体，从影音媒体库添加 Emby 连接。"
+                        : "此版本尚未接入该服务的独立授权、媒体库浏览与播放。")
                         .font(NetworkType.caption).foregroundStyle(.secondary)
                 }
             } else {
@@ -211,7 +231,24 @@ private struct NetworkMediaServiceDetail: View {
                         .accessibilityIdentifier("network.service.open")
                     Text("进入后验证此服务的登录状态；不会使用 NAS 密码代替媒体服务授权。")
                         .font(NetworkType.caption).foregroundStyle(.secondary)
-                } else if candidate.hint == .jellyfin {
+                } else if candidate.hint == .audioStation,
+                          let endpoint = (value.endpoint ?? candidate.endpoints.first)?.url,
+                          let destination = context.nativeDestination(candidate.id, endpoint) {
+                    NavigationLink { destination } label: { Text("验证 Audio Station 权限并打开") }
+                        .accessibilityIdentifier("network.service.open")
+                    Text("进入后将单独校验 SYNO.AudioStation.Info 接口及应用权限；未获权限不会直接放行。")
+                        .font(NetworkType.caption).foregroundStyle(.secondary)
+                } else if candidate.hint == .plex,
+                          !value.conflicts(with: candidate),
+                          let endpoint = (value.endpoint ?? candidate.endpoints.first)?.url,
+                          let destination = context.nativeDestination(candidate.id, endpoint) {
+                    NavigationLink { destination } label: {
+                        Text(candidate.hasSavedLogin ? "使用已有登录进入 Plex 媒体库" : "连接 Plex 媒体库")
+                    }
+                    .accessibilityIdentifier("network.service.open")
+                    Text("支持 plex.tv PIN 码授权或直接服务器令牌接入；不会复用 NAS 凭据。")
+                        .font(NetworkType.caption).foregroundStyle(.secondary)
+                } else if hasNativeLibrary(candidate.hint) {
                     Text("先返回来源页面确认服务身份，再连接媒体库。已有登录和资料仍保留。")
                 } else {
                     Text("此服务的原生媒体库浏览与播放尚未接入。识别到服务不代表已经支持播放。")

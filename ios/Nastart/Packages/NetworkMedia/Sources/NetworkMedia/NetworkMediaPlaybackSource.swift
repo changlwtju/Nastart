@@ -32,6 +32,7 @@ public struct NetworkMediaPlaybackSource: Sendable {
         let bytes: Int64
         if scope.ftpSecurity != nil { bytes = try FTPMediaResource(library: library, file: file, credential: nil).byteCount }
         else if scope.isSMB { bytes = try SMBMediaResource(library: library, file: file, credential: nil).byteCount }
+        else if scope.isSFTP { bytes = try SFTPMediaResource(library: library, file: file, credential: nil).byteCount }
         else { bytes = try WebDAVMediaResource(library: library, file: file).byteCount }
         try self.init(library: library, file: file, transport: .bridge(playbackURL),
                       title: title, bytes: bytes, origin: scope.baseURL)

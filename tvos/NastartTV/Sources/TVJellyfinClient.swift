@@ -120,7 +120,7 @@ struct TVJellyfinClient {
         let count = try JSONDecoder().decode(Count.self, from: await bounded.send(request)).TotalRecordCount
         return count.flatMap { $0 >= 0 ? $0 : nil }
     }
-    func items(parent: String?, search: String = "", start: Int = 0) async throws -> [TVMediaItem] {
+    func items(parent: String?, search: String = "", favoritesOnly: Bool = false, start: Int = 0) async throws -> [TVMediaItem] {
         guard let userID else { throw TVClientError.invalidResponse }
         var query = [URLQueryItem(name: "Fields", value: "Overview,UserData"),
                      URLQueryItem(name: "SortBy", value: "SortName"),
@@ -130,9 +130,24 @@ struct TVJellyfinClient {
         if !search.isEmpty {
             query += [.init(name: "SearchTerm", value: search), .init(name: "Recursive", value: "true"),
                       .init(name: "IncludeItemTypes", value: "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio")]
-        } else if let parent { query.append(.init(name: "ParentId", value: parent)) }
+        } else {
+            if let parent { query.append(.init(name: "ParentId", value: parent)) }
+            if favoritesOnly {
+                query += [.init(name: "Filters", value: "IsFavorite"),
+                          .init(name: "Recursive", value: "true"),
+                          .init(name: "IncludeItemTypes", value: "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio")]
+            }
+        }
         let data = try await send(request(["Users", userID, "Items"], query: query))
         return try JSONDecoder().decode(TVItemPage.self, from: data).Items
+    }
+    func setFavorite(_ id: String, isFavorite: Bool) async throws {
+        guard let userID else { throw TVClientError.invalidResponse }
+        _ = try await send(request(["Users", userID, "FavoriteItems", id], method: isFavorite ? "POST" : "DELETE"))
+    }
+    func setPlayed(_ id: String, isPlayed: Bool) async throws {
+        guard let userID else { throw TVClientError.invalidResponse }
+        _ = try await send(request(["Users", userID, "PlayedItems", id], method: isPlayed ? "POST" : "DELETE"))
     }
     func detail(_ id: String) async throws -> TVMediaItem {
         guard let userID else { throw TVClientError.invalidResponse }

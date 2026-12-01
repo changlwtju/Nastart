@@ -1,4 +1,5 @@
 import Foundation
+import NetworkMedia
 import Security
 import CryptoKit
 
@@ -62,5 +63,118 @@ enum TVAccountVault {
     }
     static func clearPassword(for account: TVAccount) throws {
         try clear(slot: passwordSlot(for: account))
+    }
+
+    private static func subsonicSlot(for endpoint: URL) -> String {
+        let canonical = ((try? MediaServiceEndpoint(endpoint))?.url ?? endpoint).absoluteString
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        return "subsonic.session." + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func saveSubsonicSession(_ session: SubsonicSession) throws {
+        try save(session, slot: subsonicSlot(for: session.endpoint))
+    }
+
+    static func loadSubsonicSession(endpoint: URL) -> SubsonicSession? {
+        guard let session = load(SubsonicSession.self, slot: subsonicSlot(for: endpoint)),
+              MediaServiceEndpoint.matches(session.endpoint, endpoint) else {
+            return nil
+        }
+        return session
+    }
+
+    static func hasSubsonicSession(endpoint: URL) -> Bool {
+        loadSubsonicSession(endpoint: endpoint) != nil
+    }
+
+    static func clearSubsonicSession(endpoint: URL) throws {
+        try clear(slot: subsonicSlot(for: endpoint))
+    }
+
+    @MainActor
+    static func plexClientIdentifier() -> String {
+        if let existing = load(String.self, slot: "plex.client-id"), !existing.isEmpty {
+            return existing
+        }
+        let generated = "nastart-tvos-" + UUID().uuidString.lowercased()
+        try? save(generated, slot: "plex.client-id")
+        return generated
+    }
+
+    static func savePlexAccountSession(_ session: PlexAccountSession) throws {
+        try save(session, slot: "plex.tv.account")
+    }
+
+    static func loadPlexAccountSession() -> PlexAccountSession? {
+        load(PlexAccountSession.self, slot: "plex.tv.account")
+    }
+
+    static func clearPlexAccountSession() throws {
+        try clear(slot: "plex.tv.account")
+    }
+
+    private static func plexServerSlot(for endpoint: URL) -> String {
+        let canonical = ((try? MediaServiceEndpoint(endpoint))?.url ?? endpoint).absoluteString
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        return "plex.server." + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func savePlexServerSession(_ session: PlexServerSession) throws {
+        try save(session, slot: plexServerSlot(for: session.endpoint))
+    }
+
+    static func loadPlexServerSession(endpoint: URL) -> PlexServerSession? {
+        guard let session = load(PlexServerSession.self, slot: plexServerSlot(for: endpoint)),
+              MediaServiceEndpoint.matches(session.endpoint, endpoint) else {
+            return nil
+        }
+        return session
+    }
+
+    static func hasPlexServerSession(endpoint: URL) -> Bool {
+        loadPlexServerSession(endpoint: endpoint) != nil
+    }
+
+    static func clearPlexServerSession(endpoint: URL) throws {
+        try clear(slot: plexServerSlot(for: endpoint))
+    }
+
+    @MainActor
+    static func embyDeviceIdentifier() -> String {
+        if let existing = load(String.self, slot: "emby.device-id"), !existing.isEmpty {
+            return existing
+        }
+        let generated = "nastart-tvos-emby-" + UUID().uuidString.lowercased()
+        try? save(generated, slot: "emby.device-id")
+        return generated
+    }
+
+    static func embySlot(for endpoint: URL) -> String {
+        let canonical = ((try? MediaServiceEndpoint(endpoint))?.url ?? endpoint).absoluteString
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
+        return "emby.session." + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func saveEmbySession(_ session: EmbySession) throws {
+        try save(session, slot: embySlot(for: session.endpoint))
+    }
+
+    static func loadEmbySession(endpoint: URL) -> EmbySession? {
+        guard let session = load(EmbySession.self, slot: embySlot(for: endpoint)),
+              MediaServiceEndpoint.matches(session.endpoint, endpoint) else {
+            return nil
+        }
+        return session
+    }
+
+    static func hasEmbySession(endpoint: URL) -> Bool {
+        loadEmbySession(endpoint: endpoint) != nil
+    }
+
+    static func clearEmbySession(endpoint: URL) throws {
+        try clear(slot: embySlot(for: endpoint))
     }
 }

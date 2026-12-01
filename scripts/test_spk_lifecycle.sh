@@ -52,6 +52,8 @@ def verify_dsm_project(temp, package, target, resource):
     data = package / "var"
     agent_data = data / "container-data"
     image = re.search(r'^    image: "([^"]+)"$', template, re.MULTILINE)[1]
+    version = image.rsplit(":", 1)[1]
+    rotates_codes = "spk-pairing-code" not in template
     socket_gid = command("docker", "run", "--rm", "--network", "none", "--entrypoint", "stat",
                          "-v", "/var/run/docker.sock:/var/run/docker.sock:ro",
                          image, "-c", "%g", "/var/run/docker.sock")
@@ -101,44 +103,66 @@ def verify_dsm_project(temp, package, target, resource):
                 context = ssl.create_default_context(cadata=cert)
                 url = f"https://{published}"
                 http, payload = request_json(url, "/healthz", context=context)
-                if http == 200 and payload.get("ok"):
-                    return url, context, hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
+                if http == 200 and payload == {"ok": True, "version": version}:
+                    return agent, url, context, hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
             except (OSError, RuntimeError, URLError):
                 sleep(1)
         raise RuntimeError("DSM project did not become healthy over HTTPS")
 
     def retained_state():
-        return {name: hashlib.sha256((agent_data / name).read_bytes()).hexdigest() for name in
-                ("agent-id", "pairing-token", "pairing-code-digest", "spk-pairing-code",
-                 "tls-cert.pem", "tls-key.pem")}
+        pairing_files = ("pairing-tokens.json",) if rotates_codes else (
+            "pairing-token", "pairing-code-digest", "spk-pairing-code",
+        )
+        return {name: hashlib.sha256((agent_data / name).read_bytes()).hexdigest()
+                for name in ("agent-id", "tls-cert.pem", "tls-key.pem", *pairing_files)}
+
+    def startup_code(agent):
+        codes = re.findall(r"^One-time pairing code: ([0-9]{6})$", command("docker", "logs", agent), re.MULTILINE)
+        require(bool(codes), "Agent startup did not log a six-digit pairing code")
+        return codes[-1]
 
     try:
         install("INSTALL")
-        url, context, fingerprint = connect()
+        agent, url, context, fingerprint = connect()
         require(stat.S_IMODE(agent_data.stat().st_mode) == 0o700, "Agent data directory is not private")
-        code_file = agent_data / "spk-pairing-code"
-        code = code_file.read_text().strip()
-        require(re.fullmatch(r"[0-9]{6}", code) and stat.S_IMODE(code_file.stat().st_mode) == 0o600,
-                "expected a private one-time pairing code in the package data directory")
-        agent = compose("ps", "-q", "agent")
-        require(f"One-time pairing code: {code}" in command("docker", "logs", agent),
-                "first startup did not provide the one-time pairing code")
+        code = startup_code(agent)
+        if rotates_codes:
+            require(not (agent_data / "spk-pairing-code").exists(), "SPK persisted a plaintext code")
+            for name in ("pairing-tokens.json", "pairing-code-history.json"):
+                require(stat.S_IMODE((agent_data / name).stat().st_mode) == 0o600, f"{name} is not private")
+        else:
+            code_file = agent_data / "spk-pairing-code"
+            require(code_file.read_text().strip() == code and stat.S_IMODE(code_file.stat().st_mode) == 0o600,
+                    "expected a private one-time pairing code in the package data directory")
         http, paired = request_json(url, "/v1/pair", body={"code": code}, context=context)
         require(http == 200 and paired.get("token") and paired.get("providerHint") == "synology",
                 "fresh DSM project pairing failed")
-        token, identity = paired["token"], paired["agentId"]
+        tokens, identity = [paired["token"]], paired["agentId"]
+        seen_codes = {code}
         snapshot = retained_state()
 
         def verify_retained(phase):
-            url, context, live_fingerprint = connect()
-            http, handshake = request_json(url, "/v1/handshake", token=token, context=context)
-            require(http == 200 and handshake.get("agentId") == identity and
-                    handshake["certificate"]["fingerprintSha256"] == live_fingerprint == fingerprint and
-                    "docker.containers.read" in handshake["capabilities"],
-                    f"{phase}: Agent identity, certificate or Docker proxy changed")
+            _, url, context, live_fingerprint = connect()
+            for token in tokens:
+                http, handshake = request_json(url, "/v1/handshake", token=token, context=context)
+                require(http == 200 and handshake.get("agentId") == identity and
+                        handshake["certificate"]["fingerprintSha256"] == live_fingerprint == fingerprint and
+                        "docker.containers.read" in handshake["capabilities"],
+                        f"{phase}: Agent identity, certificate or Docker proxy changed")
             http, _ = request_json(url, "/v1/pair", body={"code": code}, context=context)
             require(http == 401 and retained_state() == snapshot, f"{phase}: pairing state changed")
             print(f"PASS {phase}: persistent identity, TLS, one-time pairing and filtered Docker proxy", flush=True)
+
+        def check_rotation(*, pair_this_start=False):
+            agent, url, context, _ = connect()
+            next_code = startup_code(agent)
+            require(next_code not in seen_codes, "restart reissued an old pairing code")
+            if pair_this_start:
+                http, paired = request_json(url, "/v1/pair", body={"code": next_code}, context=context)
+                require(http == 200 and bool(paired.get("token")), "logged pairing code didn't pair the second client")
+                tokens.append(paired["token"])
+                require(len(set(tokens)) == len(tokens), "clients received the same bearer token")
+            seen_codes.add(next_code)
 
         verify_retained("worker install")
         command(package / "scripts" / "start-stop-status", "stop", env=env)
@@ -146,12 +170,18 @@ def verify_dsm_project(temp, package, target, resource):
         require(not compose("ps", "-q", "agent"), "worker stop left the Agent running")
         compose("start")
         verify_retained("worker stop and restart")
+        if rotates_codes:
+            check_rotation(pair_this_start=True)
+            snapshot = retained_state()
+            verify_retained("worker second pairing with both tokens")
         for phase in ("UPGRADE", "INSTALL"):
             compose("down", "--volumes")
             compose_file.unlink()
             require(retained_state() == snapshot, "project removal changed the DSM data directory")
             install(phase)
             verify_retained("worker upgrade" if phase == "UPGRADE" else "worker uninstall and reinstall")
+            if rotates_codes:
+                check_rotation()
     finally:
         if compose_file.exists():
             compose("down", "--volumes")

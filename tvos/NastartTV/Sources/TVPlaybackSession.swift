@@ -15,9 +15,14 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
     @Published private(set) var subtitles: [Track] = []
     @Published private(set) var selectedAudio = -1
     @Published private(set) var selectedSubtitle = -1
-    @Published var fillsScreen = false
+    @Published var pictureMode: VideoPictureMode = .fit
+    var fillsScreen: Bool {
+        get { pictureMode == .fill }
+        set { pictureMode = newValue ? .fill : .fit }
+    }
     private weak var player: AVPlayer?
     private var observer: Any?
+    private var endObserver: Any?
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
     private var observedItem: AVPlayerItem?
@@ -60,11 +65,25 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self, weak player] notification in
+            guard let item = notification.object as? AVPlayerItem else { return }
+            Task { @MainActor [weak self, weak player] in
+                guard let self, let player, player.currentItem === item else { return }
+                if PlaybackSleepTimer.shared.handleCurrentItemCompleted() {
+                    self.wantsPlayback = false
+                }
+            }
+        }
         refresh()
     }
     func detach() {
         if let observer { player?.removeTimeObserver(observer) }
-        observer = nil; player = nil; observedItem = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        observer = nil; endObserver = nil; player = nil; observedItem = nil
         seekState.invalidate()
         audioGroup = nil; subtitleGroup = nil
     }

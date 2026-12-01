@@ -1,33 +1,108 @@
-#if os(iOS) || os(tvOS)
-import SwiftUI
+import Foundation
 import Security
 
 /// This device only, never synchronised, never in the media index or a log.
 enum TMDBCredentialVault {
-    private static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "Nastart") + ".tmdb",
-         kSecAttrAccount as String: "api-credential",
-         kSecAttrSynchronizable as String: false]
+    struct KeychainBackend {
+        var copyMatching: ([String: Any]) -> (status: OSStatus, result: Data?)
+        var update: ([String: Any], [String: Any]) -> OSStatus
+        var add: ([String: Any]) -> OSStatus
+        var delete: ([String: Any]) -> OSStatus
+
+        static let live = KeychainBackend(
+            copyMatching: { query in
+                var result: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &result)
+                return (status, result as? Data)
+            },
+            update: { query, attributes in
+                SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            },
+            add: { attributes in
+                SecItemAdd(attributes as CFDictionary, nil)
+            },
+            delete: { query in
+                SecItemDelete(query as CFDictionary)
+            }
+        )
     }
-    static func load() -> TMDBCredential? {
-        var attributes = query
-        attributes[kSecReturnData as String] = true
-        attributes[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(attributes as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let text = String(data: data, encoding: .utf8) else { return nil }
-        return TMDBCredential(text)
+
+    final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private let service: String
+        private let account: String
+        private let backend: KeychainBackend
+
+        init(
+            service: String = (Bundle.main.bundleIdentifier ?? "Nastart") + ".tmdb",
+            account: String = "api-credential",
+            backend: KeychainBackend = .live
+        ) {
+            self.service = service
+            self.account = account
+            self.backend = backend
+        }
+
+        private var query: [String: Any] {
+            [kSecClass as String: kSecClassGenericPassword,
+             kSecAttrService as String: service,
+             kSecAttrAccount as String: account,
+             kSecAttrSynchronizable as String: false]
+        }
+
+        func load() -> TMDBCredential? {
+            lock.withLock {
+                var attributes = query
+                attributes[kSecReturnData as String] = true
+                attributes[kSecMatchLimit as String] = kSecMatchLimitOne
+                let (status, data) = backend.copyMatching(attributes)
+                guard status == errSecSuccess,
+                      let data, let text = String(data: data, encoding: .utf8) else { return nil }
+                return TMDBCredential(text)
+            }
+        }
+
+        func save(_ credential: TMDBCredential) throws {
+            try lock.withLock {
+                let data = Data(credential.value.utf8)
+                let updateAttributes: [String: Any] = [
+                    kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                    kSecValueData as String: data
+                ]
+                let updateStatus = backend.update(query, updateAttributes)
+                if updateStatus == errSecSuccess { return }
+                guard updateStatus == errSecItemNotFound else { throw NetworkMediaError.localStore }
+
+                var attributes = query
+                attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                attributes[kSecValueData as String] = data
+                let addStatus = backend.add(attributes)
+                if addStatus == errSecDuplicateItem {
+                    guard backend.update(query, updateAttributes) == errSecSuccess else {
+                        throw NetworkMediaError.localStore
+                    }
+                    return
+                }
+                guard addStatus == errSecSuccess else { throw NetworkMediaError.localStore }
+            }
+        }
+
+        func remove() {
+            lock.withLock {
+                _ = backend.delete(query)
+            }
+        }
     }
-    static func save(_ credential: TMDBCredential) throws {
-        remove()
-        var attributes = query
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        attributes[kSecValueData as String] = Data(credential.value.utf8)
-        guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { throw NetworkMediaError.localStore }
-    }
-    static func remove() { SecItemDelete(query as CFDictionary) }
+
+    private static let shared = Store()
+
+    static func load() -> TMDBCredential? { shared.load() }
+    static func save(_ credential: TMDBCredential) throws { try shared.save(credential) }
+    static func remove() { shared.remove() }
 }
+
+#if os(iOS) || os(tvOS)
+import SwiftUI
 
 extension TMDBService {
     static let shared = TMDBService(

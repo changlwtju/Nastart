@@ -6,6 +6,7 @@ import SafariServices
 import AVFoundation
 import AVKit
 import CoreText
+import MediaPlayer
 import Network
 import CryptoKit
 import JellyfinAPI
@@ -197,22 +198,22 @@ struct LaunchpadView: View {
             }
         }
         if let session = connectionStore.dsmSession {
-            await dataStore.refreshDSM(session: session, useAgent: connectionStore.usesAgent)
+            await dataStore.refreshDSM(session: session, useAgent: connectionStore.usesAgent, force: true)
         } else {
             dataStore.refreshAll()
+            await dataStore.refreshServiceHealth()
         }
-        await dataStore.refreshServiceHealth()
     }
 
     @ViewBuilder
     private var launchpadContent: some View {
         switch selectedTheme {
         case .cleanGrid:
-            ProductLaunchpad(device: dataStore.device, services: launchpadServices, categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState, groupDefaultExpanded: isGroupExpandedByDefault)
+            ProductLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices, categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState, groupDefaultExpanded: isGroupExpandedByDefault)
         case .commandCenter:
-            CommandCenterLaunchpad(device: dataStore.device, services: launchpadServices, categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState, groupDefaultExpanded: isGroupExpandedByDefault)
+            CommandCenterLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices, categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState, groupDefaultExpanded: isGroupExpandedByDefault)
         case .glassDeck:
-            GlassDeckLaunchpad(device: dataStore.device, services: launchpadServices, categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState, groupDefaultExpanded: isGroupExpandedByDefault)
+            GlassDeckLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices, categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState, groupDefaultExpanded: isGroupExpandedByDefault)
         }
     }
 
@@ -833,7 +834,7 @@ struct BuiltInMediaPlayerView: View {
 
     var body: some View {
         if request.isAudioOnly {
-            DedicatedAudioPlayerView(request: request)
+            StandaloneAudioPlayerView(request: request).id(request.id)
         } else {
             videoPlayerBody
         }
@@ -1124,6 +1125,14 @@ struct BuiltInMediaPlayerView: View {
                 .tint(AppTheme.accent)
             } else {
                 switch request.source {
+                case .emby:
+                    Text("emby.error.playback")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .plex:
+                    Text("Plex 播放准备失败，请检查服务器连通或转码设置")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 case .jellyfin:
                     Text("jellyfin.player.retry_hint")
                         .font(.caption)
@@ -2173,6 +2182,8 @@ private final class VLCMediaPlayerSession: NSObject, ObservableObject, VLCMediaP
         let isPrivateHost = request.isPrivateNetworkRoute
             ?? NetworkHostClassifier.isPrivate(request.networkOriginURL.host)
         switch request.source {
+        case .emby, .plex:
+            return isPrivateHost ? 12_000_000_000 : 15_000_000_000
         case .jellyfin where request.fileExtensionHint == "m3u8" && hasAlternateTransport:
             return isPrivateHost ? 12_000_000_000 : 15_000_000_000
         case .jellyfin:
@@ -3554,6 +3565,8 @@ private final class VLCMediaPlayerSession: NSObject, ObservableObject, VLCMediaP
         let isPrivateHost = request.isPrivateNetworkRoute
             ?? NetworkHostClassifier.isPrivate(request.networkOriginURL.host)
         switch request.source {
+        case .emby, .plex:
+            return isPrivateHost ? 18 : 30
         case .jellyfin:
             if request.fileExtensionHint == "m3u8", hasAlternateTransport {
                 return isPrivateHost ? 12 : 10
@@ -3716,9 +3729,68 @@ private enum VLCPlayerPanel: String, Identifiable {
     var id: String { rawValue }
 }
 
-private enum VLCPlayerPanMode {
-    case seeking
-    case brightness
+private enum VideoGestureHUD: Equatable {
+    case brightness(Double)
+    case volume(Double)
+    case pictureMode(VideoPictureMode)
+}
+
+private struct PlaybackTopControlsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct PlaybackBottomControlsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+@MainActor
+private final class PlaybackSystemVolumeController: ObservableObject {
+    weak var volumeView: MPVolumeView?
+    weak var volumeSlider: UISlider?
+
+    var currentSystemVolume: Double {
+        let value = Double(AVAudioSession.sharedInstance().outputVolume)
+        return value.isFinite ? min(max(value, 0), 1) : 0.5
+    }
+
+    func applyVolume(_ normalized: Double) {
+        let clamped = Float(min(max(normalized.isFinite ? normalized : 0, 0), 1))
+        if volumeSlider == nil, let volumeView {
+            volumeSlider = volumeView.subviews.compactMap { $0 as? UISlider }.first
+        }
+        guard let slider = volumeSlider else { return }
+        slider.setValue(clamped, animated: false)
+        slider.sendActions(for: .touchUpInside)
+    }
+}
+
+private struct PlaybackSystemVolumeBridge: UIViewRepresentable {
+    let controller: PlaybackSystemVolumeController
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        attachSlider(in: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        attachSlider(in: uiView)
+    }
+
+    private func attachSlider(in volumeView: MPVolumeView) {
+        controller.volumeView = volumeView
+        if let slider = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
+            controller.volumeSlider = slider
+        }
+    }
 }
 
 private struct CJKSubtitleCue: Sendable {
@@ -3778,6 +3850,7 @@ final class CJKSubtitleOverlayModel: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var subtitleURL: URL?
     private var currentTime = 0.0
+    private var delaySeconds = 0.0
     private var cueCache: [URL: [CJKSubtitleCue]] = [:]
     private var cachedURLs: [URL] = []
 
@@ -3823,12 +3896,20 @@ final class CJKSubtitleOverlayModel: ObservableObject {
         applyCurrentTime()
     }
 
+    func setDelay(_ delay: Double) {
+        let normalized = PlaybackSubtitleDelayStore.clampedDelay(delay)
+        guard delaySeconds != normalized else { return }
+        delaySeconds = normalized
+        applyCurrentTime()
+    }
+
     private func applyCurrentTime() {
         guard !cues.isEmpty, currentTime.isFinite else {
             text = nil
             return
         }
-        text = cues.first(where: { currentTime >= $0.start && currentTime < $0.end })?.text
+        let effectiveTime = currentTime - delaySeconds
+        text = cues.first(where: { effectiveTime >= $0.start && effectiveTime < $0.end })?.text
     }
 
     private static func loadCues(from url: URL) async -> [CJKSubtitleCue] {
@@ -3913,19 +3994,42 @@ final class CJKSubtitleOverlayModel: ObservableObject {
 
 struct PlaybackSubtitleViewport<Content: View>: View {
     let videoSize: CGSize
-    var fillsScreen = false
+    let pictureMode: VideoPictureMode
     let screenBottomInset: CGFloat
     @ViewBuilder let content: (CGSize) -> Content
+    @ObservedObject private var subtitleAppearance = PlaybackSubtitleAppearanceStore.shared
+
+    init(videoSize: CGSize, fillsScreen: Bool, screenBottomInset: CGFloat,
+         @ViewBuilder content: @escaping (CGSize) -> Content) {
+        self.init(videoSize: videoSize, pictureMode: fillsScreen ? .fill : .fit,
+                  screenBottomInset: screenBottomInset, content: content)
+    }
+
+    init(videoSize: CGSize, pictureMode: VideoPictureMode = .fit, screenBottomInset: CGFloat,
+         @ViewBuilder content: @escaping (CGSize) -> Content) {
+        self.videoSize = videoSize
+        self.pictureMode = pictureMode
+        self.screenBottomInset = screenBottomInset
+        self.content = content
+    }
 
     var body: some View {
         GeometryReader { geometry in
             if let rect = PlaybackSubtitleViewportPolicy.videoRect(viewport: geometry.size,
-                video: videoSize, fillsScreen: fillsScreen) {
-                let inset = PlaybackSubtitleViewportPolicy.bottomInset(viewport: geometry.size,
+                video: videoSize, pictureMode: pictureMode.subtitlePictureMode) {
+                let baseInset = PlaybackSubtitleViewportPolicy.bottomInset(viewport: geometry.size,
                     videoRect: rect, screenBottomInset: screenBottomInset)
+                let inset = PlaybackSubtitleLayoutPolicy.resolvedBottomInset(
+                    baseInset: baseInset,
+                    videoRect: rect,
+                    verticalOffsetFraction: subtitleAppearance.appearance.verticalOffsetFraction
+                )
+                let pointSize = PlaybackSubtitleLayoutPolicy.scaledPointSize(
+                    baseSize: PlaybackSubtitleViewportPolicy.textPointSize(videoRect: rect),
+                    preset: subtitleAppearance.appearance.scalePreset
+                )
                 content(rect.size)
-                    .environment(\.playbackSubtitleTextPointSize,
-                        PlaybackSubtitleViewportPolicy.textPointSize(videoRect: rect))
+                    .environment(\.playbackSubtitleTextPointSize, pointSize)
                     .padding(.bottom, inset)
                     .frame(width: rect.width, height: rect.height, alignment: .bottom)
                     .position(x: rect.midX, y: rect.midY)
@@ -4033,7 +4137,9 @@ protocol PlaybackUIEngineSession: ObservableObject {
     var subtitleVideoSize: CGSize { get }
     var supportsPictureMode: Bool { get }
     var fillsScreen: Bool { get }
+    var pictureMode: VideoPictureMode { get }
     func setFillsScreen(_ fills: Bool)
+    func setPictureMode(_ mode: VideoPictureMode)
     func play()
     func stop()
     func togglePlayback()
@@ -4045,7 +4151,9 @@ protocol PlaybackUIEngineSession: ObservableObject {
     func selectAudio(_ track: PlaybackUITrack)
     func selectSubtitle(_ track: PlaybackUITrack)
     func selectExternalSubtitle(_ url: URL?) -> Bool
+    func setSubtitleDelay(_ delaySeconds: Double)
     func pauseForExternalHandoff()
+    func pauseForSleepTimer()
     func runtimeState(orientationMode: PlayerOrientationMode) -> MediaPlaybackRuntimeState
     func failIfStillLoading()
     func initialLoadGraceNanosecondsIfNeeded() -> UInt64
@@ -4059,7 +4167,11 @@ extension PlaybackUIEngineSession {
     var subtitleVideoSize: CGSize { .zero }
     var supportsPictureMode: Bool { false }
     var fillsScreen: Bool { false }
+    var pictureMode: VideoPictureMode { fillsScreen ? .fill : .fit }
     func setFillsScreen(_ fills: Bool) {}
+    func setPictureMode(_ mode: VideoPictureMode) { setFillsScreen(mode == .fill) }
+    func setSubtitleDelay(_ delaySeconds: Double) {}
+    func pauseForSleepTimer() { pauseForExternalHandoff() }
 }
 
 @MainActor
@@ -4316,6 +4428,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     let qualityChange: ((String, MediaPlaybackRuntimeState) -> Void)?
     let previousEpisode: (() -> Void)?
     let nextEpisode: (() -> Void)?
+    let folderControls: FolderTransportControls?
     let openExternal: () -> Void
     @ObservedObject private var session: Session
     private let surface: () -> Surface
@@ -4330,17 +4443,34 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     @State private var controlsRevision = 0
     @State private var gestureStartPosition: Double?
     @State private var gestureTargetPosition: Double?
-    @State private var panMode: VLCPlayerPanMode?
-    @State private var brightnessGestureStart: CGFloat?
-    @State private var displayBrightness: CGFloat
-    @State private var brightnessHUDVisible = false
-    @State private var brightnessHUDRevision = 0
+    @State private var panMode: VideoPanMode?
+    @State private var dragRejected = false
+    @State private var topControlsHeight: CGFloat = 88
+    @State private var bottomControlsHeight: CGFloat = 128
+    @State private var brightnessGestureStart: Double?
+    @State private var volumeGestureStart: Double?
+    @State private var displayBrightness: Double
+    @State private var displayVolume: Double
+    @State private var activeHUD: VideoGestureHUD?
+    @State private var hudVisible = false
+    @State private var hudRevision = 0
+    @State private var doubleTapZone: VideoDoubleTapZone?
+    @State private var doubleTapDeltaSeconds = 0
+    @State private var doubleTapLastAt: TimeInterval?
+    @State private var doubleTapPendingTargetSeconds: Double?
+    @State private var doubleTapHUDRevision = 0
+    @StateObject private var volumeController = PlaybackSystemVolumeController()
     @State private var activePanel: VLCPlayerPanel?
     @State private var orientationMode: PlayerOrientationMode
     @State private var selectedSourceAudioTrackID: Int?
     @State private var selectedSourceSubtitleTrackID: Int?
     @State private var showPiPUnavailableHint = false
+    @State private var sleepTimerOwner = UUID()
     @StateObject private var subtitleOverlayModel: CJKSubtitleOverlayModel
+    @ObservedObject private var subtitleAppearance = PlaybackSubtitleAppearanceStore.shared
+    @ObservedObject private var subtitleDelayStore = PlaybackSubtitleDelayStore.shared
+    @State private var subtitleDelaySeconds: Double = 0
+    @State private var subtitlePanelTab: SubtitlePanelTab = .tracks
 
     init(
         request: MediaPlaybackRequest,
@@ -4355,12 +4485,14 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         qualityChange: ((String, MediaPlaybackRuntimeState) -> Void)?,
         previousEpisode: (() -> Void)? = nil,
         nextEpisode: (() -> Void)? = nil,
+        folderControls: FolderTransportControls? = nil,
         downloadStatus: PlaybackDownloadStatus? = nil,
         openExternal: @escaping () -> Void,
         @ViewBuilder surface: @escaping () -> Surface
     ) {
         self.previousEpisode = previousEpisode
         self.nextEpisode = nextEpisode
+        self.folderControls = folderControls
         externalDownloadStatus = downloadStatus
         self.request = request
         self.close = close
@@ -4375,7 +4507,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         _session = ObservedObject(wrappedValue: session)
         self.surface = surface
         _orientationMode = State(initialValue: request.initialOrientationMode)
-        _displayBrightness = State(initialValue: UIScreen.main.brightness)
+        _displayBrightness = State(initialValue: Double(UIScreen.main.brightness))
+        _displayVolume = State(initialValue: Double(AVAudioSession.sharedInstance().outputVolume))
         _selectedSourceAudioTrackID = State(initialValue: request.selectedSourceAudioTrackID)
         _selectedSourceSubtitleTrackID = State(
             initialValue: request.selectedSourceSubtitleTrackID
@@ -4403,7 +4536,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 // target's text over that frame before engine completion.
                 if subtitleOverlayModel.isEnabled && !session.hasPendingSeek {
                     PlaybackSubtitleViewport(videoSize: session.subtitleVideoSize,
-                        fillsScreen: session.fillsScreen,
+                        pictureMode: session.pictureMode,
                         screenBottomInset: PlaybackSubtitleScreenEdgePolicy.bottomInset(
                             safeAreaBottom: proxy.safeAreaInsets.bottom)) { _ in
                         CJKSubtitleOverlay(model: subtitleOverlayModel)
@@ -4412,6 +4545,12 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     .ignoresSafeArea()
                     .transaction { $0.animation = nil }
                 }
+
+                PlaybackSystemVolumeBridge(controller: volumeController)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
                 Rectangle()
                     .fill(Color.black.opacity(0.001))
@@ -4422,11 +4561,18 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     .accessibilityAction {
                         toggleControls()
                     }
-                    .onTapGesture(count: 2) {
-                        session.togglePlayback()
-                        revealControls()
-                    }
-                    .onTapGesture { toggleControls() }
+                    .gesture(
+                        SpatialTapGesture(count: 2)
+                            .onEnded { value in
+                                handleDoubleTap(at: value.location, playerSize: proxy.size)
+                            }
+                            .exclusively(before:
+                                SpatialTapGesture(count: 1)
+                                    .onEnded { _ in
+                                        toggleControls()
+                                    }
+                            )
+                    )
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 18)
                             .onChanged { value in
@@ -4438,18 +4584,26 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     )
                     .allowsHitTesting(!controlsLocked)
 
-                if brightnessHUDVisible {
-                    VStack(spacing: 8) {
-                        Image(systemName: "sun.max.fill")
-                            .font(.title2)
-                        Text("\(Int((displayBrightness * 100).rounded()))%")
+                if let zone = doubleTapZone, doubleTapDeltaSeconds != 0 {
+                    doubleTapFeedbackView(zone: zone, deltaSeconds: doubleTapDeltaSeconds, playerSize: proxy.size)
+                }
+
+                if panMode == .seeking, let targetPosition = gestureTargetPosition, session.durationSeconds > 0 {
+                    let targetSeconds = session.durationSeconds * targetPosition
+                    VStack(spacing: 4) {
+                        Text("\(Self.formatPlayerTime(targetSeconds)) / \(session.durationText)")
                             .font(.subheadline.monospacedDigit().weight(.semibold))
                     }
                     .foregroundStyle(.white)
-                    .frame(width: 92, height: 82)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
                     .allowsHitTesting(false)
                     .transition(.opacity)
+                }
+
+                if hudVisible, let activeHUD {
+                    gestureHUDView(activeHUD)
                 }
 
                 if controlsLocked {
@@ -4470,10 +4624,22 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
                 if controlsVisible && !controlsLocked {
                     VStack(spacing: 0) {
-                        PlaybackStatusBar(request: request, downloadStatus: downloadStatus)
-                        topControls
+                        VStack(spacing: 0) {
+                            PlaybackStatusBar(request: request, downloadStatus: downloadStatus)
+                            topControls
+                        }
+                        .background {
+                            GeometryReader { barProxy in
+                                Color.clear.preference(key: PlaybackTopControlsHeightKey.self, value: barProxy.size.height)
+                            }
+                        }
                         Spacer()
                         playbackControls(isLandscape: landscapeLayout)
+                            .background {
+                                GeometryReader { barProxy in
+                                    Color.clear.preference(key: PlaybackBottomControlsHeightKey.self, value: barProxy.size.height)
+                                }
+                            }
                     }
                     .transition(.opacity)
                 }
@@ -4555,22 +4721,43 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
         }
         .statusBarHidden(true)
+        .onPreferenceChange(PlaybackTopControlsHeightKey.self) { height in
+            if height > 0 { topControlsHeight = height }
+        }
+        .onPreferenceChange(PlaybackBottomControlsHeightKey.self) { height in
+            if height > 0 { bottomControlsHeight = height }
+        }
         .task(id: request.id) {
             if externalDownloadStatus == nil {
                 await localDownloadStatus.follow(session, request: request)
             }
         }
         .onAppear {
-            displayBrightness = UIScreen.main.brightness
+            displayBrightness = Double(UIScreen.main.brightness)
+            displayVolume = volumeController.currentSystemVolume
             if !didInitializeSubtitleOverlay {
                 didInitializeSubtitleOverlay = true
                 subtitleOverlayModel.setURL(resolvedOverlaySubtitleURL)
             }
+            applyVideoSubtitleDelay(subtitleDelayStore.delay(forVideoKey: subtitleDelayVideoKey))
             session.play()
             revealControls()
+            PlaybackSleepTimer.shared.registerPauseHandler(owner: sleepTimerOwner) { [weak session] in
+                session?.pauseForSleepTimer()
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
         }
         .onDisappear {
+            PlaybackSleepTimer.shared.clearPauseHandler(owner: sleepTimerOwner)
             session.stop()
+        }
+        .onChange(of: subtitleDelayVideoKey) { key in
+            applyVideoSubtitleDelay(subtitleDelayStore.delay(forVideoKey: key))
+        }
+        .onChange(of: session.hasStartedPlayback) { started in
+            if started {
+                session.setSubtitleDelay(subtitleDelaySeconds)
+            }
         }
         .onChange(of: session.currentTimeSeconds) { seconds in
             subtitleOverlayModel.update(time: seconds)
@@ -4578,6 +4765,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         .onChange(of: sourceTrackChangeInProgress) { inProgress in
             guard !inProgress else { return }
             let state = session.runtimeState(orientationMode: orientationMode)
+            subtitleOverlayModel.setDelay(subtitleDelaySeconds)
+            session.setSubtitleDelay(subtitleDelaySeconds)
             if session.usesSourceTrackSelectionForRuntimeState, state.subtitleSelectionKnown {
                 // A native selection can invalidate an automatic candidate
                 // without rebuilding the request. Restore the live renderer's
@@ -4600,6 +4789,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             subtitleOverlayModel.update(time: session.currentTimeSeconds)
         }
         .onChange(of: resolvedOverlaySubtitleURL) { url in
+            subtitleOverlayModel.setDelay(subtitleDelaySeconds)
             subtitleOverlayModel.setURL(url)
             subtitleOverlayModel.update(time: session.currentTimeSeconds)
         }
@@ -4642,12 +4832,22 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 controlsVisible = false
             }
         }
-        .task(id: brightnessHUDRevision) {
-            guard brightnessHUDVisible, panMode == nil else { return }
+        .task(id: hudRevision) {
+            guard hudVisible, panMode == nil else { return }
             try? await Task.sleep(nanoseconds: 900_000_000)
             guard !Task.isCancelled, panMode == nil else { return }
             withAnimation(.easeInOut(duration: 0.2)) {
-                brightnessHUDVisible = false
+                hudVisible = false
+            }
+        }
+        .task(id: doubleTapHUDRevision) {
+            guard doubleTapDeltaSeconds != 0 else { return }
+            try? await Task.sleep(nanoseconds: 850_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                doubleTapZone = nil
+                doubleTapDeltaSeconds = 0
+                doubleTapPendingTargetSeconds = nil
             }
         }
         .alert("player.picture_in_picture", isPresented: $showPiPUnavailableHint) {
@@ -4665,11 +4865,16 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 action: close
             )
 
-            Text(request.title.isEmpty ? NSLocalizedString("player.title", comment: "") : request.title)
+            let title = folderControls?.title ?? request.title
+            Text(title.isEmpty ? NSLocalizedString("player.title", comment: "") : title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
+
+            VideoSleepTimerBadge {
+                presentPanel(.settings)
+            }
 
             playerChromeButton(
                 systemImage: session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -4709,111 +4914,38 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     }
 
     private func playbackControls(isLandscape: Bool) -> some View {
-        VStack(spacing: isLandscape ? 6 : 10) {
-            PlaybackSeekBar(session: session, canSeek: canSeek, playbackTraceID: request.playbackTraceID,
-                commit: commitSeek, editingChanged: { revealControls() })
-
-
-            HStack(spacing: isLandscape ? 24 : 8) {
-                controlButton(
-                    systemImage: request.episodeNavigationLoader != nil ? "backward.end.fill" : PlaybackControlDesign.backwardSymbol,
-                    accessibilityKey: request.episodeNavigationLoader != nil ? "player.episode.previous" : "player.seek_backward"
-                ) {
-                    if request.episodeNavigationLoader != nil { previousEpisode?() }
-                    else { jump(by: -PlaybackControlDesign.seekStep) }
-                    revealControls()
-                }
-                .disabled(request.episodeNavigationLoader != nil && previousEpisode == nil)
-                .opacity(request.episodeNavigationLoader != nil && previousEpisode == nil ? 0.35 : 1)
-
-                controlButton(
-                    systemImage: session.isPlaying ? "pause.fill" : "play.fill",
-                    accessibilityKey: session.isPlaying ? "player.pause" : "player.play",
-                    emphasized: true
-                ) {
-                    session.togglePlayback()
-                    revealControls()
-                }
-
-                controlButton(
-                    systemImage: request.episodeNavigationLoader != nil ? "forward.end.fill" : PlaybackControlDesign.forwardSymbol,
-                    accessibilityKey: request.episodeNavigationLoader != nil ? "player.episode.next" : "player.seek_forward"
-                ) {
-                    if request.episodeNavigationLoader != nil { nextEpisode?() }
-                    else { jump(by: PlaybackControlDesign.seekStep) }
-                    revealControls()
-                }
-                .disabled(request.episodeNavigationLoader != nil && nextEpisode == nil)
-                .opacity(request.episodeNavigationLoader != nil && nextEpisode == nil ? 0.35 : 1)
-
-                Spacer(minLength: 4)
-
-                Button {
-                    presentPanel(.audio)
-                } label: {
-                    Image(systemName: "waveform")
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(availableAudioTrackCount <= 1)
-                .accessibilityLabel(Text("player.audio_tracks"))
-                .accessibilityIdentifier("playback.audioMenu")
-                .accessibilityValue(audioTrackOptions.first { $0.id == currentAudioTrackID }?.name ?? String(localized: "未选择"))
-
-                Button {
-                    presentPanel(.subtitles)
-                } label: {
-                    Image(systemName: hasSelectedSubtitle ? "captions.bubble.fill" : "captions.bubble")
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(availableSubtitleTrackCount == 0)
-                .accessibilityLabel(Text("player.subtitles"))
-                .accessibilityIdentifier("playback.subtitleMenu")
-
-                if qualityChange != nil, !request.qualityOptions.isEmpty {
-                    Button {
-                        presentPanel(.quality)
-                    } label: {
-                        Image(systemName: "4k.tv")
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("player.quality"))
-                }
-
-                if showsPictureInPictureControl {
-                    Button {
-                        if let useSystemPlayer {
-                            useSystemPlayer(
-                                runtimeStateForSourceChange(),
-                                true
-                            )
-                        } else {
-                            showPiPUnavailableHint = true
-                        }
-                    } label: {
-                        Image(systemName: "pip.enter")
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(useSystemPlayer == nil ? .white.opacity(0.45) : .white)
-                    .accessibilityLabel(Text("player.picture_in_picture"))
-                }
-
-                controlButton(
-                    systemImage: isLandscape
-                        ? "arrow.down.right.and.arrow.up.left"
-                        : "arrow.up.left.and.arrow.down.right",
-                    accessibilityKey: isLandscape ? "player.exit_fullscreen" : "player.fullscreen"
-                ) {
-                    let mode: PlayerOrientationMode = isLandscape ? .portrait : .landscape
-                    orientationMode = mode
-                    PlayerOrientationController.applyPlayerOrientationMode(mode)
-                    revealControls()
-                }
+        let fileControls = request.episodeNavigationLoader == nil ? folderControls : nil
+        return VStack(spacing: isLandscape ? 6 : 10) {
+            HStack(spacing: 12) {
+                if fileControls != nil { seekStepButton(forward: false) }
+                PlaybackSeekBar(session: session, canSeek: canSeek, playbackTraceID: request.playbackTraceID,
+                    commit: commitSeek, editingChanged: { revealControls() })
+                if fileControls != nil { seekStepButton(forward: true) }
             }
-            .font(.title3)
+
+            if let fileControls {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 24) {
+                        FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
+                        HStack(spacing: 8) { playbackUtilityButtons(isLandscape: isLandscape) }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: 4) {
+                        FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
+                        HStack(spacing: 8) { playbackUtilityButtons(isLandscape: isLandscape) }
+                    }
+                }
+                .font(.title3)
+            } else {
+                HStack(spacing: isLandscape ? 24 : 8) {
+                    seekStepButton(forward: false)
+                    playPauseButton
+                    seekStepButton(forward: true)
+                    Spacer(minLength: 4)
+                    playbackUtilityButtons(isLandscape: isLandscape)
+                }
+                .font(.title3)
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, isLandscape ? 28 : 18)
@@ -4827,6 +4959,116 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             )
             .ignoresSafeArea(edges: .bottom)
         )
+    }
+
+    private var playPauseButton: some View {
+        controlButton(
+            systemImage: session.isPlaying ? "pause.fill" : "play.fill",
+            accessibilityKey: session.isPlaying ? "player.pause" : "player.play",
+            emphasized: true
+        ) {
+            session.togglePlayback()
+            revealControls()
+        }
+    }
+
+    private func seekStepButton(forward: Bool) -> some View {
+        let usesEpisodeNavigation = request.episodeNavigationLoader != nil
+        let episode = forward ? nextEpisode : previousEpisode
+        return controlButton(
+            systemImage: usesEpisodeNavigation ? (forward ? "forward.end.fill" : "backward.end.fill")
+                : (forward ? PlaybackControlDesign.forwardSymbol : PlaybackControlDesign.backwardSymbol),
+            accessibilityKey: usesEpisodeNavigation ? (forward ? "player.episode.next" : "player.episode.previous")
+                : (forward ? "player.seek_forward" : "player.seek_backward")
+        ) {
+            if usesEpisodeNavigation { episode?() }
+            else { jump(by: forward ? PlaybackControlDesign.seekStep : -PlaybackControlDesign.seekStep) }
+            revealControls()
+        }
+        .disabled(usesEpisodeNavigation && episode == nil)
+        .opacity(usesEpisodeNavigation && episode == nil ? 0.35 : 1)
+    }
+
+    @ViewBuilder private func playbackUtilityButtons(isLandscape: Bool) -> some View {
+        Button {
+            presentPanel(.audio)
+        } label: {
+            Image(systemName: "waveform")
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .disabled(availableAudioTrackCount <= 1)
+        .accessibilityLabel(Text("player.audio_tracks"))
+        .accessibilityIdentifier("playback.audioMenu")
+        .accessibilityValue(audioTrackOptions.first { $0.id == currentAudioTrackID }?.name ?? String(localized: "未选择"))
+
+        Button {
+            presentPanel(.subtitles)
+        } label: {
+            Image(systemName: hasSelectedSubtitle ? "captions.bubble.fill" : "captions.bubble")
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .disabled(availableSubtitleTrackCount == 0)
+        .accessibilityLabel(Text("player.subtitles"))
+        .accessibilityIdentifier("playback.subtitleMenu")
+
+        if qualityChange != nil, !request.qualityOptions.isEmpty {
+            Button {
+                presentPanel(.quality)
+            } label: {
+                Image(systemName: "4k.tv")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("player.quality"))
+        }
+
+        if showsPictureInPictureControl {
+            Button {
+                if let useSystemPlayer {
+                    useSystemPlayer(
+                        runtimeStateForSourceChange(),
+                        true
+                    )
+                } else {
+                    showPiPUnavailableHint = true
+                }
+            } label: {
+                Image(systemName: "pip.enter")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(useSystemPlayer == nil ? .white.opacity(0.45) : .white)
+            .accessibilityLabel(Text("player.picture_in_picture"))
+        }
+
+        if session.supportsPictureMode, isLandscape {
+            Button {
+                let nextMode = session.pictureMode.next()
+                applyPictureMode(nextMode)
+                revealControls()
+            } label: {
+                Image(systemName: session.pictureMode.systemImage)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("player.picture_mode"))
+            .accessibilityValue(Text(LocalizedStringKey(session.pictureMode.localizationKey)))
+            .accessibilityIdentifier("playback.pictureMode.cycle")
+        }
+
+        controlButton(
+            systemImage: isLandscape
+                ? "arrow.down.right.and.arrow.up.left"
+                : "arrow.up.left.and.arrow.down.right",
+            accessibilityKey: isLandscape ? "player.exit_fullscreen" : "player.fullscreen"
+        ) {
+            let mode: PlayerOrientationMode = isLandscape ? .portrait : .landscape
+            orientationMode = mode
+            PlayerOrientationController.applyPlayerOrientationMode(mode)
+            revealControls()
+        }
     }
 
     private func playerPanel(
@@ -4859,7 +5101,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         }
         .foregroundStyle(.primary)
         .frame(maxWidth: isLandscape ? 360 : 420)
-        .frame(maxHeight: isLandscape ? 270 : 360)
+        .frame(maxHeight: isLandscape ? 276 : 366)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
@@ -4906,67 +5148,70 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 }
             }
         case .subtitles:
-            if let sourceTrackChange {
-                trackList(
-                    tracks: [VLCPlayerTrackOption(
-                        id: -1,
-                        name: NSLocalizedString("player.subtitles.off", comment: "")
-                    )] + request.sourceSubtitleTracks.map {
-                        VLCPlayerTrackOption(id: Int32(clamping: $0.id), name: $0.name)
-                    },
-                    selectedID: Int32(clamping: selectedSourceSubtitleTrackID ?? -1)
-                ) { id in
-                    guard acceptsTrackAndSeek() else { return }
-                    let sourceID = id < 0 ? nil : Int(id)
-                    let sourceTrack = sourceID.flatMap { selectedID in
-                        request.sourceSubtitleTracks.first { $0.id == selectedID }
-                    }
-                    // A checked burn-in/image selection that is already in
-                    // the committed request does not need another HLS warmup.
-                    // Keep automatic nil selection distinct from explicit Off,
-                    // and allow retry when the requested track never committed.
-                    if sourceTrack?.externalURL == nil,
-                       sourceID == selectedSourceSubtitleTrackID,
-                       sourceID == request.selectedSourceSubtitleTrackID,
-                       sourceID != nil || request.greenfieldSubtitlesDisabled {
-                        dismissPanel()
-                        return
-                    }
-                    selectedSourceSubtitleTrackID = sourceID
-                    if let externalURL = sourceTrack?.externalURL,
-                       !sourceTrackChangeInProgress,
-                       request.externalSubtitleURL != nil || request.greenfieldSubtitlesDisabled {
-                        // A sidecar or explicitly subtitle-free stream can keep
-                        // its video session when only the text track changes.
-                        subtitleOverlayModel.setURL(externalURL)
-                        _ = session.selectExternalSubtitle(externalURL)
-                    } else {
-                        // The committed video may already contain burned-in
-                        // subtitles. Prepare a clean source before adding text;
-                        // a native direct-play renderer can switch in place in
-                        // sourceTrackChange without a new stream.
-                        if sourceTrack?.externalURL == nil {
-                            subtitleOverlayModel.setURL(nil)
+            VStack(spacing: 0) {
+                subtitlePanelTabBar
+                Divider()
+                if subtitlePanelTab == .tracks {
+                    ScrollView {
+                        if let sourceTrackChange {
+                            trackRows(
+                                tracks: [VLCPlayerTrackOption(
+                                    id: -1,
+                                    name: NSLocalizedString("player.subtitles.off", comment: "")
+                                )] + request.sourceSubtitleTracks.map {
+                                    VLCPlayerTrackOption(id: Int32(clamping: $0.id), name: $0.name)
+                                },
+                                selectedID: Int32(clamping: selectedSourceSubtitleTrackID ?? -1)
+                            ) { id in
+                                guard acceptsTrackAndSeek() else { return }
+                                let sourceID = id < 0 ? nil : Int(id)
+                                let sourceTrack = sourceID.flatMap { selectedID in
+                                    request.sourceSubtitleTracks.first { $0.id == selectedID }
+                                }
+                                if sourceTrack?.externalURL == nil,
+                                   sourceID == selectedSourceSubtitleTrackID,
+                                   sourceID == request.selectedSourceSubtitleTrackID,
+                                   sourceID != nil || request.greenfieldSubtitlesDisabled {
+                                    dismissPanel()
+                                    return
+                                }
+                                selectedSourceSubtitleTrackID = sourceID
+                                if let externalURL = sourceTrack?.externalURL,
+                                   !sourceTrackChangeInProgress,
+                                   request.externalSubtitleURL != nil || request.greenfieldSubtitlesDisabled {
+                                    subtitleOverlayModel.setDelay(subtitleDelaySeconds)
+                                    subtitleOverlayModel.setURL(externalURL)
+                                    _ = session.selectExternalSubtitle(externalURL)
+                                    session.setSubtitleDelay(subtitleDelaySeconds)
+                                } else {
+                                    if sourceTrack?.externalURL == nil {
+                                        subtitleOverlayModel.setURL(nil)
+                                    }
+                                    sourceTrackChange(
+                                        selectedSourceAudioTrackID,
+                                        sourceID,
+                                        runtimeStateForSourceChange()
+                                    )
+                                }
+                                dismissPanel()
+                            }
+                        } else {
+                            trackRows(
+                                tracks: session.subtitleTracks.map {
+                                    VLCPlayerTrackOption(id: $0.id, name: $0.name)
+                                },
+                                selectedID: session.selectedSubtitleTrackID
+                            ) { id in
+                                guard acceptsTrackAndSeek() else { return }
+                                guard let track = session.subtitleTracks.first(where: { $0.id == id }) else { return }
+                                session.selectSubtitle(track)
+                                session.setSubtitleDelay(subtitleDelaySeconds)
+                                dismissPanel()
+                            }
                         }
-                        sourceTrackChange(
-                            selectedSourceAudioTrackID,
-                            sourceID,
-                            runtimeStateForSourceChange()
-                        )
                     }
-                    dismissPanel()
-                }
-            } else {
-                trackList(
-                    tracks: session.subtitleTracks.map {
-                        VLCPlayerTrackOption(id: $0.id, name: $0.name)
-                    },
-                    selectedID: session.selectedSubtitleTrackID
-                ) { id in
-                    guard acceptsTrackAndSeek() else { return }
-                    guard let track = session.subtitleTracks.first(where: { $0.id == id }) else { return }
-                    session.selectSubtitle(track)
-                    dismissPanel()
+                } else {
+                    subtitleTuningSection
                 }
             }
         case .quality:
@@ -5116,14 +5361,25 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 }
 
                 if session.supportsPictureMode {
+                    Text("player.picture_mode")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Picker("player.picture_mode", selection: Binding(
-                        get: { session.fillsScreen }, set: { session.setFillsScreen($0) }
+                        get: { session.pictureMode },
+                        set: { mode in
+                            applyPictureMode(mode)
+                            revealControls()
+                        }
                     )) {
-                        Text("player.picture_fit").tag(false)
-                        Text("player.picture_fill").tag(true)
+                        ForEach(VideoPictureMode.allCases) { mode in
+                            Text(LocalizedStringKey(mode.localizationKey)).tag(mode)
+                        }
                     }
                     .pickerStyle(.segmented)
-                    Text("player.picture_fill_hint").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playback.pictureMode.picker")
+                    Text(LocalizedStringKey(session.pictureMode.hintLocalizationKey))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Text("player.orientation")
@@ -5161,6 +5417,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 }
                 .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                VideoSleepTimerPanelSection(onSelect: revealControls)
 
                 if showsPictureInPictureControl || request.allowsExternalHandoff {
                     Divider()
@@ -5207,34 +5465,267 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         select: @escaping (Int32) -> Void
     ) -> some View {
         ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(tracks, id: \.id) { track in
-                    Button {
-                        select(track.id)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: selectedID == track.id ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selectedID == track.id ? AppTheme.accent : .secondary)
-                            Text(track.name)
-                                .font(.subheadline)
-                                .multilineTextAlignment(.leading)
-                                .lineLimit(2)
-                            Spacer(minLength: 8)
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 46)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("playback.track.\(track.id)")
-                    .accessibilityValue(selectedID == track.id ? "已选择" : "未选择")
+            trackRows(tracks: tracks, selectedID: selectedID, select: select)
+        }
+    }
 
-                    if track.id != tracks.last?.id {
-                        Divider().padding(.leading, 44)
+    private func trackRows(
+        tracks: [VLCPlayerTrackOption],
+        selectedID: Int32,
+        select: @escaping (Int32) -> Void
+    ) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(tracks, id: \.id) { track in
+                Button {
+                    select(track.id)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: selectedID == track.id ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selectedID == track.id ? AppTheme.accent : .secondary)
+                        Text(track.name)
+                            .font(.subheadline)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                        Spacer(minLength: 8)
                     }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playback.track.\(track.id)")
+                .accessibilityValue(selectedID == track.id ? "已选择" : "未选择")
+
+                if track.id != tracks.last?.id {
+                    Divider().padding(.leading, 44)
                 }
             }
         }
+    }
+
+    private var subtitleDelayVideoKey: String {
+        PlaybackSubtitleDelayStore.videoKey(
+            localResumeKey: request.localResumeKey,
+            sourceRawValue: request.source.rawValue,
+            title: request.title
+        )
+    }
+
+    private func applyVideoSubtitleDelay(_ delay: Double) {
+        let normalized = PlaybackSubtitleDelayStore.clampedDelay(delay)
+        subtitleDelaySeconds = normalized
+        subtitleOverlayModel.setDelay(normalized)
+        session.setSubtitleDelay(normalized)
+    }
+
+    private var subtitleVerticalOffsetLabel: String {
+        let percent = Int((subtitleAppearance.appearance.verticalOffsetFraction * 100).rounded())
+        if percent == 0 {
+            return NSLocalizedString("player.subtitles.position.standard", comment: "")
+        }
+        if percent > 0 {
+            return String.localizedStringWithFormat(
+                NSLocalizedString("player.subtitles.position.up %lld", comment: ""),
+                percent
+            )
+        }
+        return String.localizedStringWithFormat(
+            NSLocalizedString("player.subtitles.position.down %lld", comment: ""),
+            abs(percent)
+        )
+    }
+
+    private enum SubtitlePanelTab: String {
+        case tracks
+        case tuning
+    }
+
+    private var subtitlePanelTabBar: some View {
+        HStack(spacing: 6) {
+            ForEach([(SubtitlePanelTab.tracks, "player.subtitles.tab.tracks"),
+                     (SubtitlePanelTab.tuning, "player.subtitles.tab.tuning")], id: \.0.rawValue) { tab, titleKey in
+                let selected = subtitlePanelTab == tab
+                Button {
+                    subtitlePanelTab = tab
+                    revealControls()
+                } label: {
+                    Text(LocalizedStringKey(titleKey))
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(
+                            selected ? AppTheme.accent : Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playback.subtitles.tab.\(tab.rawValue)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private var subtitleTuningSection: some View {
+        let appearance = subtitleAppearance.appearance
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("player.subtitles.size")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if appearance.scalePreset != .standard {
+                    Button("action.reset") {
+                        subtitleAppearance.setScalePreset(.standard)
+                        revealControls()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("playback.subtitles.size.reset")
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(PlaybackSubtitleScalePreset.allCases) { preset in
+                    let selected = appearance.scalePreset == preset
+                    Button {
+                        subtitleAppearance.setScalePreset(preset)
+                        revealControls()
+                    } label: {
+                        Text(LocalizedStringKey(preset.localizationKey))
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .background(
+                                selected ? AppTheme.accent : Color.white.opacity(0.1),
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("playback.subtitles.size.\(preset.rawValue)")
+                }
+            }
+
+            HStack {
+                Text("player.subtitles.position")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if abs(appearance.verticalOffsetFraction) > 0.001 {
+                    Button("action.reset") {
+                        subtitleAppearance.resetVerticalOffset()
+                        revealControls()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("playback.subtitles.position.reset")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    subtitleAppearance.stepVerticalOffset(by: -PlaybackSubtitleAppearance.verticalOffsetStep)
+                    revealControls()
+                } label: {
+                    Label("player.subtitles.position.lower", systemImage: "arrow.down")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(appearance.verticalOffsetFraction <= PlaybackSubtitleAppearance.verticalOffsetRange.lowerBound + 0.001)
+                .accessibilityIdentifier("playback.subtitles.position.down")
+
+                Text(subtitleVerticalOffsetLabel)
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("playback.subtitles.position.value")
+                    .accessibilityLabel(Text("player.subtitles.position"))
+                    .accessibilityValue(subtitleVerticalOffsetLabel)
+
+                Button {
+                    subtitleAppearance.stepVerticalOffset(by: PlaybackSubtitleAppearance.verticalOffsetStep)
+                    revealControls()
+                } label: {
+                    Label("player.subtitles.position.raise", systemImage: "arrow.up")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(appearance.verticalOffsetFraction >= PlaybackSubtitleAppearance.verticalOffsetRange.upperBound - 0.001)
+                .accessibilityIdentifier("playback.subtitles.position.up")
+            }
+
+            HStack {
+                Text("player.subtitles.delay")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if abs(subtitleDelaySeconds) >= 0.01 {
+                    Button("action.reset") {
+                        subtitleDelayStore.setDelay(0, forVideoKey: subtitleDelayVideoKey)
+                        applyVideoSubtitleDelay(0)
+                        revealControls()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("playback.subtitles.delay.reset")
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    let updated = subtitleDelayStore.stepDelay(
+                        forVideoKey: subtitleDelayVideoKey,
+                        by: -PlaybackSubtitleDelayStore.stepSeconds
+                    )
+                    applyVideoSubtitleDelay(updated)
+                    revealControls()
+                } label: {
+                    Text("player.subtitles.delay.step_earlier")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(subtitleDelaySeconds <= PlaybackSubtitleDelayStore.delayRange.lowerBound + 0.01)
+                .accessibilityIdentifier("playback.subtitles.delay.earlier")
+
+                let delayText = PlaybackSubtitleDelayStore.formattedDelay(subtitleDelaySeconds)
+                Text(delayText)
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("playback.subtitles.delay.value")
+                    .accessibilityLabel(Text("player.subtitles.delay"))
+                    .accessibilityValue(delayText)
+
+                Button {
+                    let updated = subtitleDelayStore.stepDelay(
+                        forVideoKey: subtitleDelayVideoKey,
+                        by: PlaybackSubtitleDelayStore.stepSeconds
+                    )
+                    applyVideoSubtitleDelay(updated)
+                    revealControls()
+                } label: {
+                    Text("player.subtitles.delay.step_later")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(subtitleDelaySeconds >= PlaybackSubtitleDelayStore.delayRange.upperBound - 0.01)
+                .accessibilityIdentifier("playback.subtitles.delay.later")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
     private func panelCommand(
@@ -5343,22 +5834,86 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         }
     }
 
+    private func applyPictureMode(_ mode: VideoPictureMode) {
+        session.setPictureMode(mode)
+        if activePanel == nil {
+            showGestureHUD(.pictureMode(mode))
+        }
+        DiagnosticLogStore.shared.record(
+            .info,
+            categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.picture_mode_changed",
+            details: ["mode": mode.rawValue]
+        )
+    }
+
+    private func handleDoubleTap(at location: CGPoint, playerSize: CGSize) {
+        if activePanel != nil {
+            dismissPanel()
+            return
+        }
+        guard session.errorMessage == nil,
+              canSeek,
+              let zone = VideoPlayerGesturePolicy.doubleTapZone(at: location.x, playerWidth: playerSize.width) else {
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let accumulated = VideoPlayerGesturePolicy.accumulatedDoubleTapDelta(
+            previousDelta: doubleTapDeltaSeconds == 0 ? nil : doubleTapDeltaSeconds,
+            zone: zone,
+            lastTapAt: doubleTapLastAt,
+            now: now
+        )
+        let baseSeconds = (doubleTapLastAt.map { now - $0 <= 0.9 } == true)
+            ? doubleTapPendingTargetSeconds
+            : nil
+        let targetSeconds = jump(by: zone.deltaSeconds, baseSeconds: baseSeconds)
+        doubleTapZone = zone
+        doubleTapDeltaSeconds = accumulated
+        doubleTapLastAt = now
+        doubleTapPendingTargetSeconds = targetSeconds
+        doubleTapHUDRevision += 1
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if controlsVisible {
+            revealControls()
+        }
+    }
+
     private func updatePlayerGesture(_ value: DragGesture.Value, playerSize: CGSize) {
         guard activePanel == nil, session.errorMessage == nil else { return }
+        if dragRejected { return }
         if panMode == nil {
-            let horizontalDistance = abs(value.translation.width)
-            let verticalDistance = abs(value.translation.height)
-            if horizontalDistance > verticalDistance * 1.2 {
-                panMode = .seeking
-            } else if verticalDistance > horizontalDistance * 1.2 {
-                panMode = .brightness
-                brightnessGestureStart = UIScreen.main.brightness
-                displayBrightness = UIScreen.main.brightness
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    brightnessHUDVisible = true
-                }
-            } else {
+            guard VideoPlayerGesturePolicy.allowsDragStart(
+                location: value.startLocation,
+                playerSize: playerSize,
+                controlsVisible: controlsVisible,
+                topBarExclusion: topControlsHeight,
+                bottomBarExclusion: bottomControlsHeight
+            ) else {
+                dragRejected = true
                 return
+            }
+            guard let mode = VideoPlayerGesturePolicy.panMode(
+                startX: value.startLocation.x,
+                translation: value.translation,
+                playerWidth: playerSize.width
+            ) else {
+                return
+            }
+            panMode = mode
+            switch mode {
+            case .seeking:
+                break
+            case .brightness:
+                let current = Double(UIScreen.main.brightness)
+                brightnessGestureStart = current
+                displayBrightness = current
+                showGestureHUD(.brightness(current), animated: true)
+            case .volume:
+                let current = volumeController.currentSystemVolume
+                volumeGestureStart = current
+                displayVolume = current
+                showGestureHUD(.volume(current), animated: true)
             }
         }
 
@@ -5366,13 +5921,16 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         case .seeking:
             updateSeekGesture(value, playerWidth: playerSize.width)
         case .brightness:
-            updateBrightnessGesture(value, playerHeight: playerSize.height)
+            updateVerticalLevelGesture(value, playerHeight: playerSize.height, isVolume: false)
+        case .volume:
+            updateVerticalLevelGesture(value, playerHeight: playerSize.height, isVolume: true)
         case nil:
             break
         }
     }
 
     private func finishPlayerGesture() {
+        dragRejected = false
         let completedMode = panMode
         panMode = nil
         switch completedMode {
@@ -5380,7 +5938,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             finishSeekGesture()
         case .brightness:
             brightnessGestureStart = nil
-            brightnessHUDRevision += 1
+            hudRevision += 1
             DiagnosticLogStore.shared.record(
                 .info,
                 categoryKey: "diagnostics.category.media",
@@ -5389,9 +5947,98 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     "percent": "\(Int((displayBrightness * 100).rounded()))"
                 ]
             )
+        case .volume:
+            volumeGestureStart = nil
+            hudRevision += 1
+            DiagnosticLogStore.shared.record(
+                .info,
+                categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.media.volume_changed",
+                details: [
+                    "percent": "\(Int((displayVolume * 100).rounded()))"
+                ]
+            )
         case nil:
             break
         }
+    }
+
+    @ViewBuilder
+    private func doubleTapFeedbackView(zone: VideoDoubleTapZone, deltaSeconds: Int, playerSize: CGSize) -> some View {
+        let sign = deltaSeconds > 0 ? "+" : ""
+        let horizontalOffset = playerSize.width * (zone == .rewind ? -0.25 : 0.25)
+        VStack(spacing: 6) {
+            Image(systemName: zone == .rewind ? "gobackward.10" : "goforward.10")
+                .font(.title2.weight(.semibold))
+            Text("\(sign)\(deltaSeconds)s")
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+        }
+        .foregroundStyle(.white)
+        .frame(width: 84, height: 74)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10))
+        .offset(x: horizontalOffset)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    @ViewBuilder
+    private func gestureHUDView(_ hud: VideoGestureHUD) -> some View {
+        switch hud {
+        case .brightness(let level):
+            meterHUDView(symbol: "sun.max.fill", level: level)
+        case .volume(let level):
+            meterHUDView(symbol: volumeSymbol(for: level), level: level)
+        case .pictureMode(let mode):
+            VStack(spacing: 6) {
+                Image(systemName: mode.systemImage)
+                    .font(.title2)
+                Text(LocalizedStringKey(mode.localizationKey))
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 100, minHeight: 78)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+
+    private func meterHUDView(symbol: String, level: Double) -> some View {
+        let clamped = min(max(level.isFinite ? level : 0, 0), 1)
+        return VStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.title2)
+            ProgressView(value: clamped)
+                .tint(.white)
+                .frame(width: 64)
+            Text("\(Int((clamped * 100).rounded()))%")
+                .font(.caption.monospacedDigit().weight(.semibold))
+        }
+        .foregroundStyle(.white)
+        .frame(width: 96, height: 88)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    private func volumeSymbol(for level: Double) -> String {
+        if level <= 0.01 { return "speaker.slash.fill" }
+        if level < 0.34 { return "speaker.wave.1.fill" }
+        if level < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    private func showGestureHUD(_ hud: VideoGestureHUD, animated: Bool = false) {
+        activeHUD = hud
+        if animated {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                hudVisible = true
+            }
+        } else {
+            hudVisible = true
+        }
+        hudRevision += 1
     }
 
     private func updateSeekGesture(_ value: DragGesture.Value, playerWidth: CGFloat) {
@@ -5459,38 +6106,56 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         )
     }
 
-    private func jump(by seconds: Int) {
-        guard acceptsTrackAndSeek() else { return }
-        let targetSeconds = min(
-            max(session.currentTimeSeconds + Double(seconds), 0),
-            session.durationSeconds
-        )
-        if serverSeek != nil, session.seek(toAbsoluteSeconds: targetSeconds) {
-            return
+    @discardableResult
+    private func jump(by seconds: Int, baseSeconds: Double? = nil) -> Double? {
+        guard acceptsTrackAndSeek() else { return nil }
+        let startSeconds = baseSeconds ?? session.currentTimeSeconds
+        let rawTarget = startSeconds + Double(seconds)
+        let targetSeconds: Double
+        if session.durationSeconds.isFinite, session.durationSeconds > 0 {
+            targetSeconds = min(max(rawTarget, 0), session.durationSeconds)
+        } else {
+            targetSeconds = max(rawTarget, 0)
+        }
+        if baseSeconds != nil || serverSeek != nil, session.seek(toAbsoluteSeconds: targetSeconds) {
+            return targetSeconds
         }
         guard let serverSeek else {
             session.jump(by: seconds)
-            return
+            return targetSeconds
         }
         serverSeek(
             targetSeconds,
             runtimeStateForSourceChange()
         )
+        return targetSeconds
     }
 
-    private func updateBrightnessGesture(_ value: DragGesture.Value, playerHeight: CGFloat) {
+    private func updateVerticalLevelGesture(_ value: DragGesture.Value, playerHeight: CGFloat, isVolume: Bool) {
         guard playerHeight > 0 else { return }
-        let startBrightness = brightnessGestureStart ?? UIScreen.main.brightness
-        brightnessGestureStart = startBrightness
-        let dragRange = max(playerHeight * 0.7, 180)
-        let targetBrightness = min(
-            max(startBrightness - value.translation.height / dragRange, 0),
-            1
-        )
-        displayBrightness = targetBrightness
-        UIScreen.main.brightness = targetBrightness
-        brightnessHUDVisible = true
-        brightnessHUDRevision += 1
+        if isVolume {
+            let start = volumeGestureStart ?? volumeController.currentSystemVolume
+            volumeGestureStart = start
+            let target = VideoPlayerGesturePolicy.clampedLevel(
+                startValue: start,
+                translationHeight: value.translation.height,
+                playerHeight: playerHeight
+            )
+            displayVolume = target
+            volumeController.applyVolume(target)
+            showGestureHUD(.volume(target))
+        } else {
+            let start = brightnessGestureStart ?? Double(UIScreen.main.brightness)
+            brightnessGestureStart = start
+            let target = VideoPlayerGesturePolicy.clampedLevel(
+                startValue: start,
+                translationHeight: value.translation.height,
+                playerHeight: playerHeight
+            )
+            displayBrightness = target
+            UIScreen.main.brightness = CGFloat(target)
+            showGestureHUD(.brightness(target))
+        }
     }
 
     private func revealControls() {
@@ -10194,9 +10859,13 @@ private final class JellyfinLibraryStore: ObservableObject {
                 imageTag: person.primaryImageTag
             )
         }
+        let resolvedTitles = MediaFilenameParser.resolveDisplayTitles(
+            rawTitle: title,
+            originalTitle: item.originalTitle
+        )
         return JellyfinMediaEntry(
             id: id,
-            title: title,
+            title: resolvedTitles.primary,
             subtitle: subtitle(for: item, kind: kind),
             overview: item.overview ?? "",
             kind: kind,
@@ -10226,7 +10895,7 @@ private final class JellyfinLibraryStore: ObservableObject {
             officialRating: item.officialRating,
             videoDescription: Self.videoDescription(for: videoStream),
             audioDescription: Self.audioDescription(for: audioStream),
-            originalTitle: item.originalTitle,
+            originalTitle: resolvedTitles.secondary,
             tagline: item.taglines?.first(where: { !$0.isEmpty }),
             productionYear: item.productionYear,
             premiereDate: item.premiereDate,
@@ -11260,6 +11929,7 @@ private struct JellyfinResultGrid: View {
     let items: [JellyfinMediaEntry]
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @StateObject private var keyboard = SearchKeyboardObserver()
 
     var body: some View {
         GeometryReader { geometry in
@@ -11279,11 +11949,38 @@ private struct JellyfinResultGrid: View {
                 }
             }
             .frame(width: layout.contentWidth)
-            .padding(.vertical, 18)
+            .padding(.top, 18)
+            .padding(.bottom, max(24, keyboard.overlapHeight + 24))
             .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         }
         .background { NastartThemeBackground() }
+    }
+}
+
+@MainActor
+private final class SearchKeyboardObserver: ObservableObject {
+    @Published private(set) var overlapHeight: CGFloat = 0
+    private var showObserver: NSObjectProtocol?
+    private var hideObserver: NSObjectProtocol?
+
+    init() {
+        let center = NotificationCenter.default
+        showObserver = center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+            let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+            let screenHeight = UIScreen.main.bounds.height
+            let overlap = max(0, screenHeight - frame.minY)
+            Task { @MainActor in self?.overlapHeight = overlap }
+        }
+        hideObserver = center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.overlapHeight = 0 }
+        }
+    }
+
+    deinit {
+        if let showObserver { NotificationCenter.default.removeObserver(showObserver) }
+        if let hideObserver { NotificationCenter.default.removeObserver(hideObserver) }
     }
 }
 
@@ -11521,6 +12218,7 @@ private struct JellyfinEpisodeRow: View {
 }
 
 private struct JellyfinMediaDetailView: View {
+    @Environment(\.appPlaybackHost) private var playbackHost
     @ObservedObject var store: JellyfinLibraryStore
     @Environment(\.dynamicTypeSize) private var typeSize
     let item: JellyfinMediaEntry
@@ -11892,6 +12590,11 @@ private struct JellyfinMediaDetailView: View {
                     greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
                     return
                 }
+                if request.isAudioOnly, let playbackHost {
+                    playbackHost.openAudio(request)
+                    return
+                }
+                if !request.isAudioOnly { playbackHost?.stopAudio() }
                 PlayerOrientationController.prepareForPresentation(
                     request.initialOrientationMode
                 )
@@ -12316,5 +13019,94 @@ private extension View {
     /// The default iPad form sheet shows only a few rows of a long service list.
     @ViewBuilder func nastartLargeSheetOnPad() -> some View {
         if #available(iOS 18.0, *) { presentationSizing(.page) } else { self }
+    }
+}
+
+private struct VideoSleepTimerBadge: View {
+    let openSettings: () -> Void
+    @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
+
+    var body: some View {
+        if let badge = sleepTimer.compactBadgeText {
+            Button(action: openSettings) {
+                HStack(spacing: 4) {
+                    Image(systemName: "moon.zzz.fill")
+                        .font(.caption.weight(.semibold))
+                    Text(badge)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                }
+                .foregroundStyle(AppTheme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("player.sleep_timer"))
+            .accessibilityIdentifier("playback.sleepTimerBadge")
+        }
+    }
+}
+
+private struct VideoSleepTimerPanelSection: View {
+    let onSelect: () -> Void
+    @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("player.sleep_timer")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if sleepTimer.isActive {
+                    Text(sleepTimer.statusDescription)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(AppTheme.accent)
+                }
+            }
+
+            HStack(spacing: 6) {
+                sleepChip(titleKey: "player.sleep_timer.off", mode: .off)
+                sleepChip(titleKey: "player.sleep_timer.after_current", mode: .afterCurrentItem)
+                ForEach(SleepTimerMode.presetMinutes, id: \.self) { minutes in
+                    Button {
+                        sleepTimer.select(.minutes(minutes))
+                        onSelect()
+                    } label: {
+                        Text("\(minutes)m")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(
+                                sleepTimer.mode == .minutes(minutes)
+                                    ? AppTheme.accent
+                                    : Color.white.opacity(0.1),
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func sleepChip(titleKey: LocalizedStringKey, mode: SleepTimerMode) -> some View {
+        Button {
+            sleepTimer.select(mode)
+            onSelect()
+        } label: {
+            Text(titleKey)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(
+                    sleepTimer.mode == mode
+                        ? AppTheme.accent
+                        : Color.white.opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
