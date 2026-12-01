@@ -399,6 +399,11 @@ struct NastartPlusOverview: View {
                             Text("plus.status.debug_active")
                                 .font(captionFont).foregroundStyle(.secondary)
                         }
+                        #elseif os(tvOS) && DEBUG
+                        if membership == .active {
+                            Text("plus.status.debug_active")
+                                .font(captionFont).foregroundStyle(.secondary)
+                        }
                         #endif
                     }
                 }

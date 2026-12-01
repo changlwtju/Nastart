@@ -330,9 +330,9 @@ private struct CommandCollapsedGroupRow: View {
         }
         .padding(12)
         .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                 .stroke(AppTheme.hairline, lineWidth: 1)
         }
     }
@@ -383,13 +383,19 @@ private struct CommandServiceRailRow: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(AppTheme.accent.opacity(0.42))
+                .frame(width: 2.5)
+                .padding(.vertical, 14)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                 .stroke(AppTheme.hairline, lineWidth: 1)
         }
         .contextMenu {
@@ -518,10 +524,10 @@ private struct GlassCollapsedGroupRow: View {
         }
         .padding(12)
         .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                .stroke(AppTheme.hairline, lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.05), radius: 10, y: 5)
     }
@@ -605,13 +611,13 @@ private struct GlassServiceRow: View {
             .padding(15)
             .frame(maxWidth: .infinity, alignment: .leading)
             .nastartSurface()
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                    .stroke(AppTheme.hairline, lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.045), radius: 12, y: 6)
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .contextMenu {

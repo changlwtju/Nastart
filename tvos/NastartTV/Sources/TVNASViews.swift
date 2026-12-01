@@ -2542,11 +2542,52 @@ struct TVPlayerSettingsView: View {
     }
 }
 struct TVPlusView: View {
+    #if DEBUG
+    @AppStorage("debug.nastart.plusOverride") private var debugPlusOverride = false
+    #endif
+
+    private var membership: NastartPlusMembership {
+        #if DEBUG
+        return debugPlusOverride ? .active : .unavailable
+        #else
+        return .unavailable
+        #endif
+    }
+
     var body: some View {
         ScrollView {
-            NastartPlusOverview(membership: .unavailable,
-                surface: AnyView(Color.clear.tvCardSurface(radius: TVLayout.radius)))
-                .tvPageInsets()
+            VStack(alignment: .leading, spacing: 28) {
+                #if DEBUG
+                Button {
+                    debugPlusOverride.toggle()
+                } label: {
+                    HStack(spacing: 20) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundStyle(TVTheme.accent)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("调试模式 · 模拟 Plus 会员")
+                                .font(TVType.body.weight(.semibold))
+                            Text("仅 Debug 构建可见。开启后可验证 Plus 权益与主题联动预览。")
+                                .font(TVType.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(debugPlusOverride ? "已开启" : "已关闭")
+                            .font(TVType.body.weight(.semibold))
+                            .foregroundStyle(debugPlusOverride ? .green : .secondary)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(TVTileStyle())
+                .accessibilityIdentifier("tv.plus.debug_override")
+                #endif
+
+                NastartPlusOverview(membership: membership,
+                    surface: AnyView(Color.clear.tvCardSurface(radius: TVLayout.radius)))
+            }
+            .tvPageInsets()
         }.tvPageTheme().tvInformationLayout().tvNavigationBack().accessibilityIdentifier("tv.plus.info")
     }
 }

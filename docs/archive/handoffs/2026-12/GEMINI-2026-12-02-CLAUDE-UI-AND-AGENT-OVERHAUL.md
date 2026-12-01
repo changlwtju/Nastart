@@ -58,3 +58,23 @@
 
 - 四台真机均已落地运行新版 UI，当前最直观待用户手动点按定版：① 启动台半高 Sheet / 三主题（清流/流光/栈列）切换观感；② Agent 四步引导 + `show-config` + 6 格 OTP 流程；③ Apple TV 遥控进入 Jellyfin 详情/分类与音频播放界面交互；若不符合预期可通过 `git reset --hard checkpoint/pre-claude-ui-2026-12-02` 一秒回退。
 - 路线 A 后续在 UI 方向确认定版后，继续按任务书推进 **T07–T12、T14**。
+
+## 五、Phase 0（Batch U0）：Debug Plus 调试解锁与「流光 / 栈列」三主题全端验真（2026-12-02）
+
+1. **Debug Plus 调试解锁（仅 `#if DEBUG`，Release 零残留）**：
+   - [AppStateStores.swift](../../../../ios/Nastart/Nastart/Core/Stores/AppStateStores.swift)：`EntitlementStore` 新增可持久化 `@Published var isDebugPlusOverrideEnabled`（`debug.nastart.plusOverride`），`isDebugPlusActive` 同时响应 `-NastartDebugPlusActive` 与页面内开关；离线测试注入隔离 `UserDefaults` 不触碰 `.standard`。
+   - [MineView.swift](../../../../ios/Nastart/Nastart/Features/Mine/MineView.swift)：修复 `PlusView` 直接看 `plusStatus` 忽略 `hasPlus` 的错位（`A-P1-01`），并在「Nastart Plus」「启动台主题」「主题预览详情」顶部嵌入 `PlusDebugSimulationCard`（一键即时开启/关闭 Debug Plus）。
+   - [TVNASViews.swift](../../../../tvos/NastartTV/Sources/TVNASViews.swift) & [AppTheme.swift](../../../../ios/Nastart/Nastart/Core/Design/AppTheme.swift)：Apple TV `TVPlusView` 同步加入 `#if DEBUG` 可聚焦「模拟 Plus 会员」切换卡片并与 `NastartPlusOverview` 状态联动。
+2. **「栈列 / 流光」三主题对比度修复与预览重绘**：
+   - [LaunchpadSharedViews.swift](../../../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadSharedViews.swift)：修复 `DeviceSummaryPanel` 在 `.commandCenter` 深色模式下指标轨白字白底不可读的问题，改为 `AppTheme.invertedBackground` + `AppTheme.invertedForeground`。
+   - [LaunchpadLayoutViews.swift](../../../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadLayoutViews.swift) & [MineView.swift](../../../../ios/Nastart/Nastart/Features/Mine/MineView.swift)：统一 `.commandCenter` / `.glassDeck` 卡片 `24pt` 圆角与边线、补齐左侧 `2.5pt` 橘调导轨细节，并全面重绘 `LaunchpadThemePreviewArtwork` 三主题预览卡。
+   - [zh-Hans Localizable.strings](../../../../ios/Nastart/Nastart/zh-Hans.lproj/Localizable.strings) & [en Localizable.strings](../../../../ios/Nastart/Nastart/en.lproj/Localizable.strings) 同步补齐 3 条 Debug 模拟文案。
+3. **编译与回归验证**：
+   - **iOS 模拟器 (`iPhone 17e`)**：定向 **30/30 通过（0 失败）**——`MiniPlayerTests` 13/13、`CloudSyncRecordSplitTests` 7/7、`ServiceVisibilityIdentityTests` 2/2、`testReadableWidthAdaptsToWidePadViewports` 1/1、`AppearanceStoreInjectionTests` 6/6（含新增 `testDebugPlusOverrideTogglesHasPlusInIsolatedDefaultsOnly`）、`OfflineRootFixtureTests` 1/1。
+   - **Release 编译校验（`CODE_SIGNING_ALLOWED=NO`）**：iOS Release 与 tvOS Release 双端 **`** BUILD SUCCEEDED **`**，确认无 `#if DEBUG` 泄漏。
+4. **在家三机签名构建、保留覆装与三主题实屏核对**（`~/Library/Application Support/Nastart/DebugEvidence/20261202-u0-debug-plus/`；`iPhone 18` 已由用户随身带出）：
+   - **签名产物（Xcode 27.2 Debug，`ENABLE_DEBUG_DYLIB=NO`）**：`Nastart.app` SHA-256 `76d7dd9dc5a85cb78cd2fa6162cd1555b2bc983ef5815d1afc419762ec485d9c`；`NastartTV.app` SHA-256 `8935bfdcf09d5ac5151a4511257a03a206630fb2797723d5a02b7922b9f0ea12`，`codesign --verify --deep --strict` 均通过。
+   - **iPad (`iPad15,7` / `26.6`，USB)**：停旧 PID `7261` → 保留覆盖 → 正常拉起 PID `7283` → `28/28` 偏好零改动 → `1640×2360` 实屏截屏确认。
+   - **Apple TV 4K (`AppleTV14,1` / `27.2`，Wi-Fi)**：停旧 PID `6369` → 保留覆盖 → 正常拉起 PID `6383` → `18/18` 偏好零改动 → `3840×2160` 实屏截屏确认。
+   - **iPhone 13 (`iPhone14,5` / `16.3.1`，USB)**：保留覆盖 → 正常拉起 PID `30334` → `35/35` 偏好零改动；并经 WDA（`8168`）实点验证：开启 `plus.debug.override.toggle` 后状态实时切为 `Plus 已开通` 并解锁「栈列」「流光」，实拍核验 **栈列（浅色/深色、`invertedBackground` 指标轨清晰反色）** 与 **流光（浅色/深色、毛玻璃透层一致）**，验收完毕已自动恢复原偏好（`跟随系统` + `glassDeck` 原配置 + Debug Plus 关）。
+5. **下一步（Phase 1）**：继续在在位三机（`iPhone 13 + iPad A16 + Apple TV 4K`）推进 `MASTER-OPTIMIZATION-WORK-PLAN-2026-12-02.md` Phase 1（吸收用户 UI 微调、补完 `T06`/`Audio Station` 到点定时与双栏实播等遗留闭环）。

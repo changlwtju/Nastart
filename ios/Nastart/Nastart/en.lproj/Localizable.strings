@@ -592,6 +592,9 @@
 "plus.error.network" = "Could not reach the App Store. Check your connection and try again.";
 "plus.locked.icloud" = "Plus required for iCloud";
 "plus.locked.themes" = "Plus required for advanced themes";
+"plus.debug.override.title" = "Debug · Simulate Plus Access";
+"plus.debug.override.detail" = "Debug builds only. Unlocks Glass Deck, Command Center, and Plus entitlements immediately; turn off to restore Free gating.";
+"plus.debug.theme_banner" = "Turn on to unlock and preview all 3 themes (Flow / Glass / Rail).";
 "mine.appearance.launchpad" = "Launchpad";
 "mine.appearance.language" = "Language";
 "mine.appearance.language.system" = "Follow System";

@@ -77,8 +77,8 @@ struct DeviceSummaryPanel: View {
                 }
                 .padding(.vertical, compact ? 12 : 14)
                 .padding(.horizontal, compact ? 16 : 20)
-                .background(AppTheme.primaryAction)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(AppTheme.invertedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             } else if theme == .commandCenter && typeSize.isAccessibilitySize {
             // Large text: the narrow rail would break labels per glyph; give metrics a full row.
@@ -90,8 +90,8 @@ struct DeviceSummaryPanel: View {
                 }
                 .padding(.vertical, 14)
                 .padding(.horizontal, 8)
-                .background(AppTheme.primaryAction)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(AppTheme.invertedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             } else if theme == .commandCenter {
             HStack(alignment: .center, spacing: 14) {
@@ -101,8 +101,8 @@ struct DeviceSummaryPanel: View {
                 .padding(.vertical, 16)
                 .padding(.horizontal, 6)
                 .frame(width: compact ? 82 : 96)
-                .background(AppTheme.primaryAction)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(AppTheme.invertedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 14) {
                     titleCluster
@@ -122,10 +122,10 @@ struct DeviceSummaryPanel: View {
         VStack(spacing: 5) {
             Label(metric.titleKey, systemImage: metric.symbolName)
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(AppTheme.invertedForeground.opacity(0.75))
             Text(metric.value)
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.invertedForeground)
                 .monospacedDigit()
         }
     }

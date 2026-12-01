@@ -592,6 +592,9 @@
 "plus.error.network" = "无法连接 App Store，请检查网络后重试。";
 "plus.locked.icloud" = "iCloud 需要 Plus";
 "plus.locked.themes" = "高级主题需要 Plus";
+"plus.debug.override.title" = "调试模式 · 模拟 Plus 会员";
+"plus.debug.override.detail" = "仅 Debug 构建可见。开启后可立即解锁流光与栈列主题及其他 Plus 权益；关闭即刻还原免费态门控。";
+"plus.debug.theme_banner" = "开启后即可解锁并体验全部 3 套主题（清流 / 流光 / 栈列）。";
 "mine.appearance.launchpad" = "启动台";
 "mine.appearance.language" = "语言";
 "mine.appearance.language.system" = "跟随系统";

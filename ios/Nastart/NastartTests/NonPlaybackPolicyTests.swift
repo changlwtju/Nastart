@@ -4781,6 +4781,34 @@ final class AppearanceStoreInjectionTests: XCTestCase {
         store.reloadFromDefaults()
         XCTAssertFalse(store.compactMetrics)
     }
+
+    @MainActor
+    func testDebugPlusOverrideTogglesHasPlusInIsolatedDefaultsOnly() {
+        let suite = makeSuite()
+        let standardBefore = UserDefaults.standard.object(forKey: EntitlementStore.debugPlusOverrideKey)
+        let store = EntitlementStore(offlineFixtureStatus: .free, debugPlusDefaults: suite)
+
+        XCTAssertFalse(store.isDebugPlusActive)
+        XCTAssertFalse(store.hasPlus)
+        XCTAssertFalse(store.canUse(.advancedThemes))
+
+        store.isDebugPlusOverrideEnabled = true
+
+        XCTAssertTrue(store.isDebugPlusActive)
+        XCTAssertTrue(store.hasPlus)
+        XCTAssertTrue(store.canUse(.advancedThemes))
+        XCTAssertEqual(suite.object(forKey: EntitlementStore.debugPlusOverrideKey) as? Bool, true)
+        XCTAssertEqual(
+            UserDefaults.standard.object(forKey: EntitlementStore.debugPlusOverrideKey) as? Bool,
+            standardBefore as? Bool
+        )
+
+        store.isDebugPlusOverrideEnabled = false
+
+        XCTAssertFalse(store.isDebugPlusActive)
+        XCTAssertFalse(store.hasPlus)
+        XCTAssertFalse(store.canUse(.advancedThemes))
+    }
 }
 
 final class PrivacyCacheCleanerTests: XCTestCase {

@@ -3638,19 +3638,35 @@ final class EntitlementStore: ObservableObject {
     private var expiryTask: Task<Void, Never>?
 
 #if DEBUG
-    // Opt in via the Xcode launch argument; the published StoreKit state remains genuine.
-    private(set) var isDebugPlusActive = false
+    static let debugPlusOverrideKey = "debug.nastart.plusOverride"
 
-    init(offlineFixtureStatus: PlusStatus) {
+    private let debugPlusDefaults: UserDefaults?
+    private let hasLaunchDebugPlusArgument: Bool
+    @Published var isDebugPlusOverrideEnabled: Bool {
+        didSet {
+            debugPlusDefaults?.set(isDebugPlusOverrideEnabled, forKey: Self.debugPlusOverrideKey)
+        }
+    }
+
+    var isDebugPlusActive: Bool {
+        hasLaunchDebugPlusArgument || isDebugPlusOverrideEnabled
+    }
+
+    init(offlineFixtureStatus: PlusStatus, debugPlusDefaults: UserDefaults? = nil) {
+        self.debugPlusDefaults = debugPlusDefaults
+        self.hasLaunchDebugPlusArgument = false
+        self.isDebugPlusOverrideEnabled = debugPlusDefaults?.bool(forKey: Self.debugPlusOverrideKey) ?? false
         plusStatus = offlineFixtureStatus
     }
 #else
     var isDebugPlusActive: Bool { false }
 #endif
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
 #if DEBUG
-        isDebugPlusActive = ProcessInfo.processInfo.arguments.contains("-NastartDebugPlusActive")
+        self.debugPlusDefaults = defaults
+        self.hasLaunchDebugPlusArgument = ProcessInfo.processInfo.arguments.contains("-NastartDebugPlusActive")
+        self.isDebugPlusOverrideEnabled = defaults.bool(forKey: Self.debugPlusOverrideKey)
 #endif
         transactionTask = Task { [weak self] in
             for await result in PlusStore.transactionUpdates {

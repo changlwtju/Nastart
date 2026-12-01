@@ -184,6 +184,9 @@ private struct ContextInfoButton: View {
 private struct PlusView: View {
     @EnvironmentObject private var entitlementStore: EntitlementStore
     private var membership: NastartPlusMembership {
+        if entitlementStore.hasPlus {
+            return .active
+        }
         switch entitlementStore.plusStatus {
         case .free: return .free
         case .active: return .active
@@ -193,9 +196,17 @@ private struct PlusView: View {
     }
     var body: some View {
         ScrollView {
-            NastartPlusOverview(membership: membership, surface: AnyView(NastartSurfaceBackground()),
-                                subscriptionStore: entitlementStore)
-                .padding(16).padding(.bottom, 12)
+            VStack(spacing: 16) {
+                #if DEBUG
+                PlusDebugSimulationCard(
+                    titleKey: "plus.debug.override.title",
+                    detailKey: "plus.debug.override.detail"
+                )
+                #endif
+                NastartPlusOverview(membership: membership, surface: AnyView(NastartSurfaceBackground()),
+                                    subscriptionStore: entitlementStore)
+            }
+            .padding(16).padding(.bottom, 12)
         }.background { NastartThemeBackground() }.nastartReadableWidth().nastartPageTheme()
             .navigationTitle("mine.plus.title").navigationBarTitleDisplayMode(.inline)
             .task {
@@ -205,6 +216,45 @@ private struct PlusView: View {
             }
     }
 }
+
+#if DEBUG
+private struct PlusDebugSimulationCard: View {
+    @EnvironmentObject private var entitlementStore: EntitlementStore
+    let titleKey: LocalizedStringKey
+    let detailKey: LocalizedStringKey
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: $entitlementStore.isDebugPlusOverrideEnabled) {
+                HStack(spacing: 10) {
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+                    Text(titleKey)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.primaryInk)
+                }
+            }
+            .tint(AppTheme.accent)
+            .accessibilityIdentifier("plus.debug.override.toggle")
+
+            Text(detailKey)
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondaryInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .background { NastartSurfaceBackground() }
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                .stroke(AppTheme.accent.opacity(entitlementStore.isDebugPlusOverrideEnabled ? 0.45 : 0.2), lineWidth: 1)
+        }
+        .frame(maxWidth: 760, alignment: .leading)
+        .frame(maxWidth: .infinity)
+    }
+}
+#endif
 
 /// 语言与显示模式两行。正式设置页与离线界面测试共用同一份绑定代码；
 /// 存储位置由宿主的 `defaultAppStorage` 决定（正式环境为标准偏好域）。
@@ -285,17 +335,24 @@ private struct AppearanceSettingsView: View {
 
 private struct LaunchpadThemeGalleryView: View {
     @EnvironmentObject private var appearanceStore: AppearanceStore
+    @EnvironmentObject private var entitlementStore: EntitlementStore
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 16) {
+                #if DEBUG
+                PlusDebugSimulationCard(
+                    titleKey: "plus.debug.override.title",
+                    detailKey: "plus.debug.theme_banner"
+                )
+                #endif
                 ForEach(LaunchpadTheme.allCases) { theme in
                     NavigationLink {
                         LaunchpadThemePreviewDetailView(theme: theme)
                     } label: {
                         LaunchpadThemeCardLabel(
                             theme: theme,
-                            isSelected: theme == appearanceStore.launchpadTheme
+                            isSelected: theme == effectiveSelectedTheme
                         )
                     }
                     .buttonStyle(.plain)
@@ -307,6 +364,10 @@ private struct LaunchpadThemeGalleryView: View {
         .nastartReadableWidth().nastartPageTheme()
         .navigationTitle("mine.appearance.theme.gallery")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var effectiveSelectedTheme: LaunchpadTheme {
+        entitlementStore.canUse(.advancedThemes) ? appearanceStore.launchpadTheme : .cleanGrid
     }
 }
 
@@ -358,12 +419,11 @@ private struct LaunchpadThemeCardLabel: View {
                 } else if theme.isPremium {
                     Text("mine.appearance.theme.plus_badge")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.invertedForeground)
                         .fixedSize()
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(AppTheme.primaryAction)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(AppTheme.invertedBackground, in: Capsule())
                 }
             }
         }
@@ -372,9 +432,9 @@ private struct LaunchpadThemeCardLabel: View {
             if let isolatedSurface { isolatedSurface }
             else { NastartSurfaceBackground() }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                 .stroke(AppTheme.hairline, lineWidth: 1)
         }
         .accessibilityElement(children: .combine)
@@ -411,18 +471,30 @@ private struct LaunchpadThemePreviewDetailView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                #if DEBUG
+                if theme.isPremium {
+                    PlusDebugSimulationCard(
+                        titleKey: "plus.debug.override.title",
+                        detailKey: "plus.debug.theme_banner"
+                    )
+                }
+                #endif
+
                 if isActive {
                     Text("mine.appearance.theme.active")
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .frame(maxWidth: .infinity, minHeight: AppTheme.mediumCapsuleHeight)
                         .nastartSurface()
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(Capsule())
+                        .overlay {
+                            Capsule().stroke(AppTheme.hairline, lineWidth: 1)
+                        }
                 } else if canApply {
                     Button("mine.appearance.theme.apply") {
                         applyTheme()
                     }
-                    .buttonStyle(NastartPrimaryButtonStyle())
+                    .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
                 } else {
                     NavigationLink {
                         PlusView()
@@ -433,7 +505,7 @@ private struct LaunchpadThemePreviewDetailView: View {
                             Image(systemName: "arrow.right")
                         }
                     }
-                    .buttonStyle(NastartPrimaryButtonStyle())
+                    .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
 
                     Text("mine.appearance.theme.locked_hint")
                         .font(.footnote)
@@ -450,7 +522,8 @@ private struct LaunchpadThemePreviewDetailView: View {
     }
 
     private var isActive: Bool {
-        appearanceStore.launchpadTheme == theme
+        let current = entitlementStore.canUse(.advancedThemes) ? appearanceStore.launchpadTheme : .cleanGrid
+        return current == theme
     }
 
     private var canApply: Bool {
@@ -468,6 +541,7 @@ private struct LaunchpadThemePreviewArtwork: View {
     let theme: LaunchpadTheme
     let expanded: Bool
     var isolatedBackground: AnyView? = nil
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
@@ -485,10 +559,10 @@ private struct LaunchpadThemePreviewArtwork: View {
         .dynamicTypeSize(.large)
         .frame(maxWidth: .infinity)
         .frame(height: expanded ? 390 : 190)
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 26 : 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: expanded ? 26 : 20, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: expanded ? 26 : 18, style: .continuous)
-                .stroke(.white.opacity(0.55), lineWidth: 1)
+            RoundedRectangle(cornerRadius: expanded ? 26 : 20, style: .continuous)
+                .stroke(AppTheme.hairline, lineWidth: 1)
         }
         // Decorative mock-up with fixed sample values (DSM, 11%, 2.9 TB); never real NAS state.
         .accessibilityHidden(true)
@@ -513,7 +587,7 @@ private struct LaunchpadThemePreviewArtwork: View {
         .padding(expanded ? 20 : 12)
         .background {
             if let isolatedBackground { isolatedBackground }
-            else { NastartThemeBackground() }
+            else { AppTheme.groupedBackground }
         }
     }
 
@@ -526,23 +600,27 @@ private struct LaunchpadThemePreviewArtwork: View {
             }
             .padding(.vertical, expanded ? 18 : 10)
             .frame(width: expanded ? 74 : 48)
-            .background(AppTheme.primaryAction)
+            .background(AppTheme.invertedBackground)
             .clipShape(RoundedRectangle(cornerRadius: expanded ? 20 : 14, style: .continuous))
 
             VStack(alignment: .leading, spacing: expanded ? 12 : 7) {
                 previewHeader(inverted: false)
-                previewService(symbol: "server.rack", title: "DSM", inverted: false)
-                previewService(symbol: "shippingbox", title: "Container", inverted: false)
-                previewService(symbol: "play.rectangle", title: "Jellyfin", inverted: false)
+                previewService(symbol: "server.rack", title: "DSM", commandAccent: true)
+                previewService(symbol: "shippingbox", title: "Container", commandAccent: true)
+                previewService(symbol: "play.rectangle", title: "Jellyfin", commandAccent: true)
                 if expanded {
-                    previewService(symbol: "network", title: "Network", inverted: false)
+                    previewService(symbol: "network", title: "Network", commandAccent: true)
                 }
             }
         }
         .padding(expanded ? 20 : 12)
         .background(
             LinearGradient(
-                colors: [Color(.systemGroupedBackground), Color(.secondarySystemGroupedBackground)],
+                colors: [
+                    AppTheme.groupedBackground,
+                    AppTheme.groupedBackground.opacity(0.95),
+                    AppTheme.accent.opacity(colorScheme == .dark ? 0.14 : 0.08)
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -554,36 +632,29 @@ private struct LaunchpadThemePreviewArtwork: View {
             VStack(alignment: .leading, spacing: 10) {
                 previewHeader(inverted: false)
                 HStack(spacing: 7) {
-                    previewMetric(symbol: "cpu", value: "11%")
-                    previewMetric(symbol: "memorychip", value: "32%")
-                    previewMetric(symbol: "internaldrive", value: "2.9 TB")
+                    previewMetric(symbol: "cpu", value: "11%", glass: true)
+                    previewMetric(symbol: "memorychip", value: "32%", glass: true)
+                    previewMetric(symbol: "internaldrive", value: "2.9 TB", glass: true)
                 }
             }
             .padding(expanded ? 16 : 10)
-            .background(.regularMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: expanded ? 22 : 14, style: .continuous))
+            .background(Color.white.opacity(colorScheme == .dark ? 0.08 : 0.28))
+            .clipShape(RoundedRectangle(cornerRadius: expanded ? 22 : 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: expanded ? 22 : 16, style: .continuous)
+                    .stroke(Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45), lineWidth: 1)
+            }
 
-            previewService(symbol: "play.rectangle", title: "Jellyfin", inverted: false)
-                .background(.thinMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: expanded ? 18 : 12, style: .continuous))
-            previewService(symbol: "music.note", title: "Navidrome", inverted: false)
-                .background(.thinMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: expanded ? 18 : 12, style: .continuous))
+            previewService(symbol: "play.rectangle", title: "Jellyfin", glass: true)
+            previewService(symbol: "music.note", title: "Navidrome", glass: true)
             if expanded {
-                previewService(symbol: "network", title: "Network", inverted: false)
-                    .background(.thinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                previewService(symbol: "network", title: "Network", glass: true)
             }
         }
         .padding(expanded ? 20 : 12)
         .background(
             LinearGradient(
-                colors: [
-                    Color(.systemBackground),
-                    Color(.systemIndigo).opacity(0.16),
-                    AppTheme.accent.opacity(0.11),
-                    Color(.secondarySystemBackground)
-                ],
+                colors: AppTheme.glassColors(dark: colorScheme == .dark),
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -597,51 +668,64 @@ private struct LaunchpadThemePreviewArtwork: View {
                     .font((expanded ? Font.headline : Font.caption).weight(.semibold))
                 Text("DSM")
                     .font(expanded ? .caption : .caption2)
-                    .opacity(0.58)
+                    .foregroundStyle(AppTheme.secondaryInk)
             }
             Spacer()
             Image(systemName: "magnifyingglass")
                 .font(expanded ? .body : .caption)
+                .foregroundStyle(AppTheme.secondaryInk)
         }
-        .foregroundStyle(inverted ? Color.white : Color.primary)
+        .foregroundStyle(inverted ? AppTheme.invertedForeground : AppTheme.primaryInk)
     }
 
-    private func previewMetric(symbol: String, value: String) -> some View {
+    private func previewMetric(symbol: String, value: String, glass: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: expanded ? 7 : 4) {
             Image(systemName: symbol)
                 .font(expanded ? .caption : .caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppTheme.accent)
             Text(value)
                 .font((expanded ? Font.subheadline : Font.caption2).weight(.semibold))
+                .foregroundStyle(AppTheme.primaryInk)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(expanded ? 11 : 7)
-        .background(Color(.systemBackground).opacity(0.8))
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 14 : 9, style: .continuous))
+        .background(glass ? Color.white.opacity(colorScheme == .dark ? 0.08 : 0.35) : AppTheme.secondarySurface)
+        .clipShape(RoundedRectangle(cornerRadius: expanded ? 14 : 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: expanded ? 14 : 10, style: .continuous)
+                .stroke(AppTheme.hairline.opacity(glass ? 0.6 : 1), lineWidth: 1)
+        }
     }
 
     private func previewRailMetric(symbol: String, value: String) -> some View {
         VStack(spacing: 4) {
             Image(systemName: symbol)
                 .font(expanded ? .caption : .caption2)
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(AppTheme.invertedForeground.opacity(0.72))
             Text(value)
                 .font((expanded ? Font.caption : Font.caption2).weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.invertedForeground)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func previewService(symbol: String, title: String, inverted: Bool) -> some View {
+    private func previewService(
+        symbol: String,
+        title: String,
+        inverted: Bool = false,
+        glass: Bool = false,
+        commandAccent: Bool = false
+    ) -> some View {
         HStack(spacing: expanded ? 11 : 7) {
             Image(systemName: symbol)
                 .font(expanded ? .subheadline : .caption2)
+                .foregroundStyle(AppTheme.accent)
                 .frame(width: expanded ? 32 : 22, height: expanded ? 32 : 22)
-                .background((inverted ? Color.white : Color.primary).opacity(0.07))
+                .background(AppTheme.softAccent)
                 .clipShape(RoundedRectangle(cornerRadius: expanded ? 9 : 6, style: .continuous))
             Text(title)
                 .font((expanded ? Font.subheadline : Font.caption2).weight(.medium))
@@ -651,11 +735,30 @@ private struct LaunchpadThemePreviewArtwork: View {
                 .fill(Color.green)
                 .frame(width: expanded ? 7 : 5, height: expanded ? 7 : 5)
         }
-        .foregroundStyle(inverted ? Color.white : Color.primary)
+        .foregroundStyle(inverted ? AppTheme.invertedForeground : AppTheme.primaryInk)
         .padding(.horizontal, expanded ? 12 : 8)
         .frame(minHeight: expanded ? 52 : 30)
-        .background(inverted ? Color.white.opacity(0.08) : Color(.systemBackground).opacity(0.82))
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 16 : 10, style: .continuous))
+        .background(
+            glass
+                ? Color.white.opacity(colorScheme == .dark ? 0.07 : 0.26)
+                : (inverted ? Color.white.opacity(0.08) : AppTheme.secondarySurface)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: expanded ? 16 : 11, style: .continuous))
+        .overlay(alignment: .leading) {
+            if commandAccent {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(AppTheme.accent.opacity(0.5))
+                    .frame(width: 2.5)
+                    .padding(.vertical, 5)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: expanded ? 16 : 11, style: .continuous)
+                .stroke(
+                    glass ? Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42) : AppTheme.hairline,
+                    lineWidth: 1
+                )
+        }
     }
 }
 
