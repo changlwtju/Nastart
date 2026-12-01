@@ -41,7 +41,20 @@
    - `xcodebuild -project tvos/NastartTV/NastartTV.xcodeproj -scheme NastartTV -destination "generic/platform=tvOS" CODE_SIGNING_ALLOWED=NO build`：**`** BUILD SUCCEEDED **`**。
 5. **文档完整性**：`python3 scripts/check_documentation.py` 通过（0 缺失链接）。
 
-## 三、待真机实屏确认与后续路线 A 接续
+## 三、四台真机实签构建、保留数据覆盖部署与实屏核对（2026-12-02）
 
-- 当前本地模拟器无截屏/人眼美感核验与 tvOS 实体遥控跑测；待打包覆盖真机后重点目视检视：① 启动台收敛度与半高 Sheet 体验；② `#F9F9F7` / `#121214` 深浅色与黑白反色胶囊实机观感；③ Agent 四步引导 + `show-config` + 6 格 OTP 流程；④ Apple TV Jellyfin 首页顶栏胶囊对齐、220pt 大卡与加粗进度条。
-- 路线 A 后续在 UI 方向确认无误后，继续按任务书推进 **T07–T12、T14**。
+基于 Clean `HEAD 6e2e50f1`（Xcode 27.2 `27B52`，`ENABLE_DEBUG_DYLIB=NO`）完成 iOS 与 tvOS 真机签名构建并全部完成真机保留数据覆盖安装与正常拉起：
+
+1. **包与签名校验**：
+   - **iOS (`Nastart.app`)**：`codesign --verify --deep --strict` 通过；`Nastart.app/Nastart` SHA-256 = `a08b47c869bbda8fbab5b05f12b430af373d796dd21113457b1554cf4db7ac5c`；签名描述文件包含全部三台 iOS 设备（有效期至 `2026-12-08`）。
+   - **tvOS (`NastartTV.app`)**：`codesign --verify --deep --strict` 通过；`NastartTV.app/NastartTV` SHA-256 = `e51febf5d93adf8b7d06d3d9be49478e2834d12c77ff636ed74fb5c87687cfa7`；签名描述文件包含目标 Apple TV 设备（有效期至 `2026-12-08`）。
+2. **四台设备保留数据部署、偏好核对与正常启动结果**（原始设备偏好/截屏/过程证据存于仓库外本机私有证据目录 `~/Library/Application Support/Nastart/DebugEvidence/20261202-ui-overhaul/`）：
+   - **iPad (`iPad15,7` / iPadOS `26.6`，USB)**：停止旧 PID `6941` → `devicectl` 保留覆盖成功 → 无参数正常启动 PID `7261`（存活确认）→ HouseArrest 偏好对比 `28/28` Nastart 键全等（仅启动后系统写入 2 个 `SK*LastChecked` 键），实屏截屏已核（`1640×2360`，顶部悬浮 Tab pill + `DS918+` 在线 + `存储与媒体` + `收藏 2` + `媒体 3`（含 `Jellyfin`）+ `全部工具与已发现容器 (38)`）。
+   - **iPhone 13 (`iPhone14,5` / iOS `16.3.1`，USB)**：DVT 停止旧 PID `30267` → `ios-deploy --no-wifi --nostart` 保留覆盖完成 → DVT 空环境正常启动 PID `30288`（存活确认）→ 安装后及启动后 HouseArrest `35/35` 非诊断偏好零变化（`allNonDiagnosticPreferencesEqual: true`），实屏截屏已核（暖米白画布、卡片层级及 `媒体 3` 首项 `Jellyfin` 正常渲染）。
+   - **iPhone 18 Pro Max (`iPhone19,7` / iOS `27.0`，Wi-Fi CoreDevice)**：先通过 `devicectl` 容器导出核实原 `connect.remembered.host` 为用户域名+端口（未改内网 IP），停止旧 PID `46999` → `devicectl` 保留覆盖成功 → 安装后 `37/37` 非诊断偏好全等 → 正常启动 PID `47199`（存活确认），启动后 `connect.remembered.host` 保持不变（仅系统 `SKSubscriptionStatusUpdatesLastChecked` 更新），实屏截屏已核（`1320×2868`）。
+   - **Apple TV 4K (`AppleTV14,1` / tvOS `27.2`，Wi-Fi CoreDevice)**：导出容器偏好后停止旧 PID `5929` → `devicectl` 保留覆盖成功 → `18/18` 偏好全等 → 正常启动 PID `6369`（存活确认），4K 实屏截屏已核（`3840×2160`，Claude 橘色全胶囊顶栏高亮、`Synology DSM` 概览与三指标卡、存储入口及 `Docker 服务 10/18` 正常呈现）。
+
+## 四、待用户目视定版与后续路线 A 接续
+
+- 四台真机均已落地运行新版 UI，当前最直观待用户手动点按定版：① 启动台半高 Sheet / 三主题（清流/流光/栈列）切换观感；② Agent 四步引导 + `show-config` + 6 格 OTP 流程；③ Apple TV 遥控进入 Jellyfin 详情/分类与音频播放界面交互；若不符合预期可通过 `git reset --hard checkpoint/pre-claude-ui-2026-12-02` 一秒回退。
+- 路线 A 后续在 UI 方向确认定版后，继续按任务书推进 **T07–T12、T14**。
