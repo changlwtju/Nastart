@@ -1363,11 +1363,7 @@ private struct OtherDiscoveredServicesDrawer: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
-                .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                        .stroke(AppTheme.hairline, lineWidth: 1)
-                }
+                .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
             }
             .buttonStyle(.plain)
 
