@@ -30,8 +30,14 @@
           HStack(alignment: .bottom, spacing: 36) {
             if showsPoster { artwork.frame(width: 200, height: 300) }
             content.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(36).foregroundStyle(.white).environment(\.colorScheme, .dark)
-        }.frame(minHeight: 580).clipShape(RoundedRectangle(cornerRadius: 20))
+          }.padding(40).foregroundStyle(.white).environment(\.colorScheme, .dark)
+        }
+        .frame(minHeight: 580)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .stroke(.white.opacity(0.12), lineWidth: 1)
+        )
       #else
         Group {
           if typeSize.isAccessibilitySize {
@@ -66,10 +72,21 @@
     private var minimumHeight: CGFloat {
       heightClass == .compact ? 220 : (widthClass == .regular ? 390 : 310)
     }
-    private var scrim: some View {
-      LinearGradient(
-        colors: [.black.opacity(0.08), .black.opacity(0.22), .black.opacity(0.94)],
-        startPoint: .top, endPoint: .bottom)
+    @ViewBuilder private var scrim: some View {
+      #if os(tvOS)
+        ZStack {
+          LinearGradient(
+            colors: [.black.opacity(0.50), .black.opacity(0.76), .black.opacity(0.96)],
+            startPoint: .top, endPoint: .bottom)
+          LinearGradient(
+            colors: [.black.opacity(0.86), .black.opacity(0.56), .black.opacity(0.16)],
+            startPoint: .leading, endPoint: .trailing)
+        }
+      #else
+        LinearGradient(
+          colors: [.black.opacity(0.14), .black.opacity(0.32), .black.opacity(0.94)],
+          startPoint: .top, endPoint: .bottom)
+      #endif
     }
     private var artwork: some View {
       Rectangle().fill(.black.opacity(0.24)).overlay {
@@ -565,7 +582,11 @@
         if let text = Self.normalized(text) {
           Text(text)
             #if os(tvOS)
-              .font(.system(size: 28)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(lines)
+              .font(.system(size: 26, weight: .regular))
+              .foregroundStyle(Color(white: 0.92))
+              .lineSpacing(6)
+              .frame(maxWidth: 840, alignment: .leading)
+              .lineLimit(lines)
             #else
               .font(.body).foregroundStyle(.primary).lineSpacing(5)
               .lineLimit(typeSize.isAccessibilitySize ? nil : lines)
@@ -687,18 +708,28 @@
     let pressed: Bool
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
-      content.labelStyle(.titleAndIcon).font(.headline.weight(.semibold))
-        #if os(tvOS)
-          .frame(minWidth: 220, minHeight: 56).padding(.horizontal, 18)
-        #else
+      #if os(tvOS)
+        content.labelStyle(.titleAndIcon).font(.system(size: 26, weight: .semibold))
+          .frame(minWidth: 210, minHeight: 56).padding(.horizontal, 24)
+          .foregroundStyle(enabled ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.secondary)
+          .background(enabled ? (focused ? accent : Color(red: 0.96, green: 0.96, blue: 0.95)) : disabledFill)
+          .clipShape(Capsule())
+          .overlay(Capsule().stroke(focused ? .white : .clear, lineWidth: 3))
+          .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+          .shadow(color: .black.opacity(focused ? 0.35 : 0.15), radius: 14, y: 8)
+          .opacity(pressed ? 0.8 : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+      #else
+        content.labelStyle(.titleAndIcon).font(.headline.weight(.semibold))
           .frame(maxWidth: .infinity, minHeight: 48)
-        #endif
-        .foregroundStyle(enabled ? (focused ? Color.black : Color.white) : Color.secondary)
-        .background(enabled ? accent : disabledFill)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(focused ? .white : .clear, lineWidth: 3))
-        .opacity(pressed ? 0.8 : 1)
+          .foregroundStyle(enabled ? (focused ? Color.black : Color.white) : Color.secondary)
+          .background(enabled ? accent : disabledFill)
+          .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(focused ? .white : .clear, lineWidth: 3))
+          .opacity(pressed ? 0.8 : 1)
+      #endif
     }
     /// 禁用态用灰底和次要文字色，与 App 的主按钮一致；不再用降低透明度的强调色。
     private var disabledFill: Color {

@@ -151,10 +151,12 @@ extension View {
 }
 
 enum TVType {
-    static let title = Font.system(size: 40, weight: .semibold)
-    static let section = Font.system(size: 32, weight: .semibold)
-    static let body = Font.system(size: 28)
-    static let caption = Font.system(size: 24)
+    static let hero = Font.system(size: 46, weight: .semibold)
+    static let title = Font.system(size: 38, weight: .semibold)
+    static let section = Font.system(size: 30, weight: .semibold)
+    static let body = Font.system(size: 26, weight: .regular)
+    static let caption = Font.system(size: 22, weight: .regular)
+    static let micro = Font.system(size: 18, weight: .medium)
 }
 
 enum TVLayout {
@@ -328,6 +330,37 @@ struct TVTileStyle: ButtonStyle {
     }
 }
 
+struct TVHeroSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TVType.body.weight(.semibold))
+            .frame(minHeight: 56)
+            .padding(.horizontal, 24)
+            .foregroundStyle(
+                enabled
+                    ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color(red: 0.96, green: 0.96, blue: 0.95))
+                    : Color.secondary
+            )
+            .background(
+                enabled
+                    ? (focused ? TVTheme.accent : Color.white.opacity(0.14))
+                    : Color.gray.opacity(0.25),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(focused ? .white : .white.opacity(0.24), lineWidth: focused ? 3 : 1)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+            .shadow(color: .black.opacity(focused ? 0.32 : 0.12), radius: 12, y: 6)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
 struct TVPageHeading: View {
     let title: String
     let subtitle: String
@@ -349,13 +382,13 @@ struct TVFeatureTile: View {
                     .frame(width: 320, alignment: .leading).lineLimit(2)
                 Text(subtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(2)
             } else {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(title).font(TVType.body.weight(.semibold)).lineLimit(1)
-                    Text(subtitle).font(.system(size: 23)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(subtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.system(size: 17, weight: .semibold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(.secondary)
         }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: compact ? TVLayout.informationRowHeight : TVLayout.cardHeight)
     }
@@ -364,9 +397,9 @@ struct TVFeatureTile: View {
 struct TVIconBadge: View {
     let symbol: String
     var body: some View {
-        Image(systemName: symbol).font(.system(size: 38, weight: .medium))
-            .foregroundStyle(TVTheme.accent).frame(width: 76, height: 76)
-            .background(TVTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
+        Image(systemName: symbol).font(.system(size: 32, weight: .medium))
+            .foregroundStyle(TVTheme.accent).frame(width: 72, height: 72)
+            .background(TVTheme.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -525,17 +558,17 @@ struct TVLibraryView: View {
                                     dismiss()
                                 } label: {
                                     Label("返回", systemImage: "chevron.left")
-                                        .font(.system(size: 26, weight: .medium))
+                                        .font(TVType.body.weight(.medium))
                                         .padding(.horizontal, 24)
-                                        .frame(height: 58)
+                                        .frame(height: 56)
                                 }
                                 .buttonStyle(TVCapsuleButtonStyle())
                             }
                             NavigationLink { TVMediaGrid(client: client, title: "搜索", parent: nil, searchMode: true) } label: {
                                 Label("搜索媒体", systemImage: "magnifyingglass")
-                                    .font(.system(size: 26, weight: .medium))
+                                    .font(TVType.body.weight(.medium))
                                     .padding(.horizontal, 24)
-                                    .frame(height: 58)
+                                    .frame(height: 56)
                             }
                             .buttonStyle(TVCapsuleButtonStyle())
                             MediaLibraryMenu {
@@ -568,8 +601,8 @@ struct TVLibraryView: View {
                                         endPoint: .bottom
                                     )
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text(library.Name).font(.system(size: 34, weight: .semibold))
-                                        Label("浏览媒体库", systemImage: "arrow.right").font(.system(size: 22)).foregroundStyle(.white.opacity(0.78))
+                                        Text(library.Name).font(TVType.section)
+                                        Label("浏览媒体库", systemImage: "arrow.right").font(TVType.caption).foregroundStyle(.white.opacity(0.82))
                                     }.foregroundStyle(.white).padding(24)
                                 }.frame(height: 220).clipped().clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
                             }.buttonStyle(TVTileStyle())
@@ -685,9 +718,9 @@ struct TVMediaGrid: View {
                                 reload = UUID()
                             } label: {
                                 Label(favoritesOnly ? "仅看收藏" : "全部内容", systemImage: favoritesOnly ? "heart.fill" : "heart")
-                                    .font(.system(size: 26, weight: .medium))
+                                    .font(TVType.body.weight(.medium))
                                     .padding(.horizontal, 24)
-                                    .frame(height: 58)
+                                    .frame(height: 56)
                             }
                             .buttonStyle(TVCapsuleButtonStyle())
                             .accessibilityIdentifier("tv.media.favorites")
@@ -1054,7 +1087,7 @@ struct TVDetailView: View {
                             })
                         MediaDetailActionRow {
                             Button { playback = TVPlayIntent(item: item, resume: item.resumeSeconds > 0) }
-                                label: { Label(item.resumeSeconds > 0 ? "继续播放" : "播放", systemImage: "play.fill").font(TVType.body) }
+                                label: { Label(item.resumeSeconds > 0 ? "继续播放" : "播放", systemImage: "play.fill") }
                                 .accessibilityIdentifier("tv.play")
                                 .buttonStyle(NastartMediaActionButtonStyle())
                                 .focused($focusedDetail, equals: "tv.play")
@@ -1062,8 +1095,8 @@ struct TVDetailView: View {
                                 .onMoveCommand { moveDetailFocus(from: "tv.play", direction: $0) }
                             if item.resumeSeconds > 0 {
                                 Button { playback = TVPlayIntent(item: item, resume: false) }
-                                    label: { Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol).font(TVType.body) }
-                                    .buttonStyle(NastartMediaActionButtonStyle())
+                                    label: { Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol) }
+                                    .buttonStyle(TVHeroSecondaryButtonStyle())
                                     .accessibilityIdentifier("tv.play.restart")
                                     .focused($focusedDetail, equals: "tv.play.restart")
                                     .tvDetailFocusFrame("tv.play.restart")
@@ -1071,9 +1104,8 @@ struct TVDetailView: View {
                             }
                             Button { toggleFavorite() } label: {
                                 Label(isFavoriteState ? "已收藏" : "收藏", systemImage: isFavoriteState ? "heart.fill" : "heart")
-                                    .font(TVType.body)
                             }
-                            .buttonStyle(TVTileStyle())
+                            .buttonStyle(TVHeroSecondaryButtonStyle())
                             .disabled(savingUserData)
                             .accessibilityIdentifier("tv.detail.favorite")
                             .focused($focusedDetail, equals: "tv.detail.favorite")
@@ -1081,16 +1113,16 @@ struct TVDetailView: View {
                             .onMoveCommand { moveDetailFocus(from: "tv.detail.favorite", direction: $0) }
                             Button { togglePlayed() } label: {
                                 Label(isPlayedState ? "已看完" : "标为已看", systemImage: isPlayedState ? "checkmark.circle.fill" : "checkmark.circle")
-                                    .font(TVType.body)
                             }
-                            .buttonStyle(TVTileStyle())
+                            .buttonStyle(TVHeroSecondaryButtonStyle())
                             .disabled(savingUserData)
                             .accessibilityIdentifier("tv.detail.played")
                             .focused($focusedDetail, equals: "tv.detail.played")
                             .tvDetailFocusFrame("tv.detail.played")
                             .onMoveCommand { moveDetailFocus(from: "tv.detail.played", direction: $0) }
                             if foldsOverview {
-                                Button(expandedOverview ? "收起简介" : "展开简介") { expandedOverview.toggle() }.font(TVType.body)
+                                Button(expandedOverview ? "收起简介" : "展开简介") { expandedOverview.toggle() }
+                                    .buttonStyle(TVHeroSecondaryButtonStyle())
                                     .accessibilityIdentifier("tv.detail.overview")
                                     .focused($focusedDetail, equals: "tv.detail.overview")
                                     .tvDetailFocusFrame("tv.detail.overview")
@@ -1729,7 +1761,7 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
     }
     private func option(_ label: String, id: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button { action(); revision += 1 } label: {
-            HStack { Text(label).font(.system(size: 26)); Spacer(); if selected { Image(systemName: "checkmark").foregroundStyle(AppTheme.accent) } }
+            HStack { Text(label).font(TVType.body); Spacer(); if selected { Image(systemName: "checkmark").foregroundStyle(AppTheme.accent) } }
                 .padding(16).frame(maxWidth: .infinity)
         }.buttonStyle(TVTileStyle()).focused($focused, equals: id).accessibilityIdentifier("tv.player.option." + id).accessibilityValue(selected ? "已选择" : "未选择")
             .tvDetailFocusFrame("tv.player.option." + id)
@@ -1740,17 +1772,17 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
             Spacer()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(panel.rawValue).font(.system(size: 30, weight: .semibold))
+                    Text(panel.rawValue).font(TVType.section)
                     switch panel {
                     case .audio:
-                        if controls.audio.isEmpty { Text("当前媒体流未提供可切换的音轨。").font(.system(size: 25)).focusable().focused($focused, equals: "panel.first") }
+                        if controls.audio.isEmpty { Text("当前媒体流未提供可切换的音轨。").font(TVType.body).focusable().focused($focused, equals: "panel.first") }
                         ForEach(Array(controls.audio.enumerated()), id: \.element.id) { offset, track in
                             option(track.name, id: offset == 0 ? "panel.first" : "audio.\(track.id)", selected: controls.selectedAudio == track.id) { controls.selectAudio(track.id) }
                         }
                         option(controls.muted ? "取消静音" : "静音", id: "mute", selected: controls.muted) { controls.toggleMute() }
                     case .subtitles:
                         if controls.subtitles.isEmpty && !controls.canDisableSubtitles {
-                            Text("当前媒体流没有独立字幕轨。已烧录进画面的字幕无法在此关闭或改位置。").font(.system(size: 25)).focusable().focused($focused, equals: "panel.first")
+                            Text("当前媒体流没有独立字幕轨。已烧录进画面的字幕无法在此关闭或改位置。").font(TVType.body).focusable().focused($focused, equals: "panel.first")
                         } else {
                             if controls.canDisableSubtitles {
                                 option("关闭字幕", id: "panel.first", selected: controls.selectedSubtitle == -1) { controls.selectSubtitle(-1) }
@@ -1760,7 +1792,7 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                             }
                         }
                         if controls.supportsSubtitlePreferences && (!controls.subtitles.isEmpty || controls.canDisableSubtitles) {
-                            Text("字幕样式与同步").font(.system(size: 24)).foregroundStyle(.secondary)
+                            Text("字幕样式与同步").font(TVType.caption).foregroundStyle(.secondary)
                             ForEach(TVSubtitleSizePreset.allCases) { preset in
                                 option(
                                     "字号 · \(preset.title)",
@@ -1803,17 +1835,17 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                             }
                         }
                     case .settings:
-                        Text("播放速度").font(.system(size: 24)).foregroundStyle(.secondary)
+                        Text("播放速度").font(TVType.caption).foregroundStyle(.secondary)
                         ForEach(Array(PlaybackControlDesign.rates.enumerated()), id: \.offset) { offset, rate in
                             option(String(format: "%gx", rate), id: offset == 0 ? "panel.first" : "rate.\(offset)", selected: abs(controls.rate-rate) < 0.01) { controls.setRate(rate) }
                         }
-                        Text("画面比例").font(.system(size: 24)).foregroundStyle(.secondary)
+                        Text("画面比例").font(TVType.caption).foregroundStyle(.secondary)
                         option("适合画面", id: "fit", selected: controls.pictureMode == .fit) { controls.pictureMode = .fit }
                         option("填满屏幕（裁切）", id: "fill", selected: controls.pictureMode == .fill) { controls.pictureMode = .fill }
                         option("拉伸填满", id: "stretch", selected: controls.pictureMode == .stretch) { controls.pictureMode = .stretch }
                         if controls.supportsHDRPreferences {
                             Text("动态范围与 HDR（\(controls.deviceSupportsHDR ? "设备支持 HDR" : "当前显示为 SDR")）")
-                                .font(.system(size: 23))
+                                .font(TVType.caption)
                                 .foregroundStyle(.secondary)
                             ForEach(TVDynamicRangeMode.allCases) { mode in
                                 option(
@@ -1831,7 +1863,7 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                         TVSleepTimerPanelSection(focused: $focused) {
                             revision += 1
                         }
-                        Text(info).font(.system(size: 24)).foregroundStyle(.secondary).focusable()
+                        Text(info).font(TVType.caption).foregroundStyle(.secondary).focusable()
                         option("结束播放", id: "finish", action: finish)
                     }
                 }.padding(24)
@@ -1986,7 +2018,7 @@ private struct TVSleepTimerPanelSection: View {
     @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
 
     var body: some View {
-        Text("睡眠定时").font(.system(size: 24)).foregroundStyle(.secondary)
+        Text("睡眠定时").font(TVType.caption).foregroundStyle(.secondary)
         option("关闭", id: "sleep.off", selected: sleepTimer.mode == .off) {
             sleepTimer.select(.off)
         }
@@ -2006,7 +2038,7 @@ private struct TVSleepTimerPanelSection: View {
             onSelect()
         } label: {
             HStack {
-                Text(label).font(.system(size: 26))
+                Text(label).font(TVType.body)
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)

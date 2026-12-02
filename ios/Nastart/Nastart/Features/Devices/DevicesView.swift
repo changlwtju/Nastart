@@ -123,6 +123,7 @@ struct DevicesView: View {
                 }.nastartListSection()
             }
             .listStyle(.insetGrouped)
+            .nastartCompactListSpacing()
             .nastartReadableWidth()
             .nastartPageTheme()
             .navigationTitle("tab.devices")
@@ -541,13 +542,13 @@ private struct ContainerServiceIcon: View {
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Image(systemName: symbolName)
-                .font(.system(size: size * 0.4, weight: .medium))
+                .font(.system(size: size * 0.44, weight: .medium))
                 .foregroundStyle(AppTheme.accent)
                 .frame(width: size, height: size)
-                .background(AppTheme.accent.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(AppTheme.accent.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous)
                         .stroke(AppTheme.hairline, lineWidth: 1)
                 }
 

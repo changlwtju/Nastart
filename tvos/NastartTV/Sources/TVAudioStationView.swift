@@ -456,7 +456,7 @@ struct TVAudioStationEntry: View {
                             Task { await store.loadActiveTab() }
                         } label: {
                             Text(tab.title)
-                                .font(.system(size: 24, weight: store.tab == tab ? .bold : .medium))
+                                .font(store.tab == tab ? TVType.body.weight(.bold) : TVType.body.weight(.medium))
                                 .foregroundStyle(store.tab == tab ? TVTheme.accent : .primary)
                                 .padding(.horizontal, 24)
                                 .padding(.vertical, 12)

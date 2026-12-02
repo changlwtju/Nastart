@@ -37,9 +37,9 @@ struct TasksView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .padding(.vertical, 2)
                 }
-                .nastartListSection()
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
 
                 notificationPermissionSection
 
@@ -122,55 +122,6 @@ struct TasksView: View {
                                 )
                             }
                         }
-                        Button {
-                            guard !isRunningAutoCheck else { return }
-                            isRunningAutoCheck = true
-                            Task {
-                                defer { isRunningAutoCheck = false }
-                                await dataStore.runLiveAutoDetection(using: connectionStore)
-                            }
-                        } label: {
-                            HStack {
-                                Label("立即运行自动检测", systemImage: "arrow.clockwise.circle")
-                                Spacer()
-                                if isRunningAutoCheck {
-                                    ProgressView()
-                                } else if let lastCheck = dataStore.lastAutoDetectionAt {
-                                    Text(lastCheck, style: .time)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .disabled(isRunningAutoCheck)
-                        .accessibilityIdentifier("tasks.watch.runAutoCheck")
-                        #if DEBUG
-                        Button {
-                            debugNotificationScheduledAt = dataStore.scheduleQuickDebugNotification(delaySeconds: 15)
-                                .nextReminderAt
-                        } label: {
-                            HStack {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(verbatim: "Debug · 测试本地通知")
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Text(verbatim: "15 秒后送达")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: "bell.badge")
-                                }
-                                Spacer()
-                                if let scheduledAt = debugNotificationScheduledAt {
-                                    Text(scheduledAt, style: .time)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("tasks.debug.scheduleQuickNotification")
-                        #endif
                     case .history:
                         if dataStore.completedTasks.isEmpty {
                             TaskEmptyView(
@@ -197,8 +148,64 @@ struct TasksView: View {
                         Text("自动监测证书到期、域名可达性、Agent 与存储阈值，同时支持手动创建与跨端同步。")
                     }
                 }.nastartListSection()
+
+                if segment == .watching {
+                    Section {
+                        Button {
+                            guard !isRunningAutoCheck else { return }
+                            isRunningAutoCheck = true
+                            Task {
+                                defer { isRunningAutoCheck = false }
+                                await dataStore.runLiveAutoDetection(using: connectionStore)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                NastartIconBadge(symbol: "arrow.clockwise")
+                                Text("立即运行自动检测")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                Spacer()
+                                if isRunningAutoCheck {
+                                    ProgressView()
+                                } else if let lastCheck = dataStore.lastAutoDetectionAt {
+                                    Text(lastCheck, style: .time)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                }
+                            }
+                        }
+                        .disabled(isRunningAutoCheck)
+                        .accessibilityIdentifier("tasks.watch.runAutoCheck")
+                        #if DEBUG
+                        Button {
+                            debugNotificationScheduledAt = dataStore.scheduleQuickDebugNotification(delaySeconds: 15)
+                                .nextReminderAt
+                        } label: {
+                            HStack(spacing: 12) {
+                                NastartIconBadge(symbol: "bell.badge")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: "Debug · 测试本地通知")
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(AppTheme.primaryInk)
+                                    Text(verbatim: "15 秒后送达")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                }
+                                Spacer()
+                                if let scheduledAt = debugNotificationScheduledAt {
+                                    Text(scheduledAt, style: .time)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("tasks.debug.scheduleQuickNotification")
+                        #endif
+                    }.nastartListSection()
+                }
             }
             .listStyle(.insetGrouped)
+            .nastartCompactListSpacing()
             .nastartReadableWidth()
             .nastartPageTheme()
             .navigationTitle("tab.tasks")
@@ -364,19 +371,15 @@ private struct ReminderWatchRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbolName ?? kind.symbolName)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: 36, height: 36)
-                .background(AppTheme.accent.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            NastartIconBadge(symbol: symbolName ?? kind.symbolName)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(titleKey ?? kind.titleKey)
                     .font(.body.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryInk)
                 Text(detail)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppTheme.secondaryInk)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -384,13 +387,13 @@ private struct ReminderWatchRow: View {
             Spacer(minLength: 8)
 
             Text(statusKey)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppTheme.secondaryInk)
                 .multilineTextAlignment(.trailing)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .padding(.vertical, 6)
+        .padding(.vertical, 3)
     }
 }
 
@@ -436,19 +439,15 @@ private struct TaskRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: task.symbol)
-                .font(.subheadline)
-                .foregroundStyle(task.requiresAttention ? .orange : .primary)
-                .frame(width: 34, height: 34)
-                .nastartSurface()
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            NastartIconBadge(symbol: task.symbol)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(LocalizedStringKey(task.title))
-                    .font(.body)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryInk)
                 Text(LocalizedStringKey(task.subtitle))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
             }
 
             Spacer(minLength: 8)
@@ -457,26 +456,32 @@ private struct TaskRow: View {
             case .expired:
                 Text("tasks.watch.status.expired")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(AppTheme.statusDanger)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.statusDanger.opacity(0.11), in: Capsule())
             case .leadWindowActive:
                 Text("tasks.watch.status.expiring")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AppTheme.statusWarning)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.statusWarning.opacity(0.11), in: Capsule())
             case .muted:
                 Image(systemName: "bell.slash")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppTheme.secondaryInk)
                     .accessibilityLabel(Text("tasks.detail.mute"))
             case .authorizationDenied:
                 Image(systemName: "exclamationmark.triangle")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AppTheme.statusWarning)
             default:
                 EmptyView()
             }
 
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
     }
 }
 

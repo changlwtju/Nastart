@@ -155,13 +155,12 @@ struct DeviceSummaryPanel: View {
 
     private var titleCluster: some View {
         HStack(alignment: .center, spacing: 11) {
-            Image(systemName: "server.rack")
-                .font(.system(size: compact ? 17 : 19, weight: .semibold))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: compact ? 38 : 42, height: compact ? 38 : 42)
-                .background(AppTheme.accent.opacity(0.11))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityHidden(true)
+            NastartIconBadge(
+                symbol: "server.rack",
+                side: compact ? 38 : 42,
+                iconSize: compact ? 17 : 19,
+                cornerRadius: AppTheme.iconBadgeCornerRadius
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(device.name)

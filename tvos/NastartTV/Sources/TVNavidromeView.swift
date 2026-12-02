@@ -601,7 +601,7 @@ struct TVNavidromeEntry: View {
                             store.tab = item
                         } label: {
                             Text(item.title)
-                                .font(.system(size: 24, weight: store.tab == item ? .bold : .medium))
+                                .font(store.tab == item ? TVType.body.weight(.bold) : TVType.body.weight(.medium))
                                 .foregroundStyle(store.tab == item ? TVTheme.accent : .primary)
                                 .padding(.horizontal, 24)
                                 .padding(.vertical, 14)
@@ -609,6 +609,7 @@ struct TVNavidromeEntry: View {
                         .buttonStyle(TVTileStyle())
                     }
                 }
+                .focusSection()
 
                 if let errorMessage = store.errorMessage {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
@@ -643,7 +644,7 @@ struct TVNavidromeEntry: View {
                         Task { await store.loadAlbums(sort: sortType) }
                     } label: {
                         Text(sortType.title)
-                            .font(.system(size: 20, weight: store.albumSort == sortType ? .bold : .medium))
+                            .font(store.albumSort == sortType ? TVType.caption.weight(.bold) : TVType.caption.weight(.medium))
                             .foregroundStyle(store.albumSort == sortType ? TVTheme.accent : .secondary)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
@@ -651,6 +652,7 @@ struct TVNavidromeEntry: View {
                     .buttonStyle(TVTileStyle())
                 }
             }
+            .focusSection()
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 340), spacing: 24)], spacing: 24) {
                 ForEach(store.albums) { album in

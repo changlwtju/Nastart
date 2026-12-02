@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import Network
 import NetworkMedia
 import KSPlayer
 import CryptoKit
@@ -58,12 +59,44 @@ struct TVJellyfinEntry: View {
 
 struct TVSettingsView: View {
     @EnvironmentObject private var state: TVAppState
+    @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
     @State private var disconnectNAS = false
     @State private var disconnectError: String?
     var body: some View {
         ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     TVPageHeading(title: "我的", subtitle: "设置与连接")
+                    #if DEBUG
+                    Button {
+                        debugPlusOverride.toggle()
+                        if !debugPlusOverride && theme != TVLaunchpadTheme.cleanGrid.rawValue {
+                            theme = TVLaunchpadTheme.cleanGrid.rawValue
+                        }
+                    } label: {
+                        HStack(spacing: 20) {
+                            TVIconBadge(symbol: "sparkles")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("调试 · 模拟 Nastart Plus 会员")
+                                    .font(TVType.body.weight(.semibold))
+                                Text(debugPlusOverride ? "已解锁「流光」「栈列」全部主题预览" : "点击立即开启，在「外观与主题」中体验全部 3 套主题")
+                                    .font(TVType.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(debugPlusOverride ? "已开启" : "未开启")
+                                .font(TVType.body.weight(.semibold))
+                                .foregroundStyle(debugPlusOverride ? TVTheme.accent : .secondary)
+                        }
+                        .padding(24)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(TVTileStyle())
+                    .focusSection()
+                    .accessibilityIdentifier("tv.settings.debugPlusToggle")
+                    #endif
                     Text("设置").font(TVType.section)
                     TVFixedFeatureGrid(columns: 3) {
                         ForEach(NastartSettingsDestination.allCases) { destination in
@@ -85,7 +118,10 @@ struct TVSettingsView: View {
                         Button { disconnectNAS = true } label: {
                             Label("断开 NAS", systemImage: "rectangle.portrait.and.arrow.right")
                                 .font(TVType.caption).padding(16)
-                        }.buttonStyle(TVServiceInsetStyle()).accessibilityIdentifier("tv.settings.disconnectNAS")
+                        }
+                        .buttonStyle(TVServiceInsetStyle())
+                        .focusSection()
+                        .accessibilityIdentifier("tv.settings.disconnectNAS")
                     }
                     if let disconnectError { Text(disconnectError).font(TVType.caption).foregroundStyle(.red) }
                 }.tvPageInsets()
@@ -231,6 +267,7 @@ struct TVAppearanceSettings: View {
     @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
     #endif
     @State private var showPlusRequiredAlert = false
+    @State private var pendingUnlockTheme: TVLaunchpadTheme?
 
     private var hasPlus: Bool {
         #if DEBUG
@@ -248,26 +285,55 @@ struct TVAppearanceSettings: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 TVPageHeading(title: "外观与启动台", subtitle: "Nastart 设置")
+                #if DEBUG
+                Button {
+                    debugPlusOverride.toggle()
+                    if !debugPlusOverride && theme != TVLaunchpadTheme.cleanGrid.rawValue {
+                        theme = TVLaunchpadTheme.cleanGrid.rawValue
+                    }
+                } label: {
+                    HStack(spacing: 20) {
+                        TVIconBadge(symbol: "wrench.and.screwdriver")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("调试 · 模拟 Nastart Plus 权益")
+                                .font(TVType.body.weight(.semibold))
+                            Text(debugPlusOverride ? "已开启 · 可自由切换并验收「流光」「栈列」" : "点击开启即可解锁「流光」「栈列」真实大屏效果")
+                                .font(TVType.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(debugPlusOverride ? "已开启" : "已关闭")
+                            .font(TVType.body.weight(.semibold))
+                            .foregroundStyle(debugPlusOverride ? TVTheme.accent : .secondary)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(TVTileStyle())
+                .focusSection()
+                .accessibilityIdentifier("tv.appearance.debugPlusToggle")
+                #endif
                 Text("显示模式").font(TVType.section)
                 HStack(spacing: TVLayout.gap) {
                     ForEach([("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")], id: \.0) { value, title in
                         Button { themeMode = value } label: { choice(title, selected: themeMode == value) }
                             .accessibilityIdentifier("tv.appearance.mode." + value)
                     }
-                }.buttonStyle(TVTileStyle())
+                }.buttonStyle(TVTileStyle()).focusSection()
                 Text("海报大小").font(TVType.section)
                 HStack(spacing: TVLayout.gap) {
                     ForEach(TVPosterDensity.allCases) { option in
                         Button { posterDensity = option.rawValue } label: { choice(option.title, selected: posterDensity == option.rawValue) }
                             .accessibilityIdentifier("tv.appearance.posters." + String(option.rawValue))
                     }
-                }.buttonStyle(TVTileStyle())
+                }.buttonStyle(TVTileStyle()).focusSection()
                 Text("App 主题").font(TVType.section)
                 TVFixedFeatureGrid(columns: 3) {
                   ForEach(TVLaunchpadTheme.allCases) { option in
                     let isLocked = option.requiresPlus && !hasPlus
                     Button {
                         if isLocked {
+                            pendingUnlockTheme = option
                             showPlusRequiredAlert = true
                         } else {
                             theme = option.rawValue
@@ -294,8 +360,8 @@ struct TVAppearanceSettings: View {
                     NastartLaunchpadCardRows(compactMetrics: $compactMetrics,
                         showServiceStatus: $showServiceStatus, showCardSubtitle: $showCardSubtitle,
                         identifierPrefix: "tv.appearance")
-                }.font(TVType.body)
-                Toggle("显示服务镜像与详细信息", isOn: $showDetails).font(TVType.body)
+                }.font(TVType.body).focusSection()
+                Toggle("显示服务镜像与详细信息", isOn: $showDetails).font(TVType.body).focusSection()
                 Text("默认展示 Docker 容器服务，套件不在启动台展示。可在管理显示中逐项调整；设备页保留完整服务清单。")
                     .font(TVType.caption).foregroundStyle(.secondary)
             }.tvPageInsets()
@@ -311,9 +377,20 @@ struct TVAppearanceSettings: View {
             }
         }
         .alert("需要 Nastart Plus", isPresented: $showPlusRequiredAlert) {
-            Button("好", role: .cancel) {}
+            #if DEBUG
+            if let pending = pendingUnlockTheme {
+                Button("开启调试 Plus 并切换为「\(pending.title)」") {
+                    debugPlusOverride = true
+                    theme = pending.rawValue
+                    pendingUnlockTheme = nil
+                }
+            }
+            #endif
+            Button("取消", role: .cancel) {
+                pendingUnlockTheme = nil
+            }
         } message: {
-            Text("「流光」与「栈列」主题需先开通 Nastart Plus（Debug 构建可在「我的 → Nastart Plus」开启调试模式体验）。")
+            Text("「流光」与「栈列」为 Nastart Plus 主题。Debug 版本可一键开启调试 Plus 立即体验对比。")
         }
     }
     private func choice(_ title: String, selected: Bool) -> some View {
@@ -1013,7 +1090,7 @@ struct TVNASOverview: View {
                         TVPageHeading(title: "启动台", subtitle: "设备状态与常用服务，一处掌握")
                         Spacer()
                         Button { refresh = UUID() } label: {
-                            Label("刷新", systemImage: "arrow.clockwise").font(.system(size: 25, weight: .medium)).padding(20)
+                            Label("刷新", systemImage: "arrow.clockwise").font(TVType.body.weight(.medium)).padding(20)
                         }.buttonStyle(TVTileStyle()).disabled(loading)
                     }.focusSection()
                     if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
@@ -1030,7 +1107,7 @@ struct TVNASOverview: View {
                     shortcuts
                     VStack(alignment: .leading, spacing: 24) {
                         HStack {
-                            Text("Docker 服务").font(.system(size: 32, weight: .semibold))
+                            Text("Docker 服务").font(TVType.section)
                             Spacer()
                             Text("\(visibleServices.count) / \(discovery.services.filter { $0.kind == "容器" }.count) 项显示").font(TVType.caption).foregroundStyle(.secondary)
                             Button { manageServices = true } label: {
@@ -1059,7 +1136,7 @@ struct TVNASOverview: View {
                                 } label: {
                                     HStack(spacing: 16) {
                                         Image(systemName: "tray.full")
-                                            .font(.system(size: 26))
+                                            .font(TVType.body)
                                             .foregroundStyle(TVTheme.accent)
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text("其他已发现服务与容器（\(hiddenServices.count)）")
@@ -1070,7 +1147,7 @@ struct TVNASOverview: View {
                                         }
                                         Spacer()
                                         Image(systemName: showOtherServices ? "chevron.up" : "chevron.down")
-                                            .font(.system(size: 20, weight: .semibold))
+                                            .font(TVType.micro)
                                             .foregroundStyle(.secondary)
                                     }
                                     .padding(24)
@@ -1098,7 +1175,7 @@ struct TVNASOverview: View {
                                                     }
                                                     Spacer()
                                                     Image(systemName: "chevron.right")
-                                                        .font(.system(size: 15))
+                                                        .font(TVType.micro)
                                                         .foregroundStyle(.secondary)
                                                 }
                                                 .padding(20)
@@ -1303,6 +1380,7 @@ struct TVNASOverview: View {
               .environment(\.tvCompactInformation, true)
               .buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.open.networkLibrary")
         }
+        .focusSection()
     }
     private func metric(_ name: String, symbol: String, value: Double?) -> some View {
         HStack(spacing: 24) {
@@ -1482,9 +1560,9 @@ struct TVNASFiles: View {
                     Text(modified, format: .dateTime.year().month().day().hour().minute()).font(TVType.caption).foregroundStyle(.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Text(file.isdir ? "文件夹" : file.formattedSize).font(.system(size: 22)).foregroundStyle(.secondary)
+            Text(file.isdir ? "文件夹" : file.formattedSize).font(TVType.caption).foregroundStyle(.secondary)
             Image(systemName: file.isdir ? "chevron.right" : (file.isMedia ? "play.fill" : "info.circle"))
-                .font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 24)
+                .font(TVType.micro).foregroundStyle(.secondary).frame(width: 24)
         }.padding(.horizontal, 24).padding(.vertical, 15)
     }
     private func matchingSubtitles(for file: TVNASFile) -> [TVNASFile] {
@@ -1919,7 +1997,7 @@ struct TVServiceGroup: View {
                     Text(service.name).font(TVType.body).lineLimit(1)
                     if service.isWebUISniffed {
                         Text("自动嗅探")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(TVType.micro)
                             .foregroundStyle(TVTheme.accent)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 3)
@@ -1938,7 +2016,7 @@ struct TVServiceGroup: View {
                 Circle().fill(service.running == true ? .green : .gray).frame(width: 8, height: 8)
                 Text(service.running.map { $0 ? "运行中" : "已停止" } ?? "未知").font(TVType.caption).foregroundStyle(.secondary)
             }
-            if interactive { Image(systemName: "chevron.right").font(.system(size: 15)).foregroundStyle(.secondary) }
+            if interactive { Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(.secondary) }
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: TVLayout.informationRowHeight)
     }
@@ -2378,7 +2456,7 @@ struct TVServiceDirectory: View {
                                     .frame(maxWidth: .infinity).padding(18)
                             }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.services.kind." + (value.isEmpty ? "all" : value == "容器" ? "docker" : "packages"))
                         }
-                    }
+                    }.focusSection()
                 }
                 HStack(spacing: 24) {
                     TextField("筛选服务名称、镜像或类型", text: $search).accessibilityIdentifier("tv.services.filter")
@@ -2388,7 +2466,7 @@ struct TVServiceDirectory: View {
                     Text("\(matchingServices.count) / \(availableServices.count) 项")
                         .font(TVType.caption).monospacedDigit().foregroundStyle(.secondary)
                         .accessibilityIdentifier("tv.services.count")
-                }
+                }.focusSection()
                 if loading { ProgressView("正在读取服务") }
                 if let error { Text(error).foregroundStyle(.red) }
                 ForEach(discovery.warnings, id: \.self) { Text($0).font(TVType.caption).foregroundStyle(.secondary) }
@@ -2463,27 +2541,189 @@ struct TVConnectionInfo: View {
 private func tvDisplayAddress(_ url: URL) -> String {
     NetworkConnectionAddress.displayText(for: url) ?? "未提供"
 }
+@MainActor
+private final class TVAgentLANDiscovery: ObservableObject {
+    struct AgentCandidate: Identifiable, Equatable {
+        let name: String
+        let address: String
+        let version: String?
+        var id: String { name + "|" + address }
+    }
+
+    @Published private(set) var candidates: [AgentCandidate] = []
+    @Published private(set) var isSearching = false
+    private var browser: NWBrowser?
+
+    func start() {
+        stop()
+        isSearching = true
+        let params = NWParameters.tcp
+        params.includePeerToPeer = false
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_nastart-agent._tcp", domain: nil), using: params)
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            var parsed: [AgentCandidate] = []
+            for result in results {
+                guard case let .service(name, _, _, _) = result.endpoint else { continue }
+                var address = ""
+                var version: String?
+                if case let .bonjour(record) = result.metadata {
+                    let dict = record.dictionary
+                    let host = dict["host"] ?? ""
+                    let port = dict["port"] ?? "8787"
+                    let scheme = dict["scheme"] ?? "http"
+                    if !host.isEmpty { address = "\(scheme)://\(host):\(port)" }
+                    version = dict["version"]
+                }
+                if !address.isEmpty {
+                    parsed.append(AgentCandidate(name: name, address: address, version: version))
+                }
+            }
+            Task { @MainActor [weak self] in
+                self?.candidates = parsed.sorted { $0.name < $1.name }
+            }
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            if case .failed = state {
+                Task { @MainActor [weak self] in self?.isSearching = false }
+            }
+        }
+        self.browser = browser
+        browser.start(queue: .main)
+    }
+
+    func stop() {
+        browser?.cancel()
+        browser = nil
+        isSearching = false
+    }
+}
+
 struct TVAgentStatusView: View {
     let client: TVDSMClient
     @State private var matches: [TVDiscoveredService] = []
+    @State private var hostSnapshot: TVNASStatusSnapshot?
     @State private var loading = true
     @State private var error: String?
+    @State private var reloadToken = UUID()
+    @State private var showingMobilePairQR = false
+    @StateObject private var lanDiscovery = TVAgentLANDiscovery()
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                TVPageHeading(title: "Nastart Agent", subtitle: "设备能力与接入状态")
-                TVInformationCard(rows: [("此电视当前通道", "DSM API 直连"), ("Agent 授权通道", "尚未接通"),
-                    ("发现状态", loading ? "读取中" : (matches.isEmpty ? "未发现服务线索" : "发现服务线索"))])
-                ForEach(matches) { service in TVInformationCard(rows: [("服务", service.name), ("运行状态", service.running.map { $0 ? "运行中" : "已停止" } ?? "未提供"), ("信息", service.detail)]) }
-                if let error { Text(error).font(TVType.caption).foregroundStyle(.secondary) }
-                Text("Agent 可为客户端补充设备能力。电视端尚未建立 Agent 授权通道，发现容器不代表已连接；现有设备和文件功能继续通过 DSM 读取。未发现也不能证明 NAS 没有安装。").font(TVType.body).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(alignment: .bottom) {
+                    TVPageHeading(title: "Nastart Agent", subtitle: "局域网探测、主机实时监控与手机配对指引")
+                    Spacer()
+                    Button { reloadToken = UUID(); lanDiscovery.start() } label: {
+                        Label("刷新探测", systemImage: "arrow.clockwise")
+                            .font(TVType.body.weight(.medium))
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 16)
+                    }
+                    .buttonStyle(TVTileStyle())
+                    .disabled(loading)
+                }.focusSection()
+
+                Text("通道与发现").font(TVType.section)
+                TVInformationCard(rows: [
+                    ("当前访问通道", "DSM HTTPS/HTTP 直连"),
+                    ("局域网 mDNS 探测", lanSummaryText),
+                    ("Docker Agent 容器", loading ? "检测中" : (matches.isEmpty ? "未在当前容器列表发现" : "\(matches.count) 项相关服务"))
+                ])
+
+                if !lanDiscovery.candidates.isEmpty {
+                    Text("已发现的局域网 Agent").font(TVType.section)
+                    ForEach(lanDiscovery.candidates) { candidate in
+                        TVInformationCard(rows: [
+                            ("服务名称", candidate.name),
+                            ("访问地址", candidate.address),
+                            ("Agent 版本", candidate.version ?? "未提供")
+                        ])
+                    }
+                }
+
+                ForEach(matches) { service in
+                    TVInformationCard(rows: [
+                        ("容器名称", service.name),
+                        ("运行状态", service.running.map { $0 ? "运行中" : "已停止" } ?? "未提供"),
+                        ("详情", service.detail)
+                    ])
+                }
+
+                if let hostSnapshot {
+                    Text("主机实时状态（DSM 通道）").font(TVType.section)
+                    TVInformationCard(rows: [
+                        ("主机型号", [hostSnapshot.name, hostSnapshot.model].joined(separator: " · ")),
+                        ("CPU / 内存 / 硬盘", "\(percentText(hostSnapshot.cpu)) · \(percentText(hostSnapshot.memory)) · \(percentText(hostSnapshot.storage))"),
+                        ("系统温度", hostSnapshot.temperature.map { String(format: "%.0f °C", $0) } ?? "未提供"),
+                        ("在线时长", hostSnapshot.uptimeText)
+                    ])
+                }
+
+                Text("Agent 增强能力与配对").font(TVType.section)
+                TVFixedFeatureGrid(columns: 2) {
+                    Button { showingMobilePairQR = true } label: {
+                        TVFeatureTile(
+                            title: "在手机上配对 / 部署 Agent",
+                            subtitle: "扫码打开移动端的 6 位码配对与安装向导",
+                            symbol: "qrcode"
+                        )
+                    }
+                    .accessibilityIdentifier("tv.agent.mobileGuideQR")
+
+                    NavigationLink { TVDeviceOverview(client: client) } label: {
+                        TVFeatureTile(
+                            title: "查看主机资源详况",
+                            subtitle: "存储容量、CPU、内存与系统温度监控",
+                            symbol: "chart.line.uptrend.xyaxis"
+                        )
+                    }
+                }
+
+                TVInformationCard(rows: [
+                    ("主机遥测增强", "实时 CPU / 内存 / 磁盘温度与容器占用，支持 15 分钟健康巡检"),
+                    ("证书与域名哨兵", "外网可用性与 SSL 证书到期预警（需在 iPhone/iPad 端配对认证）"),
+                    ("只读安全原则", "Agent 与电视端均不改动或写入任何媒体源目录及 NAS 文件")
+                ])
+
+                if let error { Text(error).font(TVType.caption).foregroundStyle(TVTheme.accent) }
             }.tvPageInsets()
         }.tvPageTheme().tvInformationLayout().tvNavigationBack().accessibilityIdentifier("tv.agent.status")
-        .task {
-            defer { loading = false }
-            do { let result = try await client.discoverServices(); try Task.checkCancellation(); matches = result.services.filter { ($0.name + $0.detail).lowercased().filter { $0.isLetter || $0.isNumber }.contains("nastartagent") } }
-            catch { if !Task.isCancelled { self.error = nasError(error) } }
+        .sheet(isPresented: $showingMobilePairQR) {
+            if let guideURL = URL(string: "https://nastart.lagransun.cn/support.html#agent") {
+                TVServiceQRView(url: guideURL)
+            }
         }
+        .onAppear { lanDiscovery.start() }
+        .onDisappear { lanDiscovery.stop() }
+        .task(id: reloadToken) {
+            loading = true
+            error = nil
+            defer { loading = false }
+            async let discoveryTask = client.discoverServices()
+            async let snapshotTask = client.statusSnapshot()
+            do {
+                let result = try await discoveryTask
+                try Task.checkCancellation()
+                matches = result.services.filter {
+                    ($0.name + $0.detail).lowercased().filter { $0.isLetter || $0.isNumber }.contains("nastartagent")
+                }
+            } catch {
+                if !Task.isCancelled { self.error = nasError(error) }
+            }
+            hostSnapshot = try? await snapshotTask
+        }
+    }
+
+    private var lanSummaryText: String {
+        if !lanDiscovery.candidates.isEmpty {
+            return "已发现 \(lanDiscovery.candidates.count) 台局域网节点"
+        }
+        return lanDiscovery.isSearching ? "正在扫描 _nastart-agent._tcp…" : "暂未发现局域网广播"
+    }
+
+    private func percentText(_ value: Double?) -> String {
+        value.map { String(format: "%.0f%%", min(100, max(0, $0))) } ?? "—"
     }
 }
 struct TVPlayerSettingsView: View {

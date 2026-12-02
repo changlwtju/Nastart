@@ -7,6 +7,7 @@ struct MineView: View {
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var entitlementStore: EntitlementStore
+    @EnvironmentObject private var appearanceStore: AppearanceStore
     @State private var showSignOutConfirm = false
 
     var body: some View {
@@ -15,6 +16,19 @@ struct MineView: View {
                 // Group 1: Account & Cloud Sync
                 Section {
                     settingsRowLink(destination: .plus)
+                    #if DEBUG
+                    Toggle(isOn: $entitlementStore.isDebugPlusOverrideEnabled) {
+                        HStack(spacing: 12) {
+                            NastartIconBadge(symbol: "wrench.and.screwdriver")
+                            Text("plus.debug.override.title")
+                                .font(.body)
+                                .foregroundStyle(AppTheme.primaryInk)
+                        }
+                    }
+                    .tint(AppTheme.accent)
+                    .frame(minHeight: AppTheme.settingsRowMinHeight)
+                    .accessibilityIdentifier("mine.plus.debug_toggle")
+                    #endif
                     settingsRowLink(destination: .icloud)
                 } header: {
                     NastartSectionHeader40(title: "账户与同步")
@@ -51,28 +65,27 @@ struct MineView: View {
                 .nastartListSection()
 
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        MineSignOutRow(canSignOut: connectionStore.isConnected, message: signOutInfoText) {
-                            showSignOutConfirm = true
-                        }
-                        .frame(minHeight: AppTheme.settingsRowMinHeight)
+                    MineSignOutRow(canSignOut: connectionStore.isConnected, message: signOutInfoText) {
+                        showSignOutConfirm = true
+                    }
+                    .frame(minHeight: AppTheme.settingsRowMinHeight)
 
-                        if !connectionStore.isConnected && dataStore.isRestoringConnection {
-                            Label("mine.sign_out.restoring", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else if !connectionStore.isConnected && dataStore.connectionRecoveryState == .failed {
-                            Label(dataStore.connectionRecoveryRejection?.errorDescription
-                                    ?? NSLocalizedString("connect.restore.failed_detail", comment: ""),
-                                  systemImage: "wifi.exclamationmark")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
+                    if !connectionStore.isConnected && dataStore.isRestoringConnection {
+                        Label("mine.sign_out.restoring", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else if !connectionStore.isConnected && dataStore.connectionRecoveryState == .failed {
+                        Label(dataStore.connectionRecoveryRejection?.errorDescription
+                                ?? NSLocalizedString("connect.restore.failed_detail", comment: ""),
+                              systemImage: "wifi.exclamationmark")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .nastartListSection()
             }
             .listStyle(.insetGrouped)
+            .nastartCompactListSpacing()
             .nastartReadableWidth()
             .nastartPageTheme()
             .navigationTitle("tab.mine")
@@ -96,14 +109,21 @@ struct MineView: View {
             HStack(spacing: AppTheme.controlSpacing) {
                 NastartSettingsItemLabel(destination: destination)
                 Spacer(minLength: 8)
-                if destination == .plus && entitlementStore.hasPlus {
-                    Text(LocalizedStringKey(entitlementStore.isDebugPlusActive
-                         ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey))
+                if destination == .plus {
+                    Text(LocalizedStringKey(entitlementStore.hasPlus
+                         ? (entitlementStore.isDebugPlusActive ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey)
+                         : "plus.status.free"))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .padding(.horizontal, 12)
-                        .frame(height: 28)
-                        .background(AppTheme.softAccent, in: Capsule())
+                        .foregroundStyle(entitlementStore.hasPlus ? AppTheme.accent : AppTheme.secondaryInk)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(entitlementStore.hasPlus ? AppTheme.softAccent : AppTheme.pillFill, in: Capsule())
+                        .lineLimit(1)
+                } else if destination == .appearance {
+                    let active = entitlementStore.canUse(.advancedThemes) ? appearanceStore.launchpadTheme : .cleanGrid
+                    Text(LocalizedStringKey(active.titleKey))
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryInk)
                         .lineLimit(1)
                 }
             }
@@ -295,9 +315,22 @@ struct LaunchpadCardOptionRows: View {
 
 private struct AppearanceSettingsView: View {
     @EnvironmentObject private var appearanceStore: AppearanceStore
+    @EnvironmentObject private var entitlementStore: EntitlementStore
 
     var body: some View {
         Form {
+            #if DEBUG
+            Section {
+                Toggle(isOn: $entitlementStore.isDebugPlusOverrideEnabled) {
+                    Label("plus.debug.override.title", systemImage: "wrench.and.screwdriver")
+                }
+                .tint(AppTheme.accent)
+                .accessibilityIdentifier("appearance.plus.debug_toggle")
+            } footer: {
+                Text("plus.debug.theme_banner")
+            }.nastartListSection()
+            #endif
+
             Section {
                 AppearanceModeRows()
 
@@ -323,13 +356,14 @@ private struct AppearanceSettingsView: View {
                 Text("mine.appearance.theme.scope")
             }.nastartListSection()
         }
+        .nastartCompactListSpacing()
         .nastartReadableWidth().nastartPageTheme()
         .navigationTitle("mine.appearance.title")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private var selectedTheme: LaunchpadTheme {
-        appearanceStore.launchpadTheme
+        entitlementStore.canUse(.advancedThemes) ? appearanceStore.launchpadTheme : .cleanGrid
     }
 }
 
@@ -496,6 +530,14 @@ private struct LaunchpadThemePreviewDetailView: View {
                     }
                     .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
                 } else {
+                    #if DEBUG
+                    Button("plus.debug.apply_theme") {
+                        entitlementStore.isDebugPlusOverrideEnabled = true
+                        applyTheme()
+                    }
+                    .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
+                    .accessibilityIdentifier("appearance.theme.debug_unlock_and_apply")
+                    #else
                     NavigationLink {
                         PlusView()
                     } label: {
@@ -511,6 +553,7 @@ private struct LaunchpadThemePreviewDetailView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
+                    #endif
                 }
             }
             .padding(16)

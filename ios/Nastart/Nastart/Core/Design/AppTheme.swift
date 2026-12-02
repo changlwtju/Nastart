@@ -149,9 +149,25 @@ struct NastartSettingsItemLabel: View {
     }
     private var title: some View { NastartSettingsText(key: titleKey, fallback: fallback) }
     private func symbol(size: CGFloat, side: CGFloat, radius: CGFloat) -> some View {
-        Image(systemName: symbolName).font(.system(size: size, weight: .medium))
-            .foregroundStyle(AppTheme.accent).frame(width: side, height: side)
-            .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: radius))
+        NastartIconBadge(symbol: symbolName, side: side, iconSize: size, cornerRadius: radius)
+    }
+}
+
+/// Shared Claude-benchmark monochrome/terracotta icon badge across cards and rows.
+struct NastartIconBadge: View {
+    let symbol: String
+    var side: CGFloat = AppTheme.iconBadgeSize
+    var iconSize: CGFloat = 16
+    var cornerRadius: CGFloat = AppTheme.iconBadgeCornerRadius
+    var foreground: Color = AppTheme.accent
+    var background: Color = AppTheme.accent.opacity(0.11)
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: iconSize, weight: .medium))
+            .foregroundStyle(foreground)
+            .frame(width: side, height: side)
+            .background(background, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -1096,21 +1112,38 @@ enum AppTheme {
         dark: (0.071, 0.071, 0.078)   // #121214
     )
 
-    static let cardCornerRadius: CGFloat = 24
-    static let sheetCornerRadius: CGFloat = 28
-    static let barCornerRadius: CGFloat = 26
+    static let cardCornerRadius: CGFloat = 20
+    static let innerCardCornerRadius: CGFloat = 14
+    static let iconBadgeCornerRadius: CGFloat = 10
+    static let iconBadgeSize: CGFloat = 34
+    static let sheetCornerRadius: CGFloat = 24
+    static let barCornerRadius: CGFloat = 24
     static let actionCornerRadius: CGFloat = 14
-    static let smallCapsuleHeight: CGFloat = 35.7
+    static let smallCapsuleHeight: CGFloat = 36
     static let mediumCapsuleHeight: CGFloat = 44
-    static let controlSpacing: CGFloat = 8.5
-    static let sectionHeaderHeight: CGFloat = 40
-    static let settingsRowMinHeight: CGFloat = 51.5
+    static let controlSpacing: CGFloat = 10
+    static let sectionSpacing: CGFloat = 12
+    static let sectionHeaderHeight: CGFloat = 28
+    static let settingsRowMinHeight: CGFloat = 44
     static let floatingMenuRowHeight: CGFloat = 42
     static let floatingMenuRightMargin: CGFloat = 14
     static let grabberWidth: CGFloat = 98
     static let grabberHeight: CGFloat = 24
     static let closeButtonSize: CGFloat = 36
     static let backButtonSize: CGFloat = 44
+
+    static let statusHealthy = adaptiveRGB(
+        light: (0.180, 0.545, 0.341), // #2E8B57
+        dark: (0.310, 0.780, 0.490)   // #4FC77D
+    )
+    static let statusWarning = adaptiveRGB(
+        light: (0.765, 0.467, 0.078), // #C37714
+        dark: (0.961, 0.659, 0.145)   // #F5A825
+    )
+    static let statusDanger = adaptiveRGB(
+        light: (0.784, 0.243, 0.231), // #C83E3B
+        dark: (0.937, 0.325, 0.314)   // #EF5350
+    )
 
     static let heroSerifFont = Font.system(size: 24, weight: .regular, design: .serif)
     static let rowTitleFont = Font.system(size: 17, weight: .regular)
@@ -1349,7 +1382,7 @@ struct NastartStatusChip: View {
 #if !os(tvOS)
 
 extension View {
-    func nastartCard(cornerRadius: CGFloat = 22, elevated: Bool = false) -> some View {
+    func nastartCard(cornerRadius: CGFloat = AppTheme.cardCornerRadius, elevated: Bool = false) -> some View {
         self
             .modifier(NastartCardSurface())
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -1425,6 +1458,13 @@ extension View {
     func nastartPageTheme() -> some View { modifier(NastartPageTheme()) }
     func nastartSurface() -> some View { background { NastartSurfaceBackground() } }
     func nastartListSection() -> some View { modifier(NastartListSectionStyle()) }
+    @ViewBuilder func nastartCompactListSpacing() -> some View {
+        if #available(iOS 17.0, *) {
+            self.listSectionSpacing(AppTheme.sectionSpacing)
+        } else {
+            self
+        }
+    }
 }
 
 /// Keep native controls and Dynamic Type sizing while giving information lists
@@ -1491,8 +1531,8 @@ struct NastartSectionHeader40: View {
                     .foregroundStyle(AppTheme.secondaryInk)
             }
         }
-        .frame(height: AppTheme.sectionHeaderHeight, alignment: .bottom)
-        .padding(.bottom, 6)
+        .frame(minHeight: AppTheme.sectionHeaderHeight, alignment: .bottom)
+        .padding(.bottom, 4)
     }
 }
 

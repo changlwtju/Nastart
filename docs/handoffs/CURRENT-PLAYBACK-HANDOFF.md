@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **UI 规范统一、Apple TV 精修与三端 `#if DEBUG` Plus 主题一键解锁已部署真机（`iPhone 18 Pro Max` `713f04f2…`、`iPad (A16)` `713f04f2…`、`Apple TV 4K` `d5bb7c19…`，`iPhone 13` 仍未配对在 `00b44ffe…`）**：
+- 本轮完成 Claude 统一令牌（圆角 `20`/徽章 `10`/`.nastartCompactListSpacing()`）、图 1 事项页/图 2 我的页/图 3 Agent 安装页重排、tvOS `.focusSection()` 与 `TVType.*` 规范、图 4 Jellyfin 影片详情页双向 L 形深色遮罩与胶囊按钮对齐、`TVAgentStatusView` 扩展（DSM 遥测 + `_nastart-agent._tcp` + 配对引导），以及三端 `#if DEBUG` 1 键解锁体验全部 3 套主题（详细见 [UI 精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-UI-OVERHAUL-AND-TV-CRAFT.md)）。
+- 最终改动后回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`83` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；三台在线设备保数据更新后截图验证首页与遥测正常，`iPhone 18 Pro Max` `PRE_KEYS: 38 -> POST_KEYS: 38` 且 `REMEMBERED_HOST_PRESERVED: True`。
+
 2026-12-02 **T15 离线 Release 校验与配置收敛已完成：`C-P1-06` tvOS CloudKit 共享容器/权限/隐私清单对齐，无签名双端 Release Archive 及全量 871+83 单测通过（`iPad A16` `e1d28936…` / `Apple TV 4K` `8415bc92…`，`iPhone 13` 未配对、`iPhone 18` 外出未动）**：
 - 已修复 `TVCloudSyncStore` 容器 ID 对齐 `iCloud.com.changliwen.nastart` 并分离 tvOS Debug/Release entitlements、补入 `PrivacyInfo.xcprivacy` 与双语 Bonjour `Info.plist`；双端无签名 Release Archive 编通且确认剥离 Debug Plus 覆写；完整 `NastartTests`（含 `PlaybackNextCoreTests` 505 项）**871 执行 / 2 既有跳过 / 0 失败**，`NastartTVTests` **83/83 0 失败**；详单见 [T15 离线 Release 报告](../archive/handoffs/2026-12/GEMINI-2026-12-02-T15-OFFLINE-RELEASE-READINESS.md)。当前所有可离线推进的代码与配置波次均已收口，等待 `iPhone 13` 解锁配对、`iPhone 18` 归位与付费开发者计划就位。
 

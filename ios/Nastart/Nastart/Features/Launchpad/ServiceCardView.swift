@@ -46,13 +46,8 @@ struct ServiceCardView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: service.isMedia ? 126 : 108)
-        .background(cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
+        .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .contextMenu {
             Button(role: .destructive) {
                 dataStore.setService(service, visibleOnLaunchpad: false)
@@ -61,29 +56,24 @@ struct ServiceCardView: View {
             }
         }
     }
-
-    private var cardBackground: some ShapeStyle {
-        AnyShapeStyle(Color(.secondarySystemGroupedBackground))
-    }
-
 }
 
 struct ServiceIconView: View {
     let service: LaunchpadService
-    var size: CGFloat = 36
+    var size: CGFloat = AppTheme.iconBadgeSize
 
     private var iconColor: Color { AppTheme.accent }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Image(systemName: service.symbolName)
-                .font(.system(size: size * 0.4, weight: .medium))
+                .font(.system(size: size * 0.44, weight: .medium))
                 .foregroundStyle(iconColor)
                 .frame(width: size, height: size)
-                .background(iconColor.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+                .background(iconColor.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous)
                         .stroke(AppTheme.hairline, lineWidth: 1)
                 }
 

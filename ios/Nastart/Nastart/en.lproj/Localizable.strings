@@ -1934,3 +1934,4 @@
 "延后 1 天再次提醒" = "Snooze for 1 Day";
 "删除事项" = "Delete Reminder";
 "通知状态" = "Notification Status";
+"plus.debug.apply_theme" = "Enable Debug Plus & Apply Theme";

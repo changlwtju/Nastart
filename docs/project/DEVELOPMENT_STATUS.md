@@ -1,5 +1,10 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **UI 规范统一、Apple TV 精修与三端 `#if DEBUG` Plus 一键解锁完成并更新 `iPhone 18 Pro Max` / `iPad (A16)` / `Apple TV 4K`（详情见 [UI 精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-UI-OVERHAUL-AND-TV-CRAFT.md)）**：
+- iOS/iPadOS 完成 `AppTheme` 圆角 `20`/图标徽章 `10`/语义色/`.nastartCompactListSpacing()` 收敛，修正图 1 `TasksView`、图 2 `MineView`、图 3 `AgentSetupGuideView` 与 `ServiceCardView`/`DevicesView` 一致性。
+- tvOS 完成图 4 `MediaDetailPresentation` L 形双向遮罩与 `TVHeroSecondaryButtonStyle` 统一胶囊按钮，全子页 `TVType.*` 字号收敛与横向条 `.focusSection()` 补充，以及 `TVAgentStatusView` 遥测/mDNS 发现/二维码配对增强。
+- 三端在 `#if DEBUG` 下直接提供 Plus 1 键开启与锁定主题一键应用（不改动 `#if !DEBUG` Release 门禁），三台在线真机保数据覆盖安装成功并留存启动截图验证（`iPhone 18` 保持 `REMEMBERED_HOST_PRESERVED: True`）；`iPhone 13` 仍未配对解锁。
+
 2026-12-02 **T15 离线 Release 校验与配置收敛完成：tvOS `C-P1-06` CloudKit/Entitlements/PrivacyInfo 对齐，双端无签名 Release Archive 与全量 871+83 单测通过（待付费计划与真机窗口）**：
 - 已将 tvOS Release CloudKit 对齐共享容器 `iCloud.com.changliwen.nastart`、分离 `NastartTV.Debug.entitlements` / `NastartTV.entitlements`、补齐 `PrivacyInfo.xcprivacy` 与 `Info.plist`，验证双端无签名 Release Archive 编通、Debug 开关剥离、及全量 `NastartTests`（含 505 项 `PlaybackNextCoreTests`，871 执行 / 2 跳过 / 0 失败）与 `NastartTVTests`（83/83 0 失败）。详单见 [T15 离线 Release 报告](../archive/handoffs/2026-12/GEMINI-2026-12-02-T15-OFFLINE-RELEASE-READINESS.md)。当前仅剩需付费团队与物理真机解锁/归位解锁的在机验收与发布项。
 

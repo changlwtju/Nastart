@@ -1110,41 +1110,45 @@ struct AgentSetupGuideView: View {
         List {
             // My Servers 4-step strip + Install Wizard CTA
             Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("connect.agent.guide")
-                        .font(AppTheme.heroSerifFont)
-                        .foregroundStyle(AppTheme.primaryInk)
+                VStack(alignment: .leading, spacing: 10) {
                     Text("connect.agent.description")
-                        .font(AppTheme.captionDetailFont)
+                        .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 6) {
-                        stepChip("① 装服务", active: true)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
-                        stepChip("② 看码/扫码", active: true)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
-                        stepChip("③ 选方式配对", active: true)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
-                        stepChip("④ 本机加密存", active: false)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            stepChip("① 装服务", active: true)
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                            stepChip("② 看码/扫码", active: true)
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                            stepChip("③ 选方式配对", active: true)
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                            stepChip("④ 本机加密存", active: false)
+                        }
                     }
 
-                    HStack(spacing: AppTheme.controlSpacing) {
+                    VStack(spacing: 8) {
                         Button {
                             showInstallWizard = true
                         } label: {
                             Label("agent.install.title", systemImage: "shippingbox")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
-                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
+                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal, expandsHorizontally: true))
 
                         NavigationLink {
                             MobileSSHAgentInstallerView()
                         } label: {
                             Label("手机 SSH 部署", systemImage: "terminal")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
-                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
+                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal, expandsHorizontally: true))
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
             }
             .nastartListSection()
 
@@ -1385,9 +1389,11 @@ struct AgentSetupGuideView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .nastartCompactListSpacing()
         .nastartReadableWidth()
         .nastartPageTheme()
         .navigationTitle("connect.agent.guide")
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             agentDiscovery.start()
             guard agentAddress.isEmpty else { return }
