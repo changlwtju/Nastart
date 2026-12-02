@@ -606,6 +606,7 @@
 "mine.appearance.display.dark" = "Dark";
 "mine.appearance.theme" = "App theme";
 "mine.appearance.live_poster_preview" = "Live Motion Posters & Trailer Previews";
+"mine.appearance.live_clip_preview" = "Play 12s Highlight Clip on Wi-Fi Without Trailer";
 "mine.appearance.theme.clean_grid" = "Flow";
 "mine.appearance.theme.command_center" = "Stack";
 "mine.appearance.theme.glass_deck" = "Glow";

@@ -606,6 +606,7 @@
 "mine.appearance.display.dark" = "深色";
 "mine.appearance.theme" = "App 主题";
 "mine.appearance.live_poster_preview" = "实况动态海报与预告预览";
+"mine.appearance.live_clip_preview" = "无预告时用正片 12 秒精选片段（仅限 Wi-Fi）";
 "mine.appearance.theme.clean_grid" = "清流";
 "mine.appearance.theme.command_center" = "栈列";
 "mine.appearance.theme.glass_deck" = "流光";

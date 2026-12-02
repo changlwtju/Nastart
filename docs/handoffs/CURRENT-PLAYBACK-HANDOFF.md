@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **详情页 2.5D 运镜光效 + Wi-Fi 12 秒正片精选片段循环已部署全部 4 台真机（`iPhone 18` / `iPhone 13` / `iPad` `36bf25a2…`、`Apple TV` `60dc5ce2…`）**：
+- 完成全网络保底的显著 2.5D 运镜（`1.02->1.13`）+ 双色氛围光效 + 海报微视差，以及 Wi-Fi / 有线网络下无本地预告时自动取正片 ~18% 进度点 720p/4Mbps 12 秒静音循环片花（Jellyfin & Emby，iOS/iPadOS/tvOS 四端可用，设置中可单独关闭）；详情见 [2.5D与Wi-Fi片花交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-25D-MOTION-AND-WIFI-CLIP-PREVIEW.md)。
+- 最终改动后回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`84` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；4 台真机保数据覆装并截屏正常，三台移动端均确认 `REMEMBERED_HOST_PRESERVED: True`。
+
 2026-12-02 **实况动态海报、`LocalTrailers` 静音预告与 Apple TV 首页精选轮播已更新全部 4 台真机（`iPhone 18 Pro Max` `6ce9795a…`、`iPhone 13` `6ce9795a…`、`iPad (A16)` `6ce9795a…`、`Apple TV 4K` `9109d382…`）**：
 - 新增跨端 `MediaLiveTrailerOverlay` 与 `appearance.livePosterPreview` 开关，并在 tvOS `TVLibraryView` 顶部落地 `TVJellyfinSpotlightCarousel`；iPhone/iPad/tvOS Jellyfin 详介页统一接入本地预告流（静音防抖自动播放，无预告静默回落多剧照 Ken Burns 轮播），iOS/iPadOS Emby 详介页补充模糊海报背景。详单见 [实况预告交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-LIVE-TRAILER-AND-SPOTLIGHT.md)。
 - 全套回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`83` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；四台在线设备保数据覆装通过，`iPhone 18`（`39 -> 39`）与 `iPhone 13`（`38 -> 38`）均保持 `REMEMBERED_HOST_PRESERVED: True`。

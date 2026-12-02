@@ -277,6 +277,10 @@ private struct EmbyDetailView: View {
     @ObservedObject private var resume = LocalPlaybackResumeStore.shared
     let item: EmbyMediaEntry
     @State private var detail: EmbyMediaEntry?
+    @State private var previewSource: MediaLivePreviewSource?
+    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
+    @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var player: GreenfieldPlaybackLaunchRequest?
     @State private var errorKey: String?
     @StateObject private var preparation = PlaybackPreparation()
@@ -285,12 +289,22 @@ private struct EmbyDetailView: View {
 
     var body: some View {
         ScrollView {
-            MediaDetailHero(showsPoster: current.ImageTags?["Primary"] != nil) {
+            MediaDetailHero(
+                showsPoster: current.ImageTags?["Primary"] != nil,
+                preview: previewSource,
+                previewPaused: player != nil
+            ) {
                 EmbyArtwork(store: store, item: current).blur(radius: 14)
             } poster: {
                 EmbyArtwork(store: store, item: current)
             } content: {
                 MediaDetailHeading(title: current.Name, subtitle: current.ProductionYear.map(String.init) ?? "")
+            }
+            .task(id: "\(current.id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(current.RunTimeTicks ?? 0)") {
+                previewSource = nil
+                guard livePosterPreview else { return }
+                let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+                previewSource = await store.livePreviewSource(current, allowClip: allowClip)
             }
             VStack(alignment: .leading, spacing: 18) {
                 MediaDetailActionRow {

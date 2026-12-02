@@ -38,6 +38,7 @@ public struct EmbyMediaEntry: Decodable, Identifiable, Sendable {
     public let ProductionYear: Int?
     public let Overview: String?
     public let ImageTags: [String: String]?
+    public let BackdropImageTags: [String]?
     public let RunTimeTicks: Int?
     public let UserData: PlaybackUserData?
 
@@ -264,6 +265,39 @@ public struct EmbyClient: Sendable {
         let data = try await send(request, limit: LocalArtworkReference.maximumBytes)
         try LocalArtworkDecoder.validate(data)
         return data
+    }
+
+    public func livePreviewSource(
+        _ session: EmbySession,
+        item: EmbyMediaEntry,
+        allowClip: Bool
+    ) async -> MediaLivePreviewSource? {
+        guard (try? validate(session)) != nil, (try? Self.validate(id: item.id)) != nil else { return nil }
+        if let req = try? request(["Users", session.userID, "Items", item.id, "LocalTrailers"], session: session),
+           let data = try? await send(req),
+           let trailers = try? JSONDecoder().decode([EmbyMediaEntry].self, from: data),
+           let trailer = trailers.first,
+           let playback = try? await playback(session, itemID: trailer.id) {
+            return MediaLivePreviewSource(url: playback.url, kind: .trailer)
+        }
+        guard allowClip, item.isVideo,
+              let duration = item.duration,
+              let startSeconds = MediaLivePreviewSource.highlightStartSeconds(forDuration: duration) else {
+            return nil
+        }
+        let ticks = Int64(startSeconds * 10_000_000)
+        let url = wire.url(["Videos", item.id, "master.m3u8"], query: [
+            .init(name: "MediaSourceId", value: item.id),
+            .init(name: "VideoCodec", value: "h264"),
+            .init(name: "AudioCodec", value: "aac"),
+            .init(name: "VideoBitRate", value: "4000000"),
+            .init(name: "MaxWidth", value: "1280"),
+            .init(name: "MaxHeight", value: "720"),
+            .init(name: "StartTimeTicks", value: String(ticks)),
+            .init(name: "TranscodingMaxAudioChannels", value: "2"),
+            .init(name: "api_key", value: session.token)
+        ])
+        return MediaLivePreviewSource(url: url, kind: .highlightClip, clipDuration: 12)
     }
 
     public func playback(_ session: EmbySession, itemID: String,

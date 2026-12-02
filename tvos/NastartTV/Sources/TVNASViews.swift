@@ -263,6 +263,7 @@ struct TVAppearanceSettings: View {
     @AppStorage("appearance.showServiceStatus") private var showServiceStatus = true
     @AppStorage("appearance.card.showSubtitle") private var showCardSubtitle = false
     @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @AppStorage("appearance.liveClipPreviewOnWiFi") private var liveClipPreviewOnWiFi = true
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
     #if DEBUG
     @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
@@ -367,6 +368,12 @@ struct TVAppearanceSettings: View {
                     .font(TVType.body)
                     .focusSection()
                     .accessibilityIdentifier("tv.appearance.livePosterPreview")
+                if livePosterPreview {
+                    Toggle("无预告时用正片 12 秒精选片段（仅限 Wi-Fi / 有线）", isOn: $liveClipPreviewOnWiFi)
+                        .font(TVType.body)
+                        .focusSection()
+                        .accessibilityIdentifier("tv.appearance.liveClipPreviewOnWiFi")
+                }
                 Text("默认展示 Docker 容器服务，套件不在启动台展示。可在管理显示中逐项调整；设备页保留完整服务清单。")
                     .font(TVType.caption).foregroundStyle(.secondary)
             }.tvPageInsets()

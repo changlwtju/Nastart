@@ -7828,6 +7828,40 @@ private final class JellyfinLibraryStore: ObservableObject {
         )
     }
 
+    /// Resolve a Hero live backdrop video source: prefers local trailers, then falls back on
+    /// unmetered Wi-Fi links to a bounded 12-second 720p feature highlight loop.
+    func livePreviewSource(for entry: JellyfinMediaEntry, allowClip: Bool) async -> MediaLivePreviewSource? {
+        if let trailerURL = await localTrailerStreamURL(for: entry) {
+            return MediaLivePreviewSource(url: trailerURL, kind: .trailer)
+        }
+        guard allowClip, entry.isPlayable, entry.kind != .audio,
+              let client,
+              let durationTicks = entry.runTimeTicks,
+              let startSeconds = MediaLivePreviewSource.highlightStartSeconds(
+                  forDuration: Double(durationTicks) / 10_000_000
+              ) else {
+            return nil
+        }
+        let startTicks = Int(startSeconds * 10_000_000)
+        var hlsParameters = Paths.GetMasterHlsVideoPlaylistParameters(
+            mediaSourceID: entry.mediaSourceID ?? entry.id
+        )
+        hlsParameters.startTimeTicks = startTicks
+        hlsParameters.videoCodec = "h264"
+        hlsParameters.audioCodec = "aac"
+        hlsParameters.maxWidth = 1280
+        hlsParameters.maxHeight = 720
+        hlsParameters.videoBitRate = 4_000_000
+        hlsParameters.transcodingMaxAudioChannels = 2
+        guard let url = client.url(
+            with: Paths.getMasterHlsVideoPlaylist(itemID: entry.id, parameters: hlsParameters),
+            queryAPIKey: true
+        ) else {
+            return nil
+        }
+        return MediaLivePreviewSource(url: url, kind: .highlightClip, clipDuration: 12)
+    }
+
     /// Prefer an actual landscape still over the server's small generated mosaic.
     /// Metadata only; independent of playback preparation and scoped to this login.
     func libraryArtwork(_ library: JellyfinMediaEntry) async throws -> JellyfinMediaEntry? {
@@ -13048,13 +13082,15 @@ private struct JellyfinDetailHeader: View {
     var isPlaybackPresented = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
-    @State private var trailerURL: URL?
+    @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
+    @State private var previewSource: MediaLivePreviewSource?
 
     var body: some View {
         MediaDetailHero(
             showsPoster: item.imageTag != nil,
-            trailerURL: trailerURL,
-            trailerPaused: isPlaybackPresented
+            preview: previewSource,
+            previewPaused: isPlaybackPresented
         ) {
             JellyfinCyclingBackdrop(
                 store: store,
@@ -13066,10 +13102,11 @@ private struct JellyfinDetailHeader: View {
         } content: {
             MediaDetailHeading(title: item.title, subtitle: item.subtitle, originalTitle: item.originalTitle)
         }
-        .task(id: "\(item.id)-\(livePosterPreview)") {
-            trailerURL = nil
+        .task(id: "\(item.id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(item.runTimeTicks ?? 0)") {
+            previewSource = nil
             guard livePosterPreview else { return }
-            trailerURL = await store.localTrailerStreamURL(for: item)
+            let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+            previewSource = await store.livePreviewSource(for: item, allowClip: allowClip)
         }
         .overlay(alignment: .topTrailing) {
             Button {

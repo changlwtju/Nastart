@@ -1,38 +1,96 @@
+import Foundation
+
+/// Source specification for a live Hero background preview (`-trailer` or bounded
+/// Wi-Fi movie highlight clip).
+public struct MediaLivePreviewSource: Equatable, Sendable {
+  public enum Kind: Equatable, Sendable {
+    case trailer
+    case highlightClip
+  }
+
+  public let url: URL
+  public let kind: Kind
+  /// When set, playback loops cleanly inside a bounded `[origin, origin + clipDuration]`
+  /// window instead of streaming the full feature film.
+  public let clipDuration: TimeInterval?
+
+  public init(url: URL, kind: Kind = .trailer, clipDuration: TimeInterval? = nil) {
+    self.url = url
+    self.kind = kind
+    self.clipDuration = clipDuration
+  }
+
+  /// Standard offset (~18%, clamped to [30s, 900s]) inside a feature film so
+  /// highlight previews skip opening logos and credits.
+  public static func highlightStartSeconds(forDuration seconds: Double) -> Double? {
+    guard seconds.isFinite, seconds >= 120 else { return nil }
+    return min(seconds * 0.65, max(30, min(900, seconds * 0.18)))
+  }
+}
+
 #if os(iOS) || os(tvOS)
   import AVFoundation
+  import Network
   import SwiftUI
   import UIKit
+
+  /// Tracks whether the active network is an unmetered Wi-Fi or wired link so
+  /// movie highlight clip previews never stream over cellular data.
+  @MainActor
+  public final class MediaLiveNetworkPolicy: ObservableObject {
+    public static let shared = MediaLiveNetworkPolicy()
+    @Published public private(set) var allowsClipPreview: Bool = true
+    private let monitor = NWPathMonitor()
+
+    private init() {
+      monitor.pathUpdateHandler = { [weak self] path in
+        let unmetered = !path.isExpensive
+          && !path.isConstrained
+          && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+          && path.status == .satisfied
+        Task { @MainActor [weak self] in
+          self?.allowsClipPreview = unmetered
+        }
+      }
+      monitor.start(queue: DispatchQueue(label: "com.nastart.live-preview-network", qos: .utility))
+    }
+  }
 
   @MainActor
   private final class LiveTrailerController: ObservableObject {
     @Published var isReady = false
-    private(set) var player: AVQueuePlayer?
+    private(set) var player: AVPlayer?
     private var looper: AVPlayerLooper?
     private var statusObservation: NSKeyValueObservation?
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var clipOrigin: CMTime?
     private var startTask: Task<Void, Never>?
-    private var currentURL: URL?
+    private var currentSource: MediaLivePreviewSource?
 
     deinit {
       startTask?.cancel()
       statusObservation?.invalidate()
       looper?.disableLooping()
-      queuePlayerCleanup(player)
+      if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+      if let player, let timeObserver { player.removeTimeObserver(timeObserver) }
+      playerCleanup(player)
     }
 
-    nonisolated private func queuePlayerCleanup(_ player: AVQueuePlayer?) {
+    nonisolated private func playerCleanup(_ player: AVPlayer?) {
       guard let player else { return }
       Task { @MainActor in
         player.pause()
-        player.removeAllItems()
+        player.replaceCurrentItem(with: nil)
       }
     }
 
-    func sync(url: URL?, enabled: Bool, paused: Bool, muted: Bool) {
-      guard enabled, !paused, let url else {
+    func sync(source: MediaLivePreviewSource?, enabled: Bool, paused: Bool, muted: Bool) {
+      guard enabled, !paused, let source else {
         stop()
         return
       }
-      if url == currentURL, let player {
+      if source == currentSource, let player {
         player.isMuted = muted
         if player.timeControlStatus == .paused {
           player.play()
@@ -41,38 +99,97 @@
       }
 
       stop()
-      currentURL = url
+      currentSource = source
       startTask = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: 850_000_000)
-        guard !Task.isCancelled, let self, self.currentURL == url else { return }
-        let asset = AVURLAsset(url: url)
-        let templateItem = AVPlayerItem(asset: asset)
-        templateItem.preferredForwardBufferDuration = 1.5
-        let queue = AVQueuePlayer()
-        queue.isMuted = muted
-        queue.allowsExternalPlayback = false
-        queue.preventsDisplaySleepDuringVideoPlayback = false
-        queue.actionAtItemEnd = .none
+        try? await Task.sleep(nanoseconds: 950_000_000)
+        guard !Task.isCancelled, let self, self.currentSource == source else { return }
+        let asset = AVURLAsset(url: source.url)
+        let item = AVPlayerItem(asset: asset)
 
-        let looper = AVPlayerLooper(player: queue, templateItem: templateItem)
-        self.statusObservation = queue.observe(\.currentItem?.status, options: [.initial, .new]) {
-          [weak self] qPlayer, _ in
-          Task { @MainActor [weak self] in
-            guard let self, self.player === qPlayer else { return }
-            switch qPlayer.currentItem?.status {
-            case .readyToPlay:
-              self.isReady = true
-            case .failed:
-              self.stop()
-            default:
-              break
+        if let clipDuration = source.clipDuration, clipDuration > 1 {
+          item.preferredForwardBufferDuration = 4.0
+          let clipPlayer = AVPlayer(playerItem: item)
+          clipPlayer.isMuted = muted
+          clipPlayer.allowsExternalPlayback = false
+          clipPlayer.preventsDisplaySleepDuringVideoPlayback = false
+
+          self.statusObservation = clipPlayer.observe(\.currentItem?.status, options: [.initial, .new]) {
+            [weak self] activePlayer, _ in
+            Task { @MainActor [weak self] in
+              guard let self, self.player === activePlayer else { return }
+              switch activePlayer.currentItem?.status {
+              case .readyToPlay:
+                if self.clipOrigin == nil {
+                  let start = activePlayer.currentTime()
+                  self.clipOrigin = start.isValid && start.isNumeric ? start : .zero
+                }
+                self.isReady = true
+              case .failed:
+                self.stop()
+              default:
+                break
+              }
             }
           }
+
+          let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+          self.timeObserver = clipPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
+            [weak self, weak clipPlayer] current in
+            Task { @MainActor [weak self, weak clipPlayer] in
+              guard let self, let clipPlayer, self.player === clipPlayer,
+                    let origin = self.clipOrigin else { return }
+              let elapsed = CMTimeGetSeconds(current) - CMTimeGetSeconds(origin)
+              if elapsed >= clipDuration || !elapsed.isFinite {
+                clipPlayer.seek(to: origin, toleranceBefore: .zero, toleranceAfter: .zero)
+                if clipPlayer.timeControlStatus == .paused {
+                  clipPlayer.play()
+                }
+              }
+            }
+          }
+          self.endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+          ) { [weak self, weak clipPlayer] _ in
+            Task { @MainActor [weak self, weak clipPlayer] in
+              guard let self, let clipPlayer, self.player === clipPlayer else { return }
+              let origin = self.clipOrigin ?? .zero
+              clipPlayer.seek(to: origin, toleranceBefore: .zero, toleranceAfter: .zero)
+              clipPlayer.play()
+            }
+          }
+          self.player = clipPlayer
+          self.objectWillChange.send()
+          clipPlayer.play()
+        } else {
+          item.preferredForwardBufferDuration = 1.5
+          let queue = AVQueuePlayer()
+          queue.isMuted = muted
+          queue.allowsExternalPlayback = false
+          queue.preventsDisplaySleepDuringVideoPlayback = false
+          queue.actionAtItemEnd = .none
+
+          let looper = AVPlayerLooper(player: queue, templateItem: item)
+          self.statusObservation = queue.observe(\.currentItem?.status, options: [.initial, .new]) {
+            [weak self] qPlayer, _ in
+            Task { @MainActor [weak self] in
+              guard let self, self.player === qPlayer else { return }
+              switch qPlayer.currentItem?.status {
+              case .readyToPlay:
+                self.isReady = true
+              case .failed:
+                self.stop()
+              default:
+                break
+              }
+            }
+          }
+          self.looper = looper
+          self.player = queue
+          self.objectWillChange.send()
+          queue.play()
         }
-        self.looper = looper
-        self.player = queue
-        self.objectWillChange.send()
-        queue.play()
       }
     }
 
@@ -81,12 +198,21 @@
       startTask = nil
       statusObservation?.invalidate()
       statusObservation = nil
+      if let endObserver {
+        NotificationCenter.default.removeObserver(endObserver)
+        self.endObserver = nil
+      }
+      if let player, let timeObserver {
+        player.removeTimeObserver(timeObserver)
+        self.timeObserver = nil
+      }
+      clipOrigin = nil
       looper?.disableLooping()
       looper = nil
       player?.pause()
-      player?.removeAllItems()
+      player?.replaceCurrentItem(with: nil)
       player = nil
-      currentURL = nil
+      currentSource = nil
       if isReady {
         isReady = false
       }
@@ -99,7 +225,7 @@
   }
 
   private struct LiveTrailerLayerView: UIViewRepresentable {
-    let player: AVQueuePlayer?
+    let player: AVPlayer?
 
     func makeUIView(context: Context) -> LiveTrailerHostView {
       let view = LiveTrailerHostView()
@@ -117,10 +243,10 @@
     }
   }
 
-  /// Seamless muted trailer video preview layer displayed inside Hero backdrops on
-  /// iPhone, iPad, and Apple TV when a local trailer stream is available.
+  /// Seamless muted trailer or 12s Wi-Fi highlight preview displayed inside Hero backdrops
+  /// across iPhone, iPad, and Apple TV.
   public struct MediaLiveTrailerOverlay: View {
-    let url: URL?
+    let source: MediaLivePreviewSource?
     let paused: Bool
     @Binding var isMuted: Bool
     @Binding var isPlayingLive: Bool
@@ -129,19 +255,33 @@
     @StateObject private var controller = LiveTrailerController()
 
     public init(
-      url: URL?,
+      source: MediaLivePreviewSource?,
       paused: Bool = false,
       isMuted: Binding<Bool> = .constant(true),
       isPlayingLive: Binding<Bool> = .constant(false)
     ) {
-      self.url = url
+      self.source = source
       self.paused = paused
       _isMuted = isMuted
       _isPlayingLive = isPlayingLive
     }
 
+    public init(
+      url: URL?,
+      paused: Bool = false,
+      isMuted: Binding<Bool> = .constant(true),
+      isPlayingLive: Binding<Bool> = .constant(false)
+    ) {
+      self.init(
+        source: url.map { MediaLivePreviewSource(url: $0, kind: .trailer) },
+        paused: paused,
+        isMuted: isMuted,
+        isPlayingLive: isPlayingLive
+      )
+    }
+
     private var enabled: Bool {
-      livePosterPreview && !reduceMotion && url != nil
+      livePosterPreview && !reduceMotion && source != nil
     }
 
     public var body: some View {
@@ -151,19 +291,19 @@
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
-          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
         }
-        .onChange(of: url) { _ in
-          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+        .onChange(of: source) { _ in
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
         }
         .onChange(of: paused) { _ in
-          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
         }
         .onChange(of: isMuted) { _ in
-          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
         }
         .onChange(of: livePosterPreview) { _ in
-          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
         }
         .onChange(of: controller.isReady) { ready in
           isPlayingLive = ready && enabled && !paused
@@ -175,16 +315,15 @@
     }
   }
 
-  /// Subtle GPU-composited Ken Burns zoom, pan, and atmospheric shimmer for hero
-  /// backdrops across iPhone, iPad, and Apple TV. Honors accessibilityReduceMotion
-  /// and the user's `appearance.livePosterPreview` preference.
+  /// GPU-composited 2.5D Ken Burns zoom, pan, dual-lobe ambient lighting, and subtle
+  /// projector shimmer for hero backdrops across iPhone, iPad, and Apple TV.
   public struct MediaMotionBackdrop<Content: View>: View {
     let subtle: Bool
     let content: Content
     @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drifting = false
-    @State private var shimmerPhase = false
+    @State private var glowPhase = false
 
     public init(subtle: Bool = false, @ViewBuilder content: () -> Content) {
       self.subtle = subtle
@@ -195,9 +334,9 @@
 
     public var body: some View {
       GeometryReader { proxy in
-        let scale: CGFloat = motionEnabled ? (drifting ? (subtle ? 1.045 : 1.08) : 1.01) : 1.0
-        let shiftX: CGFloat = motionEnabled ? (drifting ? (subtle ? -6 : -12) : (subtle ? 6 : 12)) : 0
-        let shiftY: CGFloat = motionEnabled ? (drifting ? (subtle ? -4 : -7) : (subtle ? 4 : 7)) : 0
+        let scale: CGFloat = motionEnabled ? (drifting ? (subtle ? 1.065 : 1.13) : 1.02) : 1.0
+        let shiftX: CGFloat = motionEnabled ? (drifting ? (subtle ? -9 : -18) : (subtle ? 9 : 18)) : 0
+        let shiftY: CGFloat = motionEnabled ? (drifting ? (subtle ? -5 : -10) : (subtle ? 5 : 10)) : 0
         ZStack {
           content
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -205,20 +344,49 @@
             .offset(x: shiftX, y: shiftY)
             .animation(
               motionEnabled
-                ? .easeInOut(duration: subtle ? 14 : 16).repeatForever(autoreverses: true)
+                ? .easeInOut(duration: subtle ? 13 : 14).repeatForever(autoreverses: true)
                 : .default,
               value: drifting)
           if motionEnabled {
             RadialGradient(
-              colors: [.white.opacity(subtle ? 0.05 : 0.08), .clear],
-              center: shimmerPhase ? .topTrailing : .bottomLeading,
-              startRadius: 20,
-              endRadius: max(proxy.size.width, proxy.size.height) * 0.72
+              colors: [
+                Color(red: 0.94, green: 0.50, blue: 0.28).opacity(subtle ? 0.10 : 0.16),
+                .clear
+              ],
+              center: glowPhase ? .topTrailing : .bottomLeading,
+              startRadius: 16,
+              endRadius: max(proxy.size.width, proxy.size.height) * 0.65
+            )
+            .blendMode(.plusLighter)
+            .animation(
+              .easeInOut(duration: 9).repeatForever(autoreverses: true),
+              value: glowPhase)
+            .allowsHitTesting(false)
+
+            RadialGradient(
+              colors: [
+                Color(red: 0.24, green: 0.52, blue: 0.88).opacity(subtle ? 0.08 : 0.14),
+                .clear
+              ],
+              center: glowPhase ? .bottomLeading : .topLeading,
+              startRadius: 12,
+              endRadius: max(proxy.size.width, proxy.size.height) * 0.58
             )
             .blendMode(.plusLighter)
             .animation(
               .easeInOut(duration: 11).repeatForever(autoreverses: true),
-              value: shimmerPhase)
+              value: glowPhase)
+            .allowsHitTesting(false)
+
+            LinearGradient(
+              colors: [.clear, .white.opacity(subtle ? 0.04 : 0.07), .clear],
+              startPoint: glowPhase ? .leading : .top,
+              endPoint: glowPhase ? .bottomTrailing : .trailing
+            )
+            .blendMode(.plusLighter)
+            .animation(
+              .easeInOut(duration: 10).repeatForever(autoreverses: true),
+              value: glowPhase)
             .allowsHitTesting(false)
           }
         }
@@ -228,20 +396,20 @@
       .onAppear {
         guard motionEnabled else { return }
         drifting = true
-        shimmerPhase = true
+        glowPhase = true
       }
       .onChange(of: livePosterPreview) { enabled in
         if enabled && !reduceMotion {
           drifting = true
-          shimmerPhase = true
+          glowPhase = true
         } else {
           drifting = false
-          shimmerPhase = false
+          glowPhase = false
         }
       }
       .onDisappear {
         drifting = false
-        shimmerPhase = false
+        glowPhase = false
       }
     }
   }
@@ -253,28 +421,37 @@
     let poster: Poster
     let content: Content
     let showsPoster: Bool
-    let trailerURL: URL?
-    let trailerPaused: Bool
+    let preview: MediaLivePreviewSource?
+    let previewPaused: Bool
     @State private var isTrailerMuted = true
-    @State private var isPlayingLiveTrailer = false
+    @State private var isPlayingLivePreview = false
+    @State private var posterFloat = false
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
+
     public init(
       showsPoster: Bool = true,
-      trailerURL: URL? = nil,
-      trailerPaused: Bool = false,
+      preview: MediaLivePreviewSource? = nil,
+      previewPaused: Bool = false,
       @ViewBuilder backdrop: () -> Backdrop,
       @ViewBuilder poster: () -> Poster,
       @ViewBuilder content: () -> Content
     ) {
       self.showsPoster = showsPoster
-      self.trailerURL = trailerURL
-      self.trailerPaused = trailerPaused
+      self.preview = preview
+      self.previewPaused = previewPaused
       self.backdrop = backdrop()
       self.poster = poster()
       self.content = content()
     }
+
+    private var posterParallaxOffset: CGFloat {
+      (!reduceMotion && livePosterPreview) ? (posterFloat ? -3 : 3) : 0
+    }
+
     public var body: some View {
       #if os(tvOS)
         ZStack(alignment: .leading) {
@@ -282,14 +459,23 @@
             backdrop
           }
           MediaLiveTrailerOverlay(
-            url: trailerURL,
-            paused: trailerPaused,
+            source: preview,
+            paused: previewPaused,
             isMuted: $isTrailerMuted,
-            isPlayingLive: $isPlayingLiveTrailer
+            isPlayingLive: $isPlayingLivePreview
           )
           scrim
           HStack(alignment: .center, spacing: 36) {
-            if showsPoster { artwork.frame(width: 200, height: 300) }
+            if showsPoster {
+              artwork
+                .frame(width: 200, height: 300)
+                .offset(y: posterParallaxOffset)
+                .animation(
+                  (!reduceMotion && livePosterPreview)
+                    ? .easeInOut(duration: 7).repeatForever(autoreverses: true)
+                    : .default,
+                  value: posterFloat)
+            }
             content.frame(maxWidth: .infinity, alignment: .leading)
           }
           .padding(.horizontal, 48)
@@ -299,7 +485,7 @@
         }
         .frame(minHeight: 540)
         .overlay(alignment: .topTrailing) {
-          if isPlayingLiveTrailer {
+          if isPlayingLivePreview {
             liveBadgeLabel
               .padding(24)
               .allowsHitTesting(false)
@@ -310,6 +496,10 @@
           RoundedRectangle(cornerRadius: 20, style: .continuous)
             .stroke(.white.opacity(0.14), lineWidth: 1)
         )
+        .onAppear {
+          if !reduceMotion && livePosterPreview { posterFloat = true }
+        }
+        .onDisappear { posterFloat = false }
       #else
         Group {
           if typeSize.isAccessibilitySize {
@@ -319,7 +509,16 @@
             }
           } else {
             HStack(alignment: .bottom, spacing: 14) {
-              if showsPoster { artwork.frame(width: posterWidth, height: posterHeight) }
+              if showsPoster {
+                artwork
+                  .frame(width: posterWidth, height: posterHeight)
+                  .offset(y: posterParallaxOffset * 0.7)
+                  .animation(
+                    (!reduceMotion && livePosterPreview)
+                      ? .easeInOut(duration: 7).repeatForever(autoreverses: true)
+                      : .default,
+                    value: posterFloat)
+              }
               content.frame(maxWidth: .infinity, alignment: .leading)
             }
           }
@@ -334,22 +533,22 @@
               backdrop
             }
             MediaLiveTrailerOverlay(
-              url: trailerURL,
-              paused: trailerPaused,
+              source: preview,
+              paused: previewPaused,
               isMuted: $isTrailerMuted,
-              isPlayingLive: $isPlayingLiveTrailer
+              isPlayingLive: $isPlayingLivePreview
             )
             scrim
           }
         }
         .overlay(alignment: .topLeading) {
-          if isPlayingLiveTrailer {
+          if isPlayingLivePreview {
             Button {
               isTrailerMuted.toggle()
             } label: {
               HStack(spacing: 6) {
                 Image(systemName: isTrailerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                Text("实况预告")
+                Text(preview?.kind == .highlightClip ? "实况片花" : "实况预告")
               }
               .font(.caption.weight(.semibold))
               .foregroundStyle(.white)
@@ -364,6 +563,10 @@
           }
         }
         .foregroundStyle(.white).environment(\.colorScheme, .dark).clipped()
+        .onAppear {
+          if !reduceMotion && livePosterPreview { posterFloat = true }
+        }
+        .onDisappear { posterFloat = false }
       #endif
     }
     private var liveBadgeLabel: some View {
@@ -371,7 +574,7 @@
         Circle()
           .fill(Color.orange)
           .frame(width: 8, height: 8)
-        Text("实况预告 · 静音")
+        Text(preview?.kind == .highlightClip ? "实况片花 · 静音" : "实况预告 · 静音")
           .font(.system(size: 18, weight: .semibold))
           .foregroundStyle(.white.opacity(0.92))
       }

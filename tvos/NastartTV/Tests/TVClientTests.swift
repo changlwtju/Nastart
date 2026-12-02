@@ -120,6 +120,13 @@ final class TVClientTests: XCTestCase {
         XCTAssertFalse(TVOverviewLayout.shouldCollapse(medium, width: 0))
     }
 
+    func testLivePreviewHighlightOffsetBounds() {
+        XCTAssertNil(MediaLivePreviewSource.highlightStartSeconds(forDuration: 90))
+        XCTAssertNil(MediaLivePreviewSource.highlightStartSeconds(forDuration: .nan))
+        XCTAssertEqual(MediaLivePreviewSource.highlightStartSeconds(forDuration: 120), 30)
+        XCTAssertEqual(MediaLivePreviewSource.highlightStartSeconds(forDuration: 9000), 900)
+    }
+
     func testServerValidationPreservesReverseProxyMount() throws {
         XCTAssertEqual(try TVJellyfinClient.serverURL(" https://media.example.test/jellyfin/ ").absoluteString,
                        "https://media.example.test/jellyfin")

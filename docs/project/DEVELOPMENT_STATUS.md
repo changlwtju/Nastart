@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **详情页 2.5D 双色氛围运镜 + Wi-Fi 12 秒正片精选片段循环同步更新 4 台设备（详单见 [2.5D与Wi-Fi片花交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-25D-MOTION-AND-WIFI-CLIP-PREVIEW.md)）**：
+- `NetworkMedia` 实现更显著的 2.5D 景深运镜/双色光效与 `NWPathMonitor` 守卫的 12 秒 Wi-Fi 高光片段有界循环；Jellyfin 与 Emby（iOS/iPadOS/tvOS）无 `-trailer` 时均可直接播放动态电影片花背景，外观设置新增 `appearance.liveClipPreviewOnWiFi` 开关。
+- `NetworkMedia`（`407`/`6 skip`）、`NastartTVTests`（`84`）、`NastartTVUITests`（`2`）、`NastartTests`（`366`/`1 skip`）全通过，4 台物理机（`iPhone 18 Pro Max`、`iPhone 13`、`iPad A16`、`Apple TV 4K`）均已保数据安装并截图验证通过。
+
 2026-12-02 **实况动态海报、`LocalTrailers` 预告轮播与 Apple TV 精选栏同步上线三台真机（详情见 [实况预告交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-LIVE-TRAILER-AND-SPOTLIGHT.md)）**：
 - `NetworkMedia` 新增 `MediaLiveTrailerOverlay`（防抖静音循环预告播放，正片拉起互斥暂停）与 `appearance.livePosterPreview` 全局外观开关，双端外观设置均有显式控制项。
 - Apple TV 影音首页新增 `TVJellyfinSpotlightCarousel`，iOS/iPadOS 与 tvOS Jellyfin 详介页统一接入多剧照 8 秒淡入轮播与 `LocalTrailers` 实况流；全部四台物理设备（`iPhone 18 Pro Max`、`iPhone 13`、`iPad A16`、`Apple TV 4K`）均已完成保数据安装与启动验证。

@@ -317,6 +317,7 @@ private struct AppearanceSettingsView: View {
     @EnvironmentObject private var appearanceStore: AppearanceStore
     @EnvironmentObject private var entitlementStore: EntitlementStore
     @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
+    @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
 
     var body: some View {
         Form {
@@ -351,6 +352,13 @@ private struct AppearanceSettingsView: View {
                 }
                 .tint(AppTheme.accent)
                 .accessibilityIdentifier("appearance.livePosterPreview")
+                if livePosterPreview {
+                    Toggle(isOn: $liveClipPreviewOnWiFi) {
+                        Label("mine.appearance.live_clip_preview", systemImage: "wifi")
+                    }
+                    .tint(AppTheme.accent)
+                    .accessibilityIdentifier("appearance.liveClipPreviewOnWiFi")
+                }
                 NavigationLink {
                     LaunchpadGroupOrderView()
                 } label: {

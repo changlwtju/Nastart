@@ -125,6 +125,11 @@ final class EmbyLibraryStore: ObservableObject {
         return data.flatMap(UIImage.init(data:))
     }
 
+    func livePreviewSource(_ item: EmbyMediaEntry, allowClip: Bool) async -> MediaLivePreviewSource? {
+        guard certificate == nil, let (client, session) = try? connected() else { return nil }
+        return await client.livePreviewSource(session, item: item, allowClip: allowClip)
+    }
+
     func resumeTicks(_ item: EmbyMediaEntry) -> Int {
         let local = session.flatMap { LocalPlaybackResumeStore.shared.entry(for: resumeKey(item, session: $0)) }
         return EmbyResumePosition.ticks(for: item, localPosition: local?.positionSeconds, localUpdatedAt: local?.updatedAt)

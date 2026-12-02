@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import NetworkMedia
 import OSLog
 
 /// Native tvOS API boundary. Range racing and iOS renderer code stay on mobile.
@@ -193,6 +194,34 @@ struct TVJellyfinClient {
         }
         guard let trailer = trailers.first else { return nil }
         return try? await prepare(trailer.Id).url
+    }
+
+    /// Resolve a Hero live backdrop video source: prefers local trailers, then falls back on
+    /// unmetered Wi-Fi/wired links to a bounded 12-second 720p feature highlight loop.
+    func livePreviewSource(for item: TVMediaItem, allowClip: Bool) async -> MediaLivePreviewSource? {
+        if let trailerURL = await localTrailerStreamURL(for: item.Id) {
+            return MediaLivePreviewSource(url: trailerURL, kind: .trailer)
+        }
+        guard allowClip, !item.isFolder, item.kind != "Audio",
+              let durationTicks = item.RunTimeTicks,
+              let startSeconds = MediaLivePreviewSource.highlightStartSeconds(
+                  forDuration: Double(durationTicks) / 10_000_000
+              ) else {
+            return nil
+        }
+        let startTicks = Int64(startSeconds * 10_000_000)
+        let clipURL = endpoint(["Videos", item.Id, "master.m3u8"], query: [
+            .init(name: "MediaSourceId", value: item.Id),
+            .init(name: "VideoCodec", value: "h264"),
+            .init(name: "AudioCodec", value: "aac"),
+            .init(name: "VideoBitRate", value: "4000000"),
+            .init(name: "MaxWidth", value: "1280"),
+            .init(name: "MaxHeight", value: "720"),
+            .init(name: "StartTimeTicks", value: String(startTicks)),
+            .init(name: "TranscodingMaxAudioChannels", value: "2"),
+            .init(name: "api_key", value: token)
+        ])
+        return MediaLivePreviewSource(url: clipURL, kind: .highlightClip, clipDuration: 12)
     }
     func libraryArtwork(_ id: String) async throws -> TVMediaItem? {
         guard let userID else { return nil }

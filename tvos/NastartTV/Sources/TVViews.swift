@@ -866,8 +866,10 @@ private struct TVJellyfinSpotlightCarousel: View {
     let client: TVJellyfinClient
     let items: [TVMediaItem]
     @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @AppStorage("appearance.liveClipPreviewOnWiFi") private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var selection = 0
-    @State private var trailerURL: URL?
+    @State private var previewSource: MediaLivePreviewSource?
     @State private var isPlayingLiveTrailer = false
     @FocusState private var isSpotlightFocused: Bool
 
@@ -885,7 +887,7 @@ private struct TVJellyfinSpotlightCarousel: View {
                     .transition(.opacity)
             }
             MediaLiveTrailerOverlay(
-                url: trailerURL,
+                source: previewSource,
                 paused: false,
                 isMuted: .constant(true),
                 isPlayingLive: $isPlayingLiveTrailer
@@ -926,7 +928,7 @@ private struct TVJellyfinSpotlightCarousel: View {
                         if isPlayingLiveTrailer {
                             HStack(spacing: 6) {
                                 Circle().fill(Color.orange).frame(width: 7, height: 7)
-                                Text("实况预告")
+                                Text(previewSource?.kind == .highlightClip ? "实况片花" : "实况预告")
                             }
                             .font(TVType.micro.weight(.medium))
                             .foregroundStyle(.white.opacity(0.92))
@@ -1013,11 +1015,12 @@ private struct TVJellyfinSpotlightCarousel: View {
             }
         }
         .focusSection()
-        .task(id: "\(item.Id)-\(livePosterPreview)") {
-            trailerURL = nil
+        .task(id: "\(item.Id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)") {
+            previewSource = nil
             isPlayingLiveTrailer = false
             guard livePosterPreview else { return }
-            trailerURL = await client.localTrailerStreamURL(for: item.Id)
+            let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+            previewSource = await client.livePreviewSource(for: item, allowClip: allowClip)
         }
         .task(id: "\(items.map(\.Id).joined())-\(isSpotlightFocused)") {
             guard items.count > 1, !isSpotlightFocused else { return }
@@ -1225,7 +1228,10 @@ struct TVDetailView: View {
     @State private var overviewWidth: CGFloat = 0
     @State private var reload = UUID()
     @State private var playback: TVPlayIntent?
-    @State private var trailerURL: URL?
+    @State private var previewSource: MediaLivePreviewSource?
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @AppStorage("appearance.liveClipPreviewOnWiFi") private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var favoriteOverride: Bool?
     @State private var playedOverride: Bool?
     @State private var savingUserData = false
@@ -1270,7 +1276,7 @@ struct TVDetailView: View {
         ScrollViewReader { vertical in
         ScrollView {
             VStack(alignment: .leading, spacing: 38) {
-                MediaDetailHero(trailerURL: trailerURL, trailerPaused: playback != nil) {
+                MediaDetailHero(preview: previewSource, previewPaused: playback != nil) {
                     TVBackdrop(item: item, client: client, width: 2800, cyclesBackdrops: true)
                 } poster: {
                     AsyncImage(url: client.imageURL(item.posterID, width: 660)) { image in image.resizable().scaledToFit() }
@@ -1415,8 +1421,11 @@ struct TVDetailView: View {
                 }
             }.padding(70)
         }.tvPageTheme().tvNavigationBack()
-        .task(id: initialItem.Id) {
-            trailerURL = await client.localTrailerStreamURL(for: initialItem.Id)
+        .task(id: "\(initialItem.Id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(detail?.RunTimeTicks ?? 0)") {
+            previewSource = nil
+            guard livePosterPreview else { return }
+            let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+            previewSource = await client.livePreviewSource(for: item, allowClip: allowClip)
         }
         .onChange(of: requestedDetailFocus) { target in
             guard let target else { return }

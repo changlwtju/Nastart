@@ -3511,6 +3511,7 @@ enum AppearancePreferenceKeys {
     static let groupOrder = "appearance.group.order"
     static let groupDefaultVersion = "appearance.group.defaultVersion"
     static let livePosterPreview = "appearance.livePosterPreview"
+    static let liveClipPreviewOnWiFi = "appearance.liveClipPreviewOnWiFi"
 }
 
 final class AppearanceStore: ObservableObject {

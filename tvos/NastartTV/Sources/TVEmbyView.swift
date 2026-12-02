@@ -177,6 +177,11 @@ private final class TVEmbyStore: ObservableObject {
         )
     }
 
+    func livePreviewSource(for item: EmbyMediaEntry, allowClip: Bool) async -> MediaLivePreviewSource? {
+        guard let session, let activeClient else { return nil }
+        return await activeClient.livePreviewSource(session, item: item, allowClip: allowClip)
+    }
+
     private func makeClient(_ url: URL) throws -> EmbyClient {
         try EmbyClient(endpoint: url, deviceID: TVAccountVault.embyDeviceIdentifier(), version: "0.1.0")
     }
@@ -560,6 +565,10 @@ private struct TVEmbyDetailView: View {
     @ObservedObject private var resumeStore = LocalPlaybackResumeStore.shared
     @State private var detail: EmbyMediaEntry?
     @State private var poster: UIImage?
+    @State private var previewSource: MediaLivePreviewSource?
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @AppStorage("appearance.liveClipPreviewOnWiFi") private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var playbackSheet: TVEmbyPlaybackSheet?
 
     private var item: EmbyMediaEntry { detail ?? initialItem }
@@ -575,7 +584,11 @@ private struct TVEmbyDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                MediaDetailHero(showsPoster: poster != nil) {
+                MediaDetailHero(
+                    showsPoster: poster != nil,
+                    preview: previewSource,
+                    previewPaused: playbackSheet != nil
+                ) {
                     if let poster {
                         Image(uiImage: poster).resizable().scaledToFill().blur(radius: 14)
                     } else {
@@ -636,6 +649,12 @@ private struct TVEmbyDetailView: View {
             async let image = store.artwork(for: initialItem)
             detail = await fullItem
             poster = await image
+        }
+        .task(id: "\(initialItem.id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(detail?.RunTimeTicks ?? 0)") {
+            previewSource = nil
+            guard livePosterPreview else { return }
+            let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+            previewSource = await store.livePreviewSource(for: item, allowClip: allowClip)
         }
         .fullScreenCover(item: $playbackSheet) { sheet in
             TVUnifiedPlaybackView(source: sheet.adapter) {
