@@ -7636,7 +7636,17 @@ private final class JellyfinLibraryStore: ObservableObject {
         originalRouteWarmup = nil
         playbackStopSnapshot = nil
         let activeClient = client
-        KeychainStore.shared.clearJellyfinSession(endpoint: endpoint)
+        var candidateEndpoints = endpointCandidates
+        if let playbackOrigin = configuredPlaybackEndpoint,
+           !candidateEndpoints.contains(playbackOrigin) {
+            candidateEndpoints.append(playbackOrigin)
+        }
+        if !candidateEndpoints.contains(endpoint) {
+            candidateEndpoints.append(endpoint)
+        }
+        for candidate in candidateEndpoints {
+            KeychainStore.shared.clearJellyfinSession(endpoint: candidate)
+        }
         if let userID {
             KeychainStore.shared.clearJellyfinPasswords(userID: userID)
         }

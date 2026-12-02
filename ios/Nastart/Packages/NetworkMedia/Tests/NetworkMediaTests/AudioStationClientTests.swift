@@ -139,4 +139,30 @@ final class AudioStationClientTests: XCTestCase {
         XCTAssertEqual(albums[1].year, 2005)
         XCTAssertEqual(albums[1].songCount, 12)
     }
+
+    func testSignInPostsCredentialsInFormBodyInsteadOfURLQuery() async throws {
+        let authInfo = #"{"success":true,"data":{"SYNO.API.Auth":{"path":"auth.cgi","maxVersion":7}}}"#
+        let loginOK = #"{"success":true,"data":{"sid":"sid-post-1"}}"#
+        let catalog = #"{"success":true,"data":{"SYNO.AudioStation.Info":{"path":"AudioStation/info.cgi","maxVersion":6},"SYNO.AudioStation.Song":{"path":"AudioStation/song.cgi","maxVersion":3},"SYNO.AudioStation.Stream":{"path":"AudioStation/stream.cgi","maxVersion":2}}}"#
+        let infoOK = #"{"success":true,"data":{"version_string":"7.0","privilege":{"playlist_edit":false}}}"#
+
+        let transport = Transport([
+            (200, authInfo),
+            (200, loginOK),
+            (200, catalog),
+            (200, infoOK),
+        ])
+        let client = AudioStationClient { try await transport.send($0) }
+        let session = try await client.signIn(baseURL: baseURL, username: "alice", password: "p+w")
+        XCTAssertEqual(session.sid, "sid-post-1")
+
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 4)
+        let loginReq = requests[1]
+        XCTAssertEqual(loginReq.httpMethod, "POST")
+        XCTAssertNil(loginReq.url?.query)
+        let bodyText = String(data: loginReq.httpBody ?? Data(), encoding: .utf8) ?? ""
+        XCTAssertTrue(bodyText.contains("passwd=p%2Bw"))
+        XCTAssertTrue(bodyText.contains("account=alice"))
+    }
 }

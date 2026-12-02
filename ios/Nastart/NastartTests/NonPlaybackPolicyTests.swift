@@ -5681,6 +5681,21 @@ final class CloudSyncStatusTests: XCTestCase {
         XCTAssertEqual(Self.presentation(status: .syncing).syncNow, .syncing)
     }
 
+    func testPartialSyncFailureDoesNotAdvanceLastSuccessfulSyncAt() async {
+        let fixture = CloudSyncFixture()
+        defer { fixture.cleanUp() }
+        fixture.database.failingWrites = [CloudSyncDomain.tasks.recordID.recordName]
+
+        await fixture.sync()
+
+        XCTAssertNil(fixture.store.lastSuccessfulSyncAt)
+        XCTAssertNotNil(fixture.store.lastSuccessfulSyncAt(for: .services))
+        XCTAssertNil(fixture.store.lastSuccessfulSyncAt(for: .tasks))
+        guard case .failed = fixture.store.status else {
+            return XCTFail("Expected .failed status, got \(fixture.store.status)")
+        }
+    }
+
     private static func task(_ title: String) -> TaskItem {
         TaskItem(id: UUID(), title: title, subtitle: "", symbol: "bell", isUrgent: false)
     }

@@ -368,6 +368,7 @@ final class CloudSyncStore: ObservableObject {
                 defaults.set(true, forKey: Self.migrationCheckedKey)
             }
             lastErrorDetail = nil
+            lastSuccessfulSyncAt = Date()
             status = .available
             DiagnosticLogStore.shared.record(
                 .info,
@@ -414,7 +415,6 @@ final class CloudSyncStore: ObservableObject {
             try checkSynchronization()
             let now = Date()
             defaults.set(now, forKey: domain.successKey)
-            lastSuccessfulSyncAt = now
             return nil
         } catch {
             return error

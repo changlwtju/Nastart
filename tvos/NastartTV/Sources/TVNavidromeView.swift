@@ -567,14 +567,17 @@ struct TVNavidromeEntry: View {
                     .buttonStyle(TVTileStyle())
                 }
 
-                if let snapshot = store.restorableSnapshot {
+                if let snapshot = store.restorableSnapshot, !snapshot.songs.isEmpty {
+                    let currentTitle = snapshot.songs.indices.contains(snapshot.currentIndex)
+                        ? snapshot.songs[snapshot.currentIndex].title
+                        : snapshot.songs[0].title
                     HStack(spacing: 20) {
                         Button {
                             playback = store.restoreSavedPlayback()
                         } label: {
                             TVFeatureTile(
                                 title: "继续上次队列（\(snapshot.songs.count) 首）",
-                                subtitle: AudioDisplayText.simplified(snapshot.songs[snapshot.currentIndex].title),
+                                subtitle: AudioDisplayText.simplified(currentTitle),
                                 symbol: "play.circle.fill"
                             )
                         }

@@ -319,14 +319,14 @@ private struct NastartApplicationContent: View {
                     Task { @MainActor in
                         await appDataStore.restoreDSMConnection(using: connectionStore)
                         didCompleteRestore = true
-                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
-                        await appDataStore.reconcileReminders(requestsAuthorization: false)
-                        if cloudSyncStore.isEnabled {
+                        if cloudSyncStore.isEnabled && entitlementStore.canUse(.iCloudSync) {
                             await cloudSyncStore.syncNow(
                                 dataStore: appDataStore,
                                 appearanceStore: appearanceStore
                             )
                         }
+                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
+                        await appDataStore.reconcileReminders(requestsAuthorization: false)
                     }
 
                     guard !hasCachedSnapshot else { return }
@@ -358,14 +358,14 @@ private struct NastartApplicationContent: View {
                     guard phase == .active, didCompleteRestore else { return }
                     Task {
                         await appDataStore.refreshForForeground(using: connectionStore)
-                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
-                        await appDataStore.reconcileReminders(requestsAuthorization: false)
-                        if cloudSyncStore.isEnabled {
+                        if cloudSyncStore.isEnabled && entitlementStore.canUse(.iCloudSync) {
                             await cloudSyncStore.syncNow(
                                 dataStore: appDataStore,
                                 appearanceStore: appearanceStore
                             )
                         }
+                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
+                        await appDataStore.reconcileReminders(requestsAuthorization: false)
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
@@ -374,7 +374,7 @@ private struct NastartApplicationContent: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                     cloudSyncStore.invalidateMigrationCheck()
-                    guard cloudSyncStore.isEnabled else { return }
+                    guard cloudSyncStore.isEnabled && entitlementStore.canUse(.iCloudSync) else { return }
                     Task {
                         await cloudSyncStore.syncNow(
                             dataStore: appDataStore,

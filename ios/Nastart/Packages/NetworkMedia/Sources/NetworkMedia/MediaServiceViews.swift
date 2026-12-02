@@ -161,7 +161,7 @@ private struct NetworkServiceProductView: View {
                     Text("本轮尚未发现此服务。未广播或隐藏的服务仍可能存在。")
                     Text(product == .jellyfin ? "可返回存储与媒体，从影音媒体库添加 Jellyfin 连接。"
                         : product == .audioStation ? "可返回存储与媒体直接验证 NAS 上的 Audio Station，或安装群晖 Audio Station 套件后刷新。"
-                        : hasNativeLibrary(product) ? "可返回存储与媒体，从影音媒体库添加 Emby 连接。"
+                        : hasNativeLibrary(product) ? "可返回存储与媒体，从影音媒体库添加 \(product.title) 连接。"
                         : "此版本尚未接入该服务的独立授权、媒体库浏览与播放。")
                         .font(NetworkType.caption).foregroundStyle(.secondary)
                 }

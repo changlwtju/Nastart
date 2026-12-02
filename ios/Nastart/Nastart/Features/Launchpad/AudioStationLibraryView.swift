@@ -46,11 +46,17 @@ final class AudioStationStore: ObservableObject {
     let allowsSelfSignedCertificates: Bool
     private var authorizationTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
+    private nonisolated(unsafe) var cachedURLSession: URLSession?
+    private var cachedURLSessionKey: String?
 
     init(initialServer: URL? = nil, allowsSelfSignedCertificates: Bool = true) {
         self.initialServer = initialServer
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
         self.passthrough = AudioStationPassthroughPreferences.load()
+    }
+
+    deinit {
+        cachedURLSession?.finishTasksAndInvalidate()
     }
 
     var effectiveDeliveryMode: AudioStationDeliveryMode {
@@ -107,6 +113,7 @@ final class AudioStationStore: ObservableObject {
     func disconnect() {
         authorizationTask?.cancel()
         loadTask?.cancel()
+        invalidateCachedSession()
         session = nil
         albums = []
         songs = []
@@ -115,6 +122,12 @@ final class AudioStationStore: ObservableObject {
         folderEntries = []
         folderBreadcrumbs = []
         errorMessage = nil
+    }
+
+    private func invalidateCachedSession() {
+        cachedURLSession?.finishTasksAndInvalidate()
+        cachedURLSession = nil
+        cachedURLSessionKey = nil
     }
 
     func loadActiveTab() async {
@@ -187,11 +200,19 @@ final class AudioStationStore: ObservableObject {
 
     func makeSession(for baseURL: URL, dsmSession: DSMSession?) -> URLSession {
         let trust = allowsSelfSignedCertificates || ServiceCertificatePolicy.allowsBypass(for: baseURL, session: dsmSession)
+        let key = "\(baseURL.scheme ?? "")://\(baseURL.host ?? ""):\(baseURL.port ?? -1)|\(trust)"
+        if let existing = cachedURLSession, cachedURLSessionKey == key {
+            return existing
+        }
+        invalidateCachedSession()
         let delegate = FilePreviewTrustDelegate(trustedHost: baseURL.host, allowsSelfSignedCertificates: trust)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
-        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let created = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        cachedURLSession = created
+        cachedURLSessionKey = key
+        return created
     }
 
     private func makeClient(for baseURL: URL, dsmSession: DSMSession?) -> AudioStationClient {

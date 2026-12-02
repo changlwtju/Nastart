@@ -1210,6 +1210,12 @@ private struct AudioPlayerMoreMenu: View {
     @ObservedObject var session: AudioPlaybackSession
     @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
 
+    private var sleepTimerHeaderTitle: String {
+        sleepTimer.compactBadgeText.map {
+            "\(NSLocalizedString("player.sleep_timer", comment: "")) · \($0)"
+        } ?? NSLocalizedString("player.sleep_timer", comment: "")
+    }
+
     var body: some View {
         Menu {
             Picker("audio.player.speed", selection: Binding(
@@ -1221,20 +1227,15 @@ private struct AudioPlayerMoreMenu: View {
                 }
             }
 
-            Menu {
+            // Inline Section keeps sleep options 1-tap reachable across iOS 16–27 where nested Menu fails to expand.
+            Section(header: Text(sleepTimerHeaderTitle)) {
                 SleepTimerMenuItems(sleepTimer: sleepTimer)
-            } label: {
-                Label(
-                    sleepTimer.compactBadgeText.map { "\(NSLocalizedString("player.sleep_timer", comment: "")) · \($0)" }
-                        ?? NSLocalizedString("player.sleep_timer", comment: ""),
-                    systemImage: sleepTimer.isActive ? "moon.zzz.fill" : "moon.zzz"
-                )
             }
         } label: {
             Image(systemName: "ellipsis")
                 .frame(width: 44, height: 44)
         }
-        .accessibilityLabel(Text("audio.player.speed"))
+        .accessibilityLabel(Text("player.more_controls"))
         .accessibilityIdentifier("audio.player.more_menu")
     }
 }

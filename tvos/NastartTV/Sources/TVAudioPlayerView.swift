@@ -1031,6 +1031,11 @@ struct TVAudioPlayerView: View {
                 dismiss()
             }
         }
+        .onChange(of: session.didFinishQueue) { finished in
+            if finished {
+                dismiss()
+            }
+        }
         .fullScreenCover(isPresented: $showingSleepTimerSheet) {
             TVAudioSleepTimerOverlay()
         }

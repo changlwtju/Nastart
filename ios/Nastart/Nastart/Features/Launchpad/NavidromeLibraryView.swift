@@ -130,13 +130,16 @@ struct NavidromeLibraryView: View {
     @ViewBuilder
     private func authenticatedBody(session: SubsonicSession) -> some View {
         List {
-            if let snapshot = store.restorableSnapshot {
+            if let snapshot = store.restorableSnapshot, !snapshot.songs.isEmpty {
+                let currentTitle = snapshot.songs.indices.contains(snapshot.currentIndex)
+                    ? snapshot.songs[snapshot.currentIndex].title
+                    : snapshot.songs[0].title
                 Section {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("上次播放队列")
                                 .font(.headline)
-                            Text("共 \(snapshot.songs.count) 首 · \(snapshot.songs[snapshot.currentIndex].title)")
+                            Text("共 \(snapshot.songs.count) 首 · \(currentTitle)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

@@ -69,11 +69,14 @@ final class EmbyLibraryStore: ObservableObject {
     }
 
     func disconnect() async {
-        guard let session, let client = activeClient else { return }
-        await runConnection {
-            try KeychainStore.shared.clearEmbySession(endpoint: session.endpoint)
-            clearActiveSession()
-            try await client.logout(session)
+        let currentSession = session
+        let currentClient = activeClient
+        isLoading = false
+        errorKey = nil
+        clearActiveSession()
+        if let currentSession {
+            try? KeychainStore.shared.clearEmbySession(endpoint: currentSession.endpoint)
+            try? await currentClient?.logout(currentSession)
         }
     }
 

@@ -326,7 +326,7 @@ public struct AudioStationClient: Sendable {
             items.append(URLQueryItem(name: "otp_code", value: otp))
         }
 
-        let loginResponse = try await requestJSONData(baseURL: baseURL, cgiPath: authPath, queryItems: items)
+        let loginResponse = try await postFormJSONData(baseURL: baseURL, cgiPath: authPath, formItems: items)
         guard let sid = (loginResponse["data"] as? [String: Any])?["sid"] as? String, !sid.isEmpty else {
             throw AudioStationError.invalidResponse
         }
@@ -624,6 +624,23 @@ public struct AudioStationClient: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 8
+        return try await executeJSONRequest(request)
+    }
+
+    private func postFormJSONData(baseURL: URL, cgiPath: String, formItems: [URLQueryItem]) async throws -> [String: Any] {
+        guard let url = buildURL(baseURL: baseURL, cgiPath: cgiPath, queryItems: nil),
+              let body = encodeFormItems(formItems) else {
+            throw AudioStationError.invalidAddress
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await executeJSONRequest(request)
+    }
+
+    private func executeJSONRequest(_ request: URLRequest) async throws -> [String: Any] {
         let (data, http) = try await send(request)
         guard (200..<300).contains(http.statusCode) else {
             throw AudioStationError.httpStatus(http.statusCode)
@@ -650,7 +667,7 @@ public struct AudioStationClient: Sendable {
         return json
     }
 
-    private func buildURL(baseURL: URL, cgiPath: String, queryItems: [URLQueryItem]) -> URL? {
+    private func buildURL(baseURL: URL, cgiPath: String, queryItems: [URLQueryItem]?) -> URL? {
         var cleaned = cgiPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !cleaned.lowercased().hasPrefix("webapi/") {
             cleaned = "webapi/" + cleaned
@@ -658,9 +675,20 @@ public struct AudioStationClient: Sendable {
         guard var components = URLComponents(url: baseURL.appendingPathComponent(cleaned), resolvingAgainstBaseURL: false) else {
             return nil
         }
-        components.queryItems = queryItems
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        if let queryItems, !queryItems.isEmpty {
+            components.queryItems = queryItems
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         return components.url
+    }
+
+    private func encodeFormItems(_ items: [URLQueryItem]) -> Data? {
+        var components = URLComponents()
+        components.queryItems = items
+        guard let encoded = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") else {
+            return nil
+        }
+        return Data(encoded.utf8)
     }
 
     private func parseSong(_ row: [String: Any]) -> AudioStationSong? {
