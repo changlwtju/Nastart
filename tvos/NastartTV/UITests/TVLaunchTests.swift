@@ -1744,4 +1744,69 @@ final class TVLaunchTests: XCTestCase {
             print("DIAG mine: after select, sync label exists=\(syncLabel.exists)")
         }
     }
+
+    func testOfflineTasksFocusSwitchingAndHeaderButtons() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--offline-ui", "tasks-root", "--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "dark"]
+        app.launchEnvironment = [:]
+        app.launch(); defer { app.terminate() }
+
+        let checkNow = app.buttons["tv.tasks.checkNow"]
+        let addButton = app.buttons["tv.tasks.add"]
+        let watching = app.buttons["tv.tasks.watching"]
+        let pending = app.buttons["tv.tasks.pending"]
+        let history = app.buttons["tv.tasks.history"]
+
+        XCTAssertTrue(checkNow.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(addButton.exists)
+        XCTAssertTrue(watching.exists)
+        XCTAssertTrue(pending.exists)
+        XCTAssertTrue(history.exists)
+
+        // Header action capsules must share the canonical 56pt height (not tiny stock system buttons).
+        XCTAssertGreaterThanOrEqual(checkNow.frame.height, 52)
+        XCTAssertGreaterThanOrEqual(addButton.frame.height, 52)
+        XCTAssertEqual(checkNow.frame.height, addButton.frame.height, accuracy: 2.0)
+
+        XCTAssertTrue(app.buttons["tv.tasks.template.certificate"].waitForExistence(timeout: 5))
+
+        // Navigate down from top tab bar / header into the segment bar until any segment has focus.
+        for _ in 0..<6 where !(watching.hasFocus || pending.hasFocus || history.hasFocus) {
+            XCUIRemote.shared.press(.down)
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        if pending.hasFocus {
+            XCUIRemote.shared.press(.left)
+        } else if history.hasFocus {
+            XCUIRemote.shared.press(.left)
+            Thread.sleep(forTimeInterval: 0.25)
+            XCUIRemote.shared.press(.left)
+        }
+
+        let watchFocus = XCTNSPredicateExpectation(predicate: NSPredicate { obj, _ in (obj as? XCUIElement)?.hasFocus == true }, object: watching)
+        XCTAssertEqual(XCTWaiter.wait(for: [watchFocus], timeout: 4), .completed, app.debugDescription)
+        XCTAssertTrue(app.buttons["tv.tasks.template.certificate"].waitForExistence(timeout: 4))
+
+        // Move right WITHOUT pressing Select -> must auto-switch to 待办 (shows seeded pending tasks).
+        XCUIRemote.shared.press(.right)
+        let pendingFocus = XCTNSPredicateExpectation(predicate: NSPredicate { obj, _ in (obj as? XCUIElement)?.hasFocus == true }, object: pending)
+        XCTAssertEqual(XCTWaiter.wait(for: [pendingFocus], timeout: 4), .completed, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["证书到期检查（示例）"].waitForExistence(timeout: 4), "Moving focus to 待办 must switch without pressing Select")
+        XCTAssertFalse(app.buttons["tv.tasks.template.certificate"].exists, "Watching templates must disappear after auto-switching to 待办")
+
+        // Moving Down into a pending task row and back Up must preserve 待办 focus & selection.
+        XCUIRemote.shared.press(.down)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCUIRemote.shared.press(.up)
+        let pendingReFocus = XCTNSPredicateExpectation(predicate: NSPredicate { obj, _ in (obj as? XCUIElement)?.hasFocus == true }, object: pending)
+        XCTAssertEqual(XCTWaiter.wait(for: [pendingReFocus], timeout: 4), .completed, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["证书到期检查（示例）"].exists)
+
+        // Move right WITHOUT pressing Select -> must auto-switch to 历史 (shows seeded completed task).
+        XCUIRemote.shared.press(.right)
+        let historyFocus = XCTNSPredicateExpectation(predicate: NSPredicate { obj, _ in (obj as? XCUIElement)?.hasFocus == true }, object: history)
+        XCTAssertEqual(XCTWaiter.wait(for: [historyFocus], timeout: 4), .completed, app.debugDescription)
+        XCTAssertTrue(app.staticTexts["服务运行检查（示例）"].waitForExistence(timeout: 4), "Moving focus to 历史 must switch without pressing Select")
+    }
 }

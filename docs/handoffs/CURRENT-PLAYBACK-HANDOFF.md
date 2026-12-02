@@ -1,5 +1,8 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **Apple TV「事项」页聚焦切段（无需按确定）与全端同质功能按钮字体统一已更新至 `Apple TV 4K`（`226e1644…` / PID `6728`）**：
+- 新增共享 `TVFocusSegmentedBar` 与 `TVHeaderActionButton` / `TVFormActionButton`，使「关注 / 待办 / 历史」随遥控方向键焦点即时切换且上下返回不跑偏，并将「立即检测 / 添加事项」及各页顶栏/子页同质操作按钮统一至 `TVType.body`（`26pt`）胶囊标准；临时 `tvOS 27.2` 模拟器 **87/87**（含新增 UI 聚焦与胶囊高度回归）通过，`Apple TV 4K` 保数据覆装 `PRE_KEYS: 20 -> POST_KEYS: 20` 零差异并正常拉起，详单见 [TV 事项聚焦与按钮统一交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-TASKS-FOCUS-AND-BUTTON-UNIFICATION.md)。
+
 2026-12-02 **竞品 DS One（v2.4.7）iPhone 13 真机 UI/UX 全盘拆解完成，已形成 Nastart P0–P2 优化方案（WDA 守护已安全终止）**：
 - 在 iPhone 13 完成 DS One 全界面与交互拓扑只读采集（63 帧截图与 XML 控件树存于私有证据目录 `DebugEvidence/20261202-dsone-teardown/`），输出对标拆解与优化方案 [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md)。
 - 后续待按方案 P0（统一视觉令牌与 390pt 防裁切、详情页单主播放胶囊+紧凑图标动作条+防靠色遮罩、高密度一屏「我的」）逐批改造并跨 iPhone/iPad/Apple TV 验证。

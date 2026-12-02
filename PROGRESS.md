@@ -1,5 +1,9 @@
 # 当前进度
 
+2026-12-02 **Apple TV「事项」页聚焦自动切换（关注 / 待办 / 历史）及全端同质按钮字体尺寸统一已更新至 `Apple TV 4K`（`tvOS 226e1644…`，PID `6728`）**：
+- 在 [TVViews.swift](tvos/NastartTV/Sources/TVViews.swift) 新增 `TVFocusSegmentedBar`、`TVHeaderActionButton`（`TVType.body.weight(.medium)` / `56pt` 胶囊）与 `TVFormActionButton`；修正 [TVNASViews.swift](tvos/NastartTV/Sources/TVNASViews.swift) `TVTasksView` 须按「确定」才能切换「关注 / 待办 / 历史」及「立即检测 / 添加事项」字体过小问题，并同步统一 `TVTaskEditor`/`TVTaskDetail`/启动台/设备/文件/证书/Agent 及 `TVEmbyView`/`TVAudioStationView`/`TVPlexView` 同质按钮字阶与胶囊规格。
+- 临时 `tvOS 27.2` 模拟器跑通 `NastartTVTests` + 新增 [TVLaunchTests.swift](tvos/NastartTV/UITests/TVLaunchTests.swift) `testOfflineTasksFocusSwitchingAndHeaderButtons` 等 **87 项全部通过（0 失败 / 0 跳过）**；真机签名校验及嵌入库检查通过，已在在线 `Apple TV 4K` 保数据覆装（`PRE_KEYS: 20 -> POST_KEYS: 20`, `diff_keys: []`）并拉起至 PID `6728`，详单见 [TV 事项聚焦与按钮统一交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-TV-TASKS-FOCUS-AND-BUTTON-UNIFICATION.md)。
+
 2026-12-02 **竞品 DS One（v2.4.7）iPhone 13 全量只读 UI/UX 实测拆解与 Nastart 对标优化方案已落盘（`63` 页真机截图+控件树完成采集与分析，WDA 已清理退出）**：
 - 通过 USB WDA 只读遍历 iPhone 13 上 DS One 五大主 Tab（首页/视频/音频/相册/我的）及嵌套闭环工作区（`Container` 5-Tab、`资源监控` 2-Tab、搜索/电影剧集详情/选集工具栏、自定义播放器按钮与外观/模块设置），原始脱敏证据存本机私有证据目录 `DebugEvidence/20261202-dsone-teardown/`。
 - 完整拆解与对标路线图已写入 [DS One 全量拆解与对标方案](docs/research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md)，直指 Nastart 五大痛点的可执行 P0–P2 改造清单（详情页单主胶囊+氛围背景延伸、高密度「我的」、去嵌套「事项」、统一 Claude 令牌及容器/剧集工具增强），待按确认优先级进入代码优化与真机验证。

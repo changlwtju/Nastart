@@ -383,15 +383,13 @@ struct TVEmbyEntry: View {
                         .joined(separator: " · ")
                 )
                 Spacer()
-                Button("刷新", systemImage: "arrow.clockwise") {
+                TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                     Task { await store.refresh() }
                 }
-                .buttonStyle(TVTileStyle())
                 .disabled(store.isLoading)
-                Button("断开", systemImage: "rectangle.portrait.and.arrow.right") {
+                TVHeaderActionButton(title: "断开", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                     confirmingDisconnect = true
                 }
-                .buttonStyle(TVTileStyle())
             }
             .focusSection()
 

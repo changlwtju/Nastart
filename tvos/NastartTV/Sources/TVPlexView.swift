@@ -451,25 +451,13 @@ struct TVPlexEntry: View {
                             .joined(separator: " · ")
                     )
                     Spacer()
-                    Button {
+                    TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                         Task { await store.refresh() }
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                            .font(.system(size: 22, weight: .medium))
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 14)
                     }
-                    .buttonStyle(TVTileStyle())
 
-                    Button(role: .destructive) {
+                    TVHeaderActionButton(title: "退出", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         store.disconnect(clearAccount: true)
-                    } label: {
-                        Label("退出", systemImage: "rectangle.portrait.and.arrow.right")
-                            .font(.system(size: 22, weight: .medium))
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 14)
                     }
-                    .buttonStyle(TVTileStyle())
                 }
 
                 HStack(spacing: 16) {

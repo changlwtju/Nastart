@@ -796,26 +796,27 @@ struct TVTasksView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                HStack(alignment: .bottom) {
+                HStack(alignment: .bottom, spacing: 18) {
                     TVPageHeading(title: "事项与监测", subtitle: "自动检测异常并与 iPhone / iPad 同步状态")
                     Spacer()
-                    Button("立即检测", systemImage: "arrow.clockwise") {
+                    TVHeaderActionButton(title: "立即检测", systemImage: "arrow.clockwise") {
                         Task { await runLiveDetection() }
                     }
                     .disabled(checkingAutoRules || state.nasAccount == nil)
                     .accessibilityIdentifier("tv.tasks.checkNow")
-                    Button("添加事项", systemImage: "plus") { draft = TVTaskDraft(initialTitle: "") }
-                }.focusSection()
-                HStack(spacing: TVLayout.gap) {
-                    ForEach([("watching", "关注"), ("pending", "待办"), ("history", "历史")], id: \.0) { key, title in
-                        Button { segment = key } label: {
-                            HStack(spacing: 12) {
-                                Text(title).font(TVType.body.weight(segment == key ? .semibold : .regular))
-                                if segment == key { Image(systemName: "checkmark").font(TVType.caption).foregroundStyle(TVTheme.accent) }
-                            }.frame(maxWidth: .infinity).padding(.vertical, 18)
-                        }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.tasks." + key)
+                    TVHeaderActionButton(title: "添加事项", systemImage: "plus") {
+                        draft = TVTaskDraft(initialTitle: "")
                     }
-                }
+                    .accessibilityIdentifier("tv.tasks.add")
+                }.focusSection()
+                TVFocusSegmentedBar(
+                    items: [
+                        TVFocusSegmentItem(value: "watching", title: "关注", identifier: "tv.tasks.watching"),
+                        TVFocusSegmentItem(value: "pending", title: "待办", identifier: "tv.tasks.pending"),
+                        TVFocusSegmentItem(value: "history", title: "历史", identifier: "tv.tasks.history")
+                    ],
+                    selection: $segment
+                )
                 if segment == "watching" {
                   TVFixedFeatureGrid(columns: 3) {
                     ForEach([
@@ -863,7 +864,7 @@ struct TVTasksView: View {
                     }.buttonStyle(TVTileStyle())
                 }
             }.tvPageInsets()
-        }.tvPageTheme().tvInformationLayout()
+        }.font(TVType.body).tvPageTheme().tvInformationLayout()
         .task(id: state.nasAccount?.sid) {
             await syncStore.syncTasksNow()
             await runLiveDetection()
@@ -984,36 +985,47 @@ struct TVTaskEditor: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack { TVPageHeading(title: "添加事项", subtitle: "确认名称和日期，即可保存到待办"); Spacer()
-                    Button("取消", systemImage: "xmark") { dismiss() }.accessibilityIdentifier("tv.task.cancel")
+                    TVHeaderActionButton(title: "取消", systemImage: "xmark") { dismiss() }
+                        .accessibilityIdentifier("tv.task.cancel")
                 }.focusSection()
                 TextField("事项名称", text: $title).accessibilityIdentifier("tv.task.title")
                 Text("计划日期").font(TVType.section)
                 HStack(spacing: TVLayout.gap) {
                     ForEach([(0, "今天"), (1, "明天"), (7, "一周后"), (30, "一个月后")], id: \.0) { value, label in
                         Button { days = value } label: {
-                            Text(label).foregroundStyle(days == value ? TVTheme.accent : .primary).frame(maxWidth: .infinity).padding(18)
+                            Text(label)
+                                .font(TVType.body.weight(days == value ? .semibold : .regular))
+                                .foregroundStyle(days == value ? TVTheme.accent : .primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(18)
                         }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.task.date." + String(value))
                     }
                 }
                 Text(due, style: .date).font(TVType.body).foregroundStyle(.secondary)
-                Button { advanced.toggle() } label: { Label(advanced ? "收起更多设置" : "更多设置（选填）", systemImage: advanced ? "chevron.up" : "chevron.down").padding(16) }
-                    .buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.task.advanced")
+                TVFormActionButton(title: advanced ? "收起更多设置" : "更多设置（选填）", systemImage: advanced ? "chevron.up" : "chevron.down") {
+                    advanced.toggle()
+                }.accessibilityIdentifier("tv.task.advanced")
                 if advanced {
                     TextField("关联域名、证书或服务（选填）", text: $target).accessibilityIdentifier("tv.task.target")
                     HStack(spacing: TVLayout.gap) {
                         ForEach(kinds, id: \.0) { value, label, symbol in
-                            Button { kind = value } label: { Label(label, systemImage: kind == value ? "checkmark.circle.fill" : symbol).frame(maxWidth: .infinity).padding(16) }
+                            Button { kind = value } label: {
+                                Label(label, systemImage: kind == value ? "checkmark.circle.fill" : symbol)
+                                    .font(TVType.body.weight(kind == value ? .semibold : .regular))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(16)
+                            }
                                 .buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.task.kind." + value)
                         }
                     }
-                    HStack {
-                        Button("前一天", systemImage: "minus") { days = max(0, days - 1) }.disabled(days == 0)
-                        Spacer(); Text(due, style: .date); Spacer()
-                        Button("后一天", systemImage: "plus") { days = min(3650, days + 1) }.disabled(days >= 3650)
+                    HStack(spacing: TVLayout.gap) {
+                        TVHeaderActionButton(title: "前一天", systemImage: "minus") { days = max(0, days - 1) }.disabled(days == 0)
+                        Spacer(); Text(due, style: .date).font(TVType.body.weight(.semibold)); Spacer()
+                        TVHeaderActionButton(title: "后一天", systemImage: "plus") { days = min(3650, days + 1) }.disabled(days >= 3650)
                     }
                 }
                 Text("保存后可在待办中手动跟进，不会自动检查或发送通知。").font(TVType.caption).foregroundStyle(.secondary)
-                Button("保存事项", systemImage: "checkmark") {
+                TVFormActionButton(title: "保存事项", systemImage: "checkmark") {
                     var item = TVTaskRecord(title: title.trimmingCharacters(in: .whitespacesAndNewlines), due: due)
                     item.kind = kind; item.target = target.trimmingCharacters(in: .whitespacesAndNewlines); item.createdAt = Date(); onSave(item)
                 }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("tv.task.save")
@@ -1036,8 +1048,7 @@ struct TVTaskDetail: View {
                 HStack(alignment: .top) {
                     TVPageHeading(title: "事项详情", subtitle: isCompleted ? "历史记录" : "待办事项")
                     Spacer()
-                    Button("关闭", systemImage: "xmark") { dismiss() }
-                        .buttonStyle(TVTileStyle())
+                    TVHeaderActionButton(title: "关闭", systemImage: "xmark") { dismiss() }
                 }.focusSection()
                 HStack(spacing: 24) { TVIconBadge(symbol: isCompleted ? "checkmark.circle" : "calendar"); Text(item.title).font(TVType.title) }
                 TVInformationCard(rows: [
@@ -1047,13 +1058,13 @@ struct TVTaskDetail: View {
                     ("状态", isCompleted ? "已完成" : (item.isMuted ? "已静默 · 跨端不弹通知" : "待办"))
                 ])
                 Text("操作").font(TVType.section)
-                Button(isCompleted ? "恢复待办" : "标记完成", systemImage: isCompleted ? "arrow.uturn.backward" : "checkmark.circle", action: onToggleCompleted)
+                TVFormActionButton(title: isCompleted ? "恢复待办" : "标记完成", systemImage: isCompleted ? "arrow.uturn.backward" : "checkmark.circle", fullWidth: true, action: onToggleCompleted)
                     .accessibilityIdentifier("tv.task.complete")
                 if !isCompleted {
-                    Button(item.isMuted ? "恢复通知" : "静默提醒", systemImage: item.isMuted ? "bell" : "bell.slash", action: onToggleMuted)
+                    TVFormActionButton(title: item.isMuted ? "恢复通知" : "静默提醒", systemImage: item.isMuted ? "bell" : "bell.slash", fullWidth: true, action: onToggleMuted)
                         .accessibilityIdentifier("tv.task.mute")
                 }
-                Button("删除事项", systemImage: "trash", role: .destructive, action: onDelete)
+                TVFormActionButton(title: "删除事项", systemImage: "trash", role: .destructive, fullWidth: true, action: onDelete)
                     .accessibilityIdentifier("tv.task.delete")
             }.tvPageInsets()
         }.font(TVType.body).tvPageTheme().tvInformationLayout().onExitCommand { dismiss() }
@@ -1121,11 +1132,10 @@ struct TVNASOverview: View {
                             Text("Docker 服务").font(TVType.section)
                             Spacer()
                             Text("\(visibleServices.count) / \(discovery.services.filter { $0.kind == "容器" }.count) 项显示").font(TVType.caption).foregroundStyle(.secondary)
-                            Button { manageServices = true } label: {
-                                Label { Text("管理显示").foregroundStyle(.secondary) }
-                                    icon: { Image(systemName: "slider.horizontal.3").foregroundStyle(TVTheme.accent) }
-                                    .font(TVType.caption).padding(.horizontal, 16).padding(.vertical, 12)
-                            }.buttonStyle(TVServiceInsetStyle()).accessibilityIdentifier("tv.services.manageVisibility")
+                            TVHeaderActionButton(title: "管理显示", systemImage: "slider.horizontal.3") {
+                                manageServices = true
+                            }
+                            .accessibilityIdentifier("tv.services.manageVisibility")
                         }.focusSection()
                         if discovering { ProgressView("正在发现服务") }
                         ForEach(discovery.warnings, id: \.self) { Text($0).font(TVType.caption).foregroundStyle(.secondary) }
@@ -1280,17 +1290,13 @@ struct TVNASOverview: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .frame(height: 52)
+                .frame(height: 56)
                 .background(.thinMaterial, in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.08), lineWidth: 1))
 
-                Button { refresh = UUID() } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                        .font(TVType.caption.weight(.semibold))
-                        .padding(.horizontal, 22)
-                        .frame(height: 52)
+                TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
+                    refresh = UUID()
                 }
-                .buttonStyle(TVCapsuleButtonStyle())
                 .disabled(loading)
                 .accessibilityIdentifier("tv.nas.refresh")
             }
@@ -1490,17 +1496,26 @@ struct TVNASFiles: View {
                         .font(TVType.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
                 HStack(spacing: 24) {
-                    TextField("筛选已加载的文件", text: $search).accessibilityIdentifier("tv.files.filter")
-                    Button { showingSort = true }
-                        label: { Label(sort.title + (ascending ? "升序" : "降序"), systemImage: "arrow.up.arrow.down") }
-                        .accessibilityIdentifier("tv.files.sort")
-                    Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
-                        .accessibilityIdentifier("tv.files.refresh")
-                }.font(TVType.caption)
+                    TextField("筛选已加载的文件", text: $search)
+                        .font(TVType.body)
+                        .accessibilityIdentifier("tv.files.filter")
+                    TVHeaderActionButton(title: sort.title + (ascending ? "升序" : "降序"), systemImage: "arrow.up.arrow.down") {
+                        showingSort = true
+                    }
+                    .accessibilityIdentifier("tv.files.sort")
+                    TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
+                        reload = UUID()
+                    }
+                    .disabled(loading)
+                    .accessibilityIdentifier("tv.files.refresh")
+                }.focusSection()
                 Text(hasMore ? "筛选仅限已加载项目；继续加载可查看其余文件。长按项目可查看文件信息。" : "长按项目可查看文件信息；视频与音乐可直接播放。")
                     .font(TVType.caption).foregroundStyle(.secondary)
                 if loading { ProgressView("正在加载文件") }
-                if let error { Text(error).foregroundStyle(.red); Button("重试") { reload = UUID() } }
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                    TVFormActionButton(title: "重试", systemImage: "arrow.clockwise") { reload = UUID() }
+                }
                 LazyVStack(spacing: 14) {
                     ForEach(visibleFiles) { file in
                         Group {
@@ -1532,7 +1547,7 @@ struct TVNASFiles: View {
                         .foregroundStyle(.secondary).accessibilityIdentifier("tv.files.noMatches")
                 }
             if hasMore {
-                Button(loading ? "正在加载…" : "加载更多") {
+                TVFormActionButton(title: loading ? "正在加载…" : "加载更多", systemImage: "arrow.down.circle") {
                     loading = true; error = nil
                     let generation = requestID
                     loadMore = Task {
@@ -1694,8 +1709,7 @@ private struct TVNASFileInformation: View {
                 HStack(alignment: .top, spacing: 24) {
                     TVPageHeading(title: "文件信息", subtitle: file.name)
                     Spacer()
-                    Button("关闭", systemImage: "xmark") { dismiss() }
-                        .buttonStyle(TVTileStyle())
+                    TVHeaderActionButton(title: "关闭", systemImage: "xmark") { dismiss() }
                         .accessibilityIdentifier("tv.files.information.close")
                 }.focusSection()
                 TVInformationCard(rows: [
@@ -2289,8 +2303,7 @@ private struct TVServiceQRView: View {
             if let code { Image(uiImage: code).interpolation(.none).resizable().scaledToFit().frame(width: 360, height: 360).padding(28).background(.white, in: RoundedRectangle(cornerRadius: 20)) }
             Text("使用手机相机扫描二维码，打开服务管理页。").font(TVType.body)
             Text(url.absoluteString).font(TVType.caption).foregroundStyle(.secondary)
-            Button("关闭", systemImage: "xmark") { dismiss() }
-                .buttonStyle(TVTileStyle())
+            TVHeaderActionButton(title: "关闭", systemImage: "xmark") { dismiss() }
         }.padding(70).frame(maxWidth: .infinity, maxHeight: .infinity).background(TVTheme.background)
             .focusable().onExitCommand { dismiss() }
     }
@@ -2306,7 +2319,7 @@ struct TVDeviceOverview: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack { TVPageHeading(title: "资源概览", subtitle: "设备状态 · 容量 · 诊断"); Spacer()
-                    Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
+                    TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
                 }.focusSection()
                 if loading { ProgressView("读取设备状态") }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -2488,22 +2501,24 @@ struct TVServiceDirectory: View {
             VStack(alignment: .leading, spacing: 28) {
                 HStack {
                     TVPageHeading(title: title, subtitle: "来自当前 NAS 的只读状态")
-                    Spacer(); Button("刷新") { refresh = UUID() }.disabled(loading)
+                    Spacer()
+                    TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") { refresh = UUID() }.disabled(loading)
                 }.focusSection()
                 if kind == nil {
-                    HStack(spacing: TVLayout.gap) {
-                        ForEach([("", "全部"), ("容器", "Docker"), ("套件", "套件")], id: \.0) { value, title in
-                            Button { selectedKind = value } label: {
-                                Text(title).font(TVType.body).foregroundStyle(selectedKind == value ? TVTheme.accent : .primary)
-                                    .frame(maxWidth: .infinity).padding(18)
-                            }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.services.kind." + (value.isEmpty ? "all" : value == "容器" ? "docker" : "packages"))
-                        }
-                    }.focusSection()
+                    TVFocusSegmentedBar(
+                        items: [
+                            TVFocusSegmentItem(value: "", title: "全部", identifier: "tv.services.kind.all"),
+                            TVFocusSegmentItem(value: "容器", title: "Docker", identifier: "tv.services.kind.docker"),
+                            TVFocusSegmentItem(value: "套件", title: "套件", identifier: "tv.services.kind.packages")
+                        ],
+                        selection: $selectedKind
+                    )
                 }
                 HStack(spacing: 24) {
                     TextField("筛选服务名称、镜像或类型", text: $search).accessibilityIdentifier("tv.services.filter")
                     if !search.isEmpty {
-                        Button("清除筛选") { search = "" }.accessibilityIdentifier("tv.services.clear")
+                        TVHeaderActionButton(title: "清除筛选", systemImage: "xmark.circle") { search = "" }
+                            .accessibilityIdentifier("tv.services.clear")
                     }
                     Text("\(matchingServices.count) / \(availableServices.count) 项")
                         .font(TVType.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -2656,13 +2671,10 @@ struct TVAgentStatusView: View {
                 HStack(alignment: .bottom) {
                     TVPageHeading(title: "Nastart Agent", subtitle: "局域网探测、主机实时监控与手机配对指引")
                     Spacer()
-                    Button { reloadToken = UUID(); lanDiscovery.start() } label: {
-                        Label("刷新探测", systemImage: "arrow.clockwise")
-                            .font(TVType.body.weight(.medium))
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 16)
+                    TVHeaderActionButton(title: "刷新探测", systemImage: "arrow.clockwise") {
+                        reloadToken = UUID()
+                        lanDiscovery.start()
                     }
-                    .buttonStyle(TVTileStyle())
                     .disabled(loading)
                 }.focusSection()
 
@@ -2970,8 +2982,8 @@ struct TVCertificateSecurity: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack { TVPageHeading(title: "证书安全", subtitle: "当前连接保护与 NAS 证书清单"); Spacer()
-                    Button("检查证书", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
-                }
+                    TVHeaderActionButton(title: "检查证书", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
+                }.focusSection()
                 TVInformationCard(rows: [("协议", client.server.scheme?.uppercased() ?? "未知"),
                     ("系统校验", client.server.scheme == "https" ? "使用系统 TLS 信任校验" : "当前为 HTTP，不提供 TLS 保护"),
                     ("自定义证书信任", "未配置")])

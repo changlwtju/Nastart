@@ -437,15 +437,9 @@ struct TVAudioStationEntry: View {
                     .buttonStyle(TVTileStyle())
                     .accessibilityIdentifier("tv.audiostation.passthrough")
 
-                    Button {
+                    TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                         Task { await store.loadActiveTab() }
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                            .font(.system(size: 22, weight: .medium))
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 14)
                     }
-                    .buttonStyle(TVTileStyle())
                 }
                 .focusSection()
 

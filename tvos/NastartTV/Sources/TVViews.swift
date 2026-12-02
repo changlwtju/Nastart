@@ -261,6 +261,7 @@ enum TVLaunchpadTheme: String, CaseIterable, Identifiable {
 
 /// Uniform full-pill button style for Apple TV top bar actions (Search / More / Back).
 struct TVCapsuleButtonStyle: ButtonStyle {
+    var destructive: Bool = false
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
     #if DEBUG
     @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
@@ -276,11 +277,18 @@ struct TVCapsuleButtonStyle: ButtonStyle {
         #endif
     }
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(focused ? Color.black : Color.primary.opacity(enabled ? 1 : 0.4))
+        let foreground: Color = if focused {
+            destructive ? .white : .black
+        } else if !enabled {
+            .primary.opacity(0.4)
+        } else {
+            destructive ? .red : .primary
+        }
+        return configuration.label
+            .foregroundStyle(foreground)
             .background {
                 if focused {
-                    Capsule().fill(TVTheme.accent)
+                    Capsule().fill(destructive ? Color.red : TVTheme.accent)
                 } else if effectiveTheme == "glassDeck" {
                     Capsule().fill(.regularMaterial)
                 } else {
@@ -288,12 +296,114 @@ struct TVCapsuleButtonStyle: ButtonStyle {
                 }
             }
             .overlay(
-                Capsule().stroke(focused ? TVTheme.accent : TVTheme.separator.opacity(1.6), lineWidth: focused ? 3 : 1.5)
+                Capsule().stroke(focused ? (destructive ? Color.red : TVTheme.accent) : TVTheme.separator.opacity(1.6), lineWidth: focused ? 3 : 1.5)
             )
             .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
             .shadow(color: .black.opacity(focused ? 0.3 : 0), radius: 14, y: 8)
             .opacity(configuration.isPressed ? 0.8 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+/// Canonical page-header capsule action button so same-nature controls across tvOS share typography and geometry.
+struct TVHeaderActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var role: ButtonRole? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Group {
+                if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(TVType.body.weight(.medium))
+            .padding(.horizontal, 24)
+            .frame(height: 56)
+        }
+        .buttonStyle(TVCapsuleButtonStyle(destructive: role == .destructive))
+    }
+}
+
+/// Canonical form/detail action button so secondary stacked actions share TVType.body typography and focus surface.
+struct TVFormActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var role: ButtonRole? = nil
+    var fullWidth: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Group {
+                if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(TVType.body.weight(.semibold))
+            .foregroundStyle(role == .destructive ? .red : .primary)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 18)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+        }
+        .buttonStyle(TVTileStyle())
+    }
+}
+
+struct TVFocusSegmentItem<Value: Hashable>: Identifiable {
+    let value: Value
+    let title: String
+    let identifier: String
+    var id: Value { value }
+}
+
+/// Segmented selector whose active section follows remote directional focus, eliminating redundant Select presses.
+struct TVFocusSegmentedBar<Value: Hashable>: View {
+    let items: [TVFocusSegmentItem<Value>]
+    @Binding var selection: Value
+    @FocusState private var focusedItem: Value?
+    @Namespace private var focusScope
+
+    var body: some View {
+        HStack(spacing: TVLayout.gap) {
+            ForEach(items) { item in
+                let selected = selection == item.value
+                Button {
+                    selection = item.value
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(item.title)
+                            .font(TVType.body.weight(selected ? .semibold : .regular))
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(TVType.caption.weight(.semibold))
+                                .foregroundStyle(TVTheme.accent)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+                }
+                .buttonStyle(TVTileStyle())
+                .focused($focusedItem, equals: item.value)
+                .prefersDefaultFocus(selected, in: focusScope)
+                .accessibilityIdentifier(item.identifier)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .focusSection()
+        .focusScope(focusScope)
+        .defaultFocus($focusedItem, selection, priority: .userInitiated)
+        .onChange(of: focusedItem) { next in
+            if let next, selection != next {
+                selection = next
+            }
+        }
     }
 }
 

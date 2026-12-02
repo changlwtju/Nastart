@@ -1,5 +1,8 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **Apple TV「事项」页聚焦切换与全端同质按钮字体统一上线 `Apple TV 4K`（详单见 [TV 事项聚焦与按钮统一交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-TASKS-FOCUS-AND-BUTTON-UNIFICATION.md)）**：
+- 通过共享 `TVFocusSegmentedBar`、`TVHeaderActionButton`（`TVType.body.weight(.medium)` / `56pt` 胶囊）与 `TVFormActionButton`，解决 `TVTasksView` 切「关注 / 待办 / 历史」需二次按确定、以及「立即检测 / 添加事项」和跨页面同质按钮字号/风格不统一问题；`tvOS 27.2` 模拟器 **87/87（0 失败）**通过，`Apple TV 4K` 保数据覆装（`226e1644…` / `20 -> 20` 键不变 / PID `6728`）完成，待用户在电视端目视与遥控复验。
+
 2026-12-02 **竞品 DS One（v2.4.7）真机全盘 UI/UX 拆解与对标优化计划落盘（详见 [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md)）**：
 - 经 iPhone 13 USB WDA 只读全量遍历 DS One 首页工具链（套件/资源监控/Container 5-Tab/登录门户/任务计划/文件浏览器）、视频（精选轮播/聚合与本服搜索/电影剧集详情/选集工具栏/媒体技术双卡）、音频、相册及「我的」（10 行高密度卡片与全部设置子页），留存 63 帧截图+控件树于私有证据区，并在完成后停止 WDA 守护进程。
 - 已明确可吸收亮点（详情页单主播放按钮+紧凑图标条、氛围背景延展、剧集工具栏、「我的」单卡高密度收纳、`Container` 5-Tab 闭环）与需规避缺陷（混用白/灰底卡、390pt 概览裁切、亮海报文字保护不足、裸浮返回按钮），形成 P0–P2 Nastart UI 精修路线图待下一步实施。
