@@ -1,11 +1,187 @@
 #if os(iOS) || os(tvOS)
+  import AVFoundation
   import SwiftUI
+  import UIKit
+
+  @MainActor
+  private final class LiveTrailerController: ObservableObject {
+    @Published var isReady = false
+    private(set) var player: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
+    private var statusObservation: NSKeyValueObservation?
+    private var startTask: Task<Void, Never>?
+    private var currentURL: URL?
+
+    deinit {
+      startTask?.cancel()
+      statusObservation?.invalidate()
+      looper?.disableLooping()
+      queuePlayerCleanup(player)
+    }
+
+    nonisolated private func queuePlayerCleanup(_ player: AVQueuePlayer?) {
+      guard let player else { return }
+      Task { @MainActor in
+        player.pause()
+        player.removeAllItems()
+      }
+    }
+
+    func sync(url: URL?, enabled: Bool, paused: Bool, muted: Bool) {
+      guard enabled, !paused, let url else {
+        stop()
+        return
+      }
+      if url == currentURL, let player {
+        player.isMuted = muted
+        if player.timeControlStatus == .paused {
+          player.play()
+        }
+        return
+      }
+
+      stop()
+      currentURL = url
+      startTask = Task { [weak self] in
+        try? await Task.sleep(nanoseconds: 850_000_000)
+        guard !Task.isCancelled, let self, self.currentURL == url else { return }
+        let asset = AVURLAsset(url: url)
+        let templateItem = AVPlayerItem(asset: asset)
+        templateItem.preferredForwardBufferDuration = 1.5
+        let queue = AVQueuePlayer()
+        queue.isMuted = muted
+        queue.allowsExternalPlayback = false
+        queue.preventsDisplaySleepDuringVideoPlayback = false
+        queue.actionAtItemEnd = .none
+
+        let looper = AVPlayerLooper(player: queue, templateItem: templateItem)
+        self.statusObservation = queue.observe(\.currentItem?.status, options: [.initial, .new]) {
+          [weak self] qPlayer, _ in
+          Task { @MainActor [weak self] in
+            guard let self, self.player === qPlayer else { return }
+            switch qPlayer.currentItem?.status {
+            case .readyToPlay:
+              self.isReady = true
+            case .failed:
+              self.stop()
+            default:
+              break
+            }
+          }
+        }
+        self.looper = looper
+        self.player = queue
+        self.objectWillChange.send()
+        queue.play()
+      }
+    }
+
+    func stop() {
+      startTask?.cancel()
+      startTask = nil
+      statusObservation?.invalidate()
+      statusObservation = nil
+      looper?.disableLooping()
+      looper = nil
+      player?.pause()
+      player?.removeAllItems()
+      player = nil
+      currentURL = nil
+      if isReady {
+        isReady = false
+      }
+    }
+  }
+
+  private final class LiveTrailerHostView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+  }
+
+  private struct LiveTrailerLayerView: UIViewRepresentable {
+    let player: AVQueuePlayer?
+
+    func makeUIView(context: Context) -> LiveTrailerHostView {
+      let view = LiveTrailerHostView()
+      view.backgroundColor = .clear
+      view.isUserInteractionEnabled = false
+      view.playerLayer.videoGravity = .resizeAspectFill
+      view.playerLayer.player = player
+      return view
+    }
+
+    func updateUIView(_ uiView: LiveTrailerHostView, context: Context) {
+      if uiView.playerLayer.player !== player {
+        uiView.playerLayer.player = player
+      }
+    }
+  }
+
+  /// Seamless muted trailer video preview layer displayed inside Hero backdrops on
+  /// iPhone, iPad, and Apple TV when a local trailer stream is available.
+  public struct MediaLiveTrailerOverlay: View {
+    let url: URL?
+    let paused: Bool
+    @Binding var isMuted: Bool
+    @Binding var isPlayingLive: Bool
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var controller = LiveTrailerController()
+
+    public init(
+      url: URL?,
+      paused: Bool = false,
+      isMuted: Binding<Bool> = .constant(true),
+      isPlayingLive: Binding<Bool> = .constant(false)
+    ) {
+      self.url = url
+      self.paused = paused
+      _isMuted = isMuted
+      _isPlayingLive = isPlayingLive
+    }
+
+    private var enabled: Bool {
+      livePosterPreview && !reduceMotion && url != nil
+    }
+
+    public var body: some View {
+      LiveTrailerLayerView(player: controller.player)
+        .opacity(controller.isReady && enabled && !paused ? 1 : 0)
+        .animation(.easeInOut(duration: 0.7), value: controller.isReady)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: url) { _ in
+          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: paused) { _ in
+          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: isMuted) { _ in
+          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: livePosterPreview) { _ in
+          controller.sync(url: url, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: controller.isReady) { ready in
+          isPlayingLive = ready && enabled && !paused
+        }
+        .onDisappear {
+          controller.stop()
+          isPlayingLive = false
+        }
+    }
+  }
 
   /// Subtle GPU-composited Ken Burns zoom, pan, and atmospheric shimmer for hero
-  /// backdrops across iPhone, iPad, and Apple TV. Honors accessibilityReduceMotion.
+  /// backdrops across iPhone, iPad, and Apple TV. Honors accessibilityReduceMotion
+  /// and the user's `appearance.livePosterPreview` preference.
   public struct MediaMotionBackdrop<Content: View>: View {
     let subtle: Bool
     let content: Content
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drifting = false
     @State private var shimmerPhase = false
@@ -15,21 +191,24 @@
       self.content = content()
     }
 
+    private var motionEnabled: Bool { !reduceMotion && livePosterPreview }
+
     public var body: some View {
       GeometryReader { proxy in
-        let scale: CGFloat = reduceMotion ? 1.0 : (drifting ? (subtle ? 1.045 : 1.08) : 1.01)
-        let shiftX: CGFloat = reduceMotion ? 0 : (drifting ? (subtle ? -6 : -12) : (subtle ? 6 : 12))
-        let shiftY: CGFloat = reduceMotion ? 0 : (drifting ? (subtle ? -4 : -7) : (subtle ? 4 : 7))
+        let scale: CGFloat = motionEnabled ? (drifting ? (subtle ? 1.045 : 1.08) : 1.01) : 1.0
+        let shiftX: CGFloat = motionEnabled ? (drifting ? (subtle ? -6 : -12) : (subtle ? 6 : 12)) : 0
+        let shiftY: CGFloat = motionEnabled ? (drifting ? (subtle ? -4 : -7) : (subtle ? 4 : 7)) : 0
         ZStack {
           content
             .frame(width: proxy.size.width, height: proxy.size.height)
             .scaleEffect(scale, anchor: .center)
             .offset(x: shiftX, y: shiftY)
             .animation(
-              reduceMotion
-                ? nil : .easeInOut(duration: subtle ? 14 : 16).repeatForever(autoreverses: true),
+              motionEnabled
+                ? .easeInOut(duration: subtle ? 14 : 16).repeatForever(autoreverses: true)
+                : .default,
               value: drifting)
-          if !reduceMotion {
+          if motionEnabled {
             RadialGradient(
               colors: [.white.opacity(subtle ? 0.05 : 0.08), .clear],
               center: shimmerPhase ? .topTrailing : .bottomLeading,
@@ -47,9 +226,18 @@
         .clipped()
       }
       .onAppear {
-        guard !reduceMotion else { return }
+        guard motionEnabled else { return }
         drifting = true
         shimmerPhase = true
+      }
+      .onChange(of: livePosterPreview) { enabled in
+        if enabled && !reduceMotion {
+          drifting = true
+          shimmerPhase = true
+        } else {
+          drifting = false
+          shimmerPhase = false
+        }
       }
       .onDisappear {
         drifting = false
@@ -65,14 +253,24 @@
     let poster: Poster
     let content: Content
     let showsPoster: Bool
+    let trailerURL: URL?
+    let trailerPaused: Bool
+    @State private var isTrailerMuted = true
+    @State private var isPlayingLiveTrailer = false
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
     public init(
-      showsPoster: Bool = true, @ViewBuilder backdrop: () -> Backdrop,
-      @ViewBuilder poster: () -> Poster, @ViewBuilder content: () -> Content
+      showsPoster: Bool = true,
+      trailerURL: URL? = nil,
+      trailerPaused: Bool = false,
+      @ViewBuilder backdrop: () -> Backdrop,
+      @ViewBuilder poster: () -> Poster,
+      @ViewBuilder content: () -> Content
     ) {
       self.showsPoster = showsPoster
+      self.trailerURL = trailerURL
+      self.trailerPaused = trailerPaused
       self.backdrop = backdrop()
       self.poster = poster()
       self.content = content()
@@ -83,6 +281,12 @@
           MediaMotionBackdrop {
             backdrop
           }
+          MediaLiveTrailerOverlay(
+            url: trailerURL,
+            paused: trailerPaused,
+            isMuted: $isTrailerMuted,
+            isPlayingLive: $isPlayingLiveTrailer
+          )
           scrim
           HStack(alignment: .center, spacing: 36) {
             if showsPoster { artwork.frame(width: 200, height: 300) }
@@ -94,6 +298,13 @@
           .environment(\.colorScheme, .dark)
         }
         .frame(minHeight: 540)
+        .overlay(alignment: .topTrailing) {
+          if isPlayingLiveTrailer {
+            liveBadgeLabel
+              .padding(24)
+              .allowsHitTesting(false)
+          }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
           RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -122,11 +333,52 @@
             MediaMotionBackdrop {
               backdrop
             }
+            MediaLiveTrailerOverlay(
+              url: trailerURL,
+              paused: trailerPaused,
+              isMuted: $isTrailerMuted,
+              isPlayingLive: $isPlayingLiveTrailer
+            )
             scrim
+          }
+        }
+        .overlay(alignment: .topLeading) {
+          if isPlayingLiveTrailer {
+            Button {
+              isTrailerMuted.toggle()
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: isTrailerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Text("实况预告")
+              }
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .background(.black.opacity(0.46), in: Capsule())
+              .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .padding(.leading, 14)
           }
         }
         .foregroundStyle(.white).environment(\.colorScheme, .dark).clipped()
       #endif
+    }
+    private var liveBadgeLabel: some View {
+      HStack(spacing: 8) {
+        Circle()
+          .fill(Color.orange)
+          .frame(width: 8, height: 8)
+        Text("实况预告 · 静音")
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(.white.opacity(0.92))
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .background(.black.opacity(0.48), in: Capsule())
+      .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
     }
     private var posterWidth: CGFloat { widthClass == .regular ? 118 : 92 }
     private var posterHeight: CGFloat { posterWidth * 1.5 }

@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **实况动态海报、`LocalTrailers` 预告轮播与 Apple TV 精选栏同步上线三台真机（详情见 [实况预告交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-LIVE-TRAILER-AND-SPOTLIGHT.md)）**：
+- `NetworkMedia` 新增 `MediaLiveTrailerOverlay`（防抖静音循环预告播放，正片拉起互斥暂停）与 `appearance.livePosterPreview` 全局外观开关，双端外观设置均有显式控制项。
+- Apple TV 影音首页新增 `TVJellyfinSpotlightCarousel`，iOS/iPadOS 与 tvOS Jellyfin 详介页统一接入多剧照 8 秒淡入轮播与 `LocalTrailers` 实况流；三台在线设备完成保数据安装与启动验证，`iPhone 13` 仍未配对。
+
 2026-12-02 **Apple TV 启动台顶部收口、影片详情页居中全宽与双端「动态海报展示」已验证更新真机（详情见 [动态海报与TV精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-HEADER-HERO-AND-MOTION-POSTER.md)）**：
 - tvOS `TVNASOverview` 去除重复标题与三行堆叠状态，整合为单行 DSM 摘要+状态胶囊+刷新胶囊；`MediaDetailSummary` 扩至全宽且 `MediaDetailHero` 垂直居中，`TVEmbyDetailView`/`TVPlexDetailView` 同步统一。
 - 在 `NetworkMedia` 实现共享 GPU `MediaMotionBackdrop`（Ken Burns + 柔和流光）与 `MediaPosterCard` 描边/焦点光泽，同时覆盖 iOS/iPadOS 与 tvOS 的影片详情头图、Jellyfin 首页轮播及多背景淡入切换；三台在线真机保数据更新完成并截图核验。

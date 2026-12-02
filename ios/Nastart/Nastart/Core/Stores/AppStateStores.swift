@@ -3510,6 +3510,7 @@ enum AppearancePreferenceKeys {
     static let groupToolsExpanded = "appearance.group.toolsExpanded"
     static let groupOrder = "appearance.group.order"
     static let groupDefaultVersion = "appearance.group.defaultVersion"
+    static let livePosterPreview = "appearance.livePosterPreview"
 }
 
 final class AppearanceStore: ObservableObject {

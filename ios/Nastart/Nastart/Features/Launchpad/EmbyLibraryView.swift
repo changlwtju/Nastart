@@ -286,7 +286,7 @@ private struct EmbyDetailView: View {
     var body: some View {
         ScrollView {
             MediaDetailHero(showsPoster: current.ImageTags?["Primary"] != nil) {
-                Color.black
+                EmbyArtwork(store: store, item: current).blur(radius: 14)
             } poster: {
                 EmbyArtwork(store: store, item: current)
             } content: {

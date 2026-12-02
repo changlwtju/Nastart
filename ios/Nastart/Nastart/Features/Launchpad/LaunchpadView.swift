@@ -6583,6 +6583,7 @@ private struct JellyfinMediaEntry: Identifiable, Hashable {
     let imageTag: String?
     let thumbImageTag: String?
     let backdropImageTag: String?
+    let backdropImageTags: [String]
     let container: String?
     let mediaSourceID: String?
     let defaultAudioStreamIndex: Int?
@@ -7747,15 +7748,36 @@ private final class JellyfinLibraryStore: ObservableObject {
         width: Int = 480,
         landscape: Bool = false,
         prefersBackdrop: Bool = false,
-        quality: Int? = nil
+        quality: Int? = nil,
+        backdropIndex: Int? = nil
     ) -> URL? {
         guard let client else { return nil }
         let useBackdrop = prefersBackdrop && entry.backdropImageTag != nil
         let useThumb = !useBackdrop && landscape && entry.thumbImageTag != nil
         let imageType: ImageType = useBackdrop ? .backdrop : (useThumb ? .thumb : .primary)
+        let resolvedBackdropIndex: Int? = useBackdrop
+            ? backdropIndex.flatMap { idx in
+                (idx >= 0 && idx < entry.backdropImageTags.count) ? idx : nil
+            }
+            : nil
         let imageTag = useBackdrop
-            ? entry.backdropImageTag
+            ? (resolvedBackdropIndex.map { entry.backdropImageTags[$0] } ?? entry.backdropImageTag)
             : (useThumb ? entry.thumbImageTag : entry.imageTag)
+        if let resolvedBackdropIndex {
+            var parameters = Paths.GetItemImageByIndexParameters()
+            parameters.maxWidth = width
+            parameters.quality = quality ?? 94
+            parameters.tag = imageTag
+            return client.url(
+                with: Paths.getItemImageByIndex(
+                    itemID: entry.id,
+                    imageType: imageType.rawValue,
+                    imageIndex: resolvedBackdropIndex,
+                    parameters: parameters
+                ),
+                queryAPIKey: true
+            )
+        }
         var parameters = Paths.GetItemImageParameters()
         parameters.maxWidth = width
         parameters.quality = quality ?? (prefersBackdrop ? 94 : 88)
@@ -7766,6 +7788,42 @@ private final class JellyfinLibraryStore: ObservableObject {
                 imageType: imageType.rawValue,
                 parameters: parameters
             ),
+            queryAPIKey: true
+        )
+    }
+
+    /// Resolve a playable local trailer stream on this Jellyfin server when available.
+    /// Silent and bounded so missing trailers never block detail loading or log playback failures.
+    func localTrailerStreamURL(for entry: JellyfinMediaEntry) async -> URL? {
+        guard let client, let userID,
+              [.movie, .series, .video].contains(entry.kind) else { return nil }
+        guard let trailers = try? await client.send(
+            Paths.getLocalTrailers(itemID: entry.id, userID: userID)
+        ).value,
+              let trailer = trailers.first,
+              let trailerID = trailer.id else {
+            return nil
+        }
+        let nativeContainers: Set<String> = ["mp4", "m4v", "mov"]
+        let container = trailer.container?.lowercased() ?? ""
+        let mediaSourceID = trailer.mediaSources?.first?.id ?? trailerID
+        if nativeContainers.contains(container) {
+            var parameters = Paths.GetVideoStreamParameters()
+            parameters.isStatic = true
+            parameters.tag = trailer.etag
+            parameters.mediaSourceID = mediaSourceID
+            return client.url(
+                with: Paths.getVideoStream(itemID: trailerID, parameters: parameters),
+                queryAPIKey: true
+            )
+        }
+        var hlsParameters = Paths.GetMasterHlsVideoPlaylistParameters(mediaSourceID: mediaSourceID)
+        hlsParameters.videoCodec = "h264"
+        hlsParameters.audioCodec = "aac"
+        hlsParameters.videoBitRate = 8_000_000
+        hlsParameters.transcodingMaxAudioChannels = 2
+        return client.url(
+            with: Paths.getMasterHlsVideoPlaylist(itemID: trailerID, parameters: hlsParameters),
             queryAPIKey: true
         )
     }
@@ -10917,6 +10975,7 @@ private final class JellyfinLibraryStore: ObservableObject {
             imageTag: imageTag,
             thumbImageTag: item.imageTags?[ImageType.thumb.rawValue],
             backdropImageTag: item.backdropImageTags?.first,
+            backdropImageTags: Array((item.backdropImageTags ?? []).prefix(4)),
             container: item.container ?? mediaSource?.container,
             mediaSourceID: mediaSource?.id,
             defaultAudioStreamIndex: defaultAudioStreamIndex,
@@ -11564,6 +11623,45 @@ private struct JellyfinHeroCarousel: View {
     }
 }
 
+private struct JellyfinCyclingBackdrop: View {
+    @ObservedObject var store: JellyfinLibraryStore
+    let item: JellyfinMediaEntry
+    let imageWidth: Int
+    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
+    @State private var backdropIndex = 0
+
+    private var backdropCount: Int {
+        min(4, max(1, item.backdropImageTags.count))
+    }
+
+    var body: some View {
+        let index = item.backdropImageTags.isEmpty ? nil : (backdropIndex % backdropCount)
+        JellyfinPosterImage(
+            url: store.imageURL(
+                for: item,
+                width: imageWidth,
+                landscape: true,
+                prefersBackdrop: true,
+                quality: 94,
+                backdropIndex: index
+            )
+        )
+        .id("\(item.id)-\(index ?? 0)")
+        .transition(.opacity)
+        .task(id: "\(item.id)-\(backdropCount)-\(livePosterPreview)") {
+            backdropIndex = 0
+            guard livePosterPreview, backdropCount > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 1.2)) {
+                    backdropIndex = (backdropIndex + 1) % backdropCount
+                }
+            }
+        }
+    }
+}
+
 private struct JellyfinHeroSlide: View {
     @ObservedObject var store: JellyfinLibraryStore
     let item: JellyfinMediaEntry
@@ -11574,15 +11672,7 @@ private struct JellyfinHeroSlide: View {
         GeometryReader { geometry in
         ZStack(alignment: .bottomLeading) {
             MediaMotionBackdrop(subtle: true) {
-                JellyfinPosterImage(
-                    url: store.imageURL(
-                        for: item,
-                        width: imageWidth,
-                        landscape: true,
-                        prefersBackdrop: true,
-                        quality: 94
-                    )
-                )
+                JellyfinCyclingBackdrop(store: store, item: item, imageWidth: imageWidth)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
@@ -12374,7 +12464,11 @@ private struct JellyfinMediaDetailView: View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    JellyfinDetailHeader(store: store, item: mediaItem)
+                    JellyfinDetailHeader(
+                        store: store,
+                        item: mediaItem,
+                        isPlaybackPresented: playbackRequest != nil || greenfieldPlaybackRequest != nil
+                    )
 
                     VStack(alignment: .leading, spacing: MediaDetailDesign.sectionSpacing) {
                         JellyfinMetadataStrip(item: mediaItem)
@@ -12951,17 +13045,31 @@ private struct PendingExternalPlayback {
 private struct JellyfinDetailHeader: View {
     @ObservedObject var store: JellyfinLibraryStore
     let item: JellyfinMediaEntry
+    var isPlaybackPresented = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
+    @State private var trailerURL: URL?
 
     var body: some View {
-        MediaDetailHero(showsPoster: item.imageTag != nil) {
-            JellyfinPosterImage(url: store.imageURL(for: item,
-                width: horizontalSizeClass == .regular ? 2400 : 1280,
-                landscape: true, prefersBackdrop: true))
+        MediaDetailHero(
+            showsPoster: item.imageTag != nil,
+            trailerURL: trailerURL,
+            trailerPaused: isPlaybackPresented
+        ) {
+            JellyfinCyclingBackdrop(
+                store: store,
+                item: item,
+                imageWidth: horizontalSizeClass == .regular ? 2400 : 1280
+            )
         } poster: {
             JellyfinPosterImage(url: store.imageURL(for: item, width: 480), scalesToFit: true)
         } content: {
             MediaDetailHeading(title: item.title, subtitle: item.subtitle, originalTitle: item.originalTitle)
+        }
+        .task(id: "\(item.id)-\(livePosterPreview)") {
+            trailerURL = nil
+            guard livePosterPreview else { return }
+            trailerURL = await store.localTrailerStreamURL(for: item)
         }
         .overlay(alignment: .topTrailing) {
             Button {

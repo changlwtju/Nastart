@@ -605,6 +605,7 @@
 "mine.appearance.display.light" = "浅色";
 "mine.appearance.display.dark" = "深色";
 "mine.appearance.theme" = "App 主题";
+"mine.appearance.live_poster_preview" = "实况动态海报与预告预览";
 "mine.appearance.theme.clean_grid" = "清流";
 "mine.appearance.theme.command_center" = "栈列";
 "mine.appearance.theme.glass_deck" = "流光";

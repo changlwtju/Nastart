@@ -587,6 +587,9 @@ struct TVLibraryView: View {
                             homeRetryAction
                         }
                     }
+                    if !spotlightItems.isEmpty {
+                        TVJellyfinSpotlightCarousel(client: client, items: spotlightItems)
+                    }
                     Text("我的媒体库").font(TVType.section)
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 28) {
                         ForEach(libraries) { library in
@@ -666,6 +669,16 @@ struct TVLibraryView: View {
                 catch { if !Task.isCancelled { recentError = true } }
             }
         }
+    }
+    private var spotlightItems: [TVMediaItem] {
+        var seen = Set<String>()
+        var merged: [TVMediaItem] = []
+        for item in resuming + recent {
+            guard !item.isFolder, seen.insert(item.Id).inserted else { continue }
+            merged.append(item)
+            if merged.count == 5 { break }
+        }
+        return merged
     }
     private var homeRetryAction: some View {
         Button {
@@ -845,6 +858,176 @@ struct TVMediaGrid: View {
                 items += added; nextOffset += page.count
                 hasMore = page.count == 60 && !added.isEmpty
             } catch { if !Task.isCancelled && reload == generation { self.error = "后续海报读取失败，请重试。" } }
+        }
+    }
+}
+
+private struct TVJellyfinSpotlightCarousel: View {
+    let client: TVJellyfinClient
+    let items: [TVMediaItem]
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @State private var selection = 0
+    @State private var trailerURL: URL?
+    @State private var isPlayingLiveTrailer = false
+    @FocusState private var isSpotlightFocused: Bool
+
+    private var activeItem: TVMediaItem {
+        let index = max(0, min(selection, items.count - 1))
+        return items[index]
+    }
+
+    var body: some View {
+        let item = activeItem
+        ZStack(alignment: .leading) {
+            MediaMotionBackdrop {
+                TVBackdrop(item: item, client: client, width: 2400, cyclesBackdrops: true)
+                    .id(item.Id)
+                    .transition(.opacity)
+            }
+            MediaLiveTrailerOverlay(
+                url: trailerURL,
+                paused: false,
+                isMuted: .constant(true),
+                isPlayingLive: $isPlayingLiveTrailer
+            )
+            LinearGradient(
+                colors: [.black.opacity(0.40), .black.opacity(0.64), .black.opacity(0.88)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            LinearGradient(
+                colors: [.black.opacity(0.84), .black.opacity(0.56), .black.opacity(0.28)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+
+            HStack(alignment: .center, spacing: 36) {
+                AsyncImage(url: client.imageURL(item.posterID, width: 540)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.white.opacity(0.08)
+                }
+                .frame(width: 190, height: 285)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(.white.opacity(0.28), lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        Text(item.resumeSeconds > 0 ? "继续观看 · 实况精选" : "实况推荐")
+                            .font(TVType.micro.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(TVTheme.accent.opacity(0.88), in: Capsule())
+                        if isPlayingLiveTrailer {
+                            HStack(spacing: 6) {
+                                Circle().fill(Color.orange).frame(width: 7, height: 7)
+                                Text("实况预告")
+                            }
+                            .font(TVType.micro.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.black.opacity(0.45), in: Capsule())
+                        }
+                    }
+
+                    Text(item.Name)
+                        .font(TVType.hero)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+
+                    MediaDetailFacts(.init(
+                        rating: item.CommunityRating,
+                        officialRating: item.OfficialRating,
+                        duration: item.duration,
+                        video: item.videoDescription,
+                        audio: item.audioDescription,
+                        date: item.ProductionYear.map(String.init),
+                        genres: Array((item.Genres ?? []).prefix(3))
+                    ))
+                    .foregroundStyle(.white.opacity(0.86))
+
+                    if let overview = MediaDetailSummary.normalized(item.Overview) {
+                        Text(overview)
+                            .font(TVType.body)
+                            .foregroundStyle(Color(white: 0.90))
+                            .lineLimit(2)
+                            .lineSpacing(4)
+                    }
+
+                    HStack(spacing: 16) {
+                        NavigationLink {
+                            TVDetailView(client: client, initialItem: item)
+                        } label: {
+                            Label(item.resumeSeconds > 0 ? "继续或查看详情" : "查看详情", systemImage: "play.circle.fill")
+                        }
+                        .buttonStyle(NastartMediaActionButtonStyle())
+                        .focused($isSpotlightFocused)
+                        .accessibilityIdentifier("tv.media.spotlight.open")
+
+                        if items.count > 1 {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.45)) {
+                                    selection = (selection + 1) % items.count
+                                }
+                            } label: {
+                                Label("下一部（\(selection + 1)/\(items.count)）", systemImage: "chevron.right")
+                            }
+                            .buttonStyle(TVHeroSecondaryButtonStyle())
+                            .focused($isSpotlightFocused)
+                            .accessibilityIdentifier("tv.media.spotlight.next")
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 44)
+            .padding(.vertical, 34)
+        }
+        .frame(height: 450)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                .stroke(.white.opacity(0.14), lineWidth: 1)
+        )
+        .overlay(alignment: .bottomTrailing) {
+            if items.count > 1 {
+                HStack(spacing: 8) {
+                    ForEach(items.indices, id: \.self) { index in
+                        Capsule()
+                            .fill(.white.opacity(index == selection ? 0.95 : 0.38))
+                            .frame(width: index == selection ? 22 : 8, height: 8)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.black.opacity(0.36), in: Capsule())
+                .padding(22)
+                .allowsHitTesting(false)
+            }
+        }
+        .focusSection()
+        .task(id: "\(item.Id)-\(livePosterPreview)") {
+            trailerURL = nil
+            isPlayingLiveTrailer = false
+            guard livePosterPreview else { return }
+            trailerURL = await client.localTrailerStreamURL(for: item.Id)
+        }
+        .task(id: "\(items.map(\.Id).joined())-\(isSpotlightFocused)") {
+            guard items.count > 1, !isSpotlightFocused else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, !isSpotlightFocused else { return }
+                withAnimation(.easeInOut(duration: 0.5)) {
+                    selection = (selection + 1) % items.count
+                }
+            }
         }
     }
 }
@@ -1042,6 +1225,7 @@ struct TVDetailView: View {
     @State private var overviewWidth: CGFloat = 0
     @State private var reload = UUID()
     @State private var playback: TVPlayIntent?
+    @State private var trailerURL: URL?
     @State private var favoriteOverride: Bool?
     @State private var playedOverride: Bool?
     @State private var savingUserData = false
@@ -1086,7 +1270,7 @@ struct TVDetailView: View {
         ScrollViewReader { vertical in
         ScrollView {
             VStack(alignment: .leading, spacing: 38) {
-                MediaDetailHero {
+                MediaDetailHero(trailerURL: trailerURL, trailerPaused: playback != nil) {
                     TVBackdrop(item: item, client: client, width: 2800, cyclesBackdrops: true)
                 } poster: {
                     AsyncImage(url: client.imageURL(item.posterID, width: 660)) { image in image.resizable().scaledToFit() }
@@ -1231,6 +1415,9 @@ struct TVDetailView: View {
                 }
             }.padding(70)
         }.tvPageTheme().tvNavigationBack()
+        .task(id: initialItem.Id) {
+            trailerURL = await client.localTrailerStreamURL(for: initialItem.Id)
+        }
         .onChange(of: requestedDetailFocus) { target in
             guard let target else { return }
             // Reveal the destination region only as needed, never centre a row.

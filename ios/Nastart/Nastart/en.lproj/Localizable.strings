@@ -605,6 +605,7 @@
 "mine.appearance.display.light" = "Light";
 "mine.appearance.display.dark" = "Dark";
 "mine.appearance.theme" = "App theme";
+"mine.appearance.live_poster_preview" = "Live Motion Posters & Trailer Previews";
 "mine.appearance.theme.clean_grid" = "Flow";
 "mine.appearance.theme.command_center" = "Stack";
 "mine.appearance.theme.glass_deck" = "Glow";

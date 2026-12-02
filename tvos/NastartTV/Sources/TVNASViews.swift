@@ -262,6 +262,7 @@ struct TVAppearanceSettings: View {
     @AppStorage("appearance.compactMetrics") private var compactMetrics = true
     @AppStorage("appearance.showServiceStatus") private var showServiceStatus = true
     @AppStorage("appearance.card.showSubtitle") private var showCardSubtitle = false
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
     #if DEBUG
     @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
@@ -362,6 +363,10 @@ struct TVAppearanceSettings: View {
                         identifierPrefix: "tv.appearance")
                 }.font(TVType.body).focusSection()
                 Toggle("显示服务镜像与详细信息", isOn: $showDetails).font(TVType.body).focusSection()
+                Toggle("实况动态海报与预告预览", isOn: $livePosterPreview)
+                    .font(TVType.body)
+                    .focusSection()
+                    .accessibilityIdentifier("tv.appearance.livePosterPreview")
                 Text("默认展示 Docker 容器服务，套件不在启动台展示。可在管理显示中逐项调整；设备页保留完整服务清单。")
                     .font(TVType.caption).foregroundStyle(.secondary)
             }.tvPageInsets()

@@ -316,6 +316,7 @@ struct LaunchpadCardOptionRows: View {
 private struct AppearanceSettingsView: View {
     @EnvironmentObject private var appearanceStore: AppearanceStore
     @EnvironmentObject private var entitlementStore: EntitlementStore
+    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
 
     var body: some View {
         Form {
@@ -345,6 +346,11 @@ private struct AppearanceSettingsView: View {
                     }
                 }
                 LaunchpadCardOptionRows()
+                Toggle(isOn: $livePosterPreview) {
+                    Label("mine.appearance.live_poster_preview", systemImage: "film.stack")
+                }
+                .tint(AppTheme.accent)
+                .accessibilityIdentifier("appearance.livePosterPreview")
                 NavigationLink {
                     LaunchpadGroupOrderView()
                 } label: {
