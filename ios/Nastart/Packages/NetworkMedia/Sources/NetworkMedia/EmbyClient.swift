@@ -255,13 +255,25 @@ public struct EmbyClient: Sendable {
         return try await decode(["Users", session.userID, "Items", itemID], session: session)
     }
 
-    public func artwork(_ session: EmbySession, item: EmbyMediaEntry) async throws -> Data? {
+    public func artwork(_ session: EmbySession, item: EmbyMediaEntry, maxWidth: Int = 720) async throws -> Data? {
         guard let tag = item.ImageTags?["Primary"] else { return nil }
         try validate(session)
         try Self.validate(id: item.id)
-        let query: [URLQueryItem] = [.init(name: "MaxWidth", value: "420"), .init(name: "tag", value: tag)]
+        let query: [URLQueryItem] = [.init(name: "MaxWidth", value: String(maxWidth)), .init(name: "tag", value: tag)]
         var request = try request(["Items", item.id, "Images", "Primary"], query: query, session: session)
         request.setValue("image/jpeg,image/png", forHTTPHeaderField: "Accept")
+        let data = try await send(request, limit: LocalArtworkReference.maximumBytes)
+        try LocalArtworkDecoder.validate(data)
+        return data
+    }
+
+    public func logo(_ session: EmbySession, item: EmbyMediaEntry, maxWidth: Int = 800) async throws -> Data? {
+        guard let tag = item.ImageTags?["Logo"] else { return nil }
+        try validate(session)
+        try Self.validate(id: item.id)
+        let query: [URLQueryItem] = [.init(name: "MaxWidth", value: String(maxWidth)), .init(name: "tag", value: tag)]
+        var request = try request(["Items", item.id, "Images", "Logo"], query: query, session: session)
+        request.setValue("image/png,image/webp", forHTTPHeaderField: "Accept")
         let data = try await send(request, limit: LocalArtworkReference.maximumBytes)
         try LocalArtworkDecoder.validate(data)
         return data

@@ -1391,6 +1391,7 @@ struct TVDetailView: View {
     @State private var lastActionFocus = "tv.play"
     @State private var lastPersonFocus: String?
     @State private var lastRelatedFocus: String?
+    @State private var scrollHeroOnActionRequest = false
     private var people: [TVPerson] { Array((item.People ?? []).prefix(20)) }
     private var personFocusIDs: [String] { people.map { "tv.detail.person." + $0.id } }
     private var similarFocusIDs: [String] { similar.map { "tv.detail.similar." + $0.Id } }
@@ -1424,71 +1425,121 @@ struct TVDetailView: View {
         return TVOverviewLayout.shouldCollapse(text, width: overviewWidth)
     }
     var body: some View {
+        let logoURL = client.logoURL(for: item)
+        let playTitle = item.resumeSeconds > 0
+            ? "从 \(Self.resumeClock(item.resumeSeconds)) 继续播放"
+            : "立即播放"
+        let heroPills = [item.OfficialRating, item.videoDescription, item.audioDescription]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+
         ScrollViewReader { vertical in
         ScrollView {
-            VStack(alignment: .leading, spacing: 38) {
-                MediaDetailHero(preview: previewSource, previewPaused: playback != nil) {
+            VStack(alignment: .leading, spacing: 32) {
+                MediaCinemaDetailHero(
+                    ambientColor: Color(red: 0.04, green: 0.05, blue: 0.07),
+                    preview: previewSource,
+                    previewPaused: playback != nil
+                ) {
                     TVBackdrop(item: item, client: client, width: 2800, cyclesBackdrops: true)
-                } poster: {
-                    AsyncImage(url: client.imageURL(item.posterID, width: 660)) { image in image.resizable().scaledToFit() }
-                        placeholder: { Color.white.opacity(0.06) }
+                } logo: {
+                    MediaEditorialTitleBlock(
+                        title: item.Name,
+                        centered: false,
+                        hasLogo: logoURL != nil
+                    ) {
+                        if let logoURL {
+                            AsyncImage(url: logoURL) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFit()
+                                } else {
+                                    Text(item.Name)
+                                        .font(.system(size: 52, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                        }
+                    }
                 } content: {
-                        VStack(alignment: .leading, spacing: 18) {
-                        MediaDetailHeading(title: item.Name)
-                        MediaDetailFacts(.init(rating: item.CommunityRating, officialRating: item.OfficialRating,
-                            duration: item.duration, video: item.videoDescription, audio: item.audioDescription,
-                            date: item.ProductionYear.map(String.init), genres: item.Genres ?? []))
-                            .foregroundStyle(.white.opacity(0.88))
-                        if let tagline = item.Taglines?.first, !tagline.isEmpty { Text(tagline).font(TVType.caption).foregroundStyle(.white.opacity(0.8)) }
-                        MediaDetailSummary(item.Overview ?? "", lines: foldsOverview && !expandedOverview ? 4 : nil)
+                    VStack(alignment: .leading, spacing: 18) {
+                        MediaEditorialSpecStrip(
+                            rating: item.CommunityRating,
+                            yearOrDate: item.ProductionYear.map(String.init),
+                            duration: item.duration,
+                            genres: Array((item.Genres ?? []).prefix(4)),
+                            pills: heroPills,
+                            centered: false
+                        )
+                        if let tagline = item.Taglines?.first, !tagline.isEmpty {
+                            Text(tagline).font(TVType.caption).foregroundStyle(.white.opacity(0.84))
+                        }
+                        if let overview = MediaDetailSummary.normalized(item.Overview) {
+                            MediaFrostedOverviewCard {
+                                MediaDetailSummary(overview, lines: foldsOverview && !expandedOverview ? 4 : nil)
+                            }
                             .background(GeometryReader { geometry in
                                 Color.clear.onAppear { overviewWidth = geometry.size.width }
                                     .onChange(of: geometry.size.width) { overviewWidth = $0 }
                             })
-                        MediaDetailActionRow {
-                            Button { playback = TVPlayIntent(item: item, resume: item.resumeSeconds > 0) }
-                                label: { Label(item.resumeSeconds > 0 ? "继续播放" : "播放", systemImage: "play.fill") }
-                                .accessibilityIdentifier("tv.play")
-                                .buttonStyle(NastartMediaActionButtonStyle())
-                                .focused($focusedDetail, equals: "tv.play")
-                                .tvDetailFocusFrame("tv.play")
-                                .onMoveCommand { moveDetailFocus(from: "tv.play", direction: $0) }
+                        }
+
+                        HStack(spacing: 16) {
+                            Button { playback = TVPlayIntent(item: item, resume: item.resumeSeconds > 0) } label: {
+                                Label(playTitle, systemImage: "play.fill")
+                            }
+                            .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: TVTheme.accent))
+                            .accessibilityIdentifier("tv.play")
+                            .focused($focusedDetail, equals: "tv.play")
+                            .tvDetailFocusFrame("tv.play")
+                            .onMoveCommand { moveDetailFocus(from: "tv.play", direction: $0) }
+
                             if item.resumeSeconds > 0 {
-                                Button { playback = TVPlayIntent(item: item, resume: false) }
-                                    label: { Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol) }
-                                    .buttonStyle(TVHeroSecondaryButtonStyle())
-                                    .accessibilityIdentifier("tv.play.restart")
-                                    .focused($focusedDetail, equals: "tv.play.restart")
-                                    .tvDetailFocusFrame("tv.play.restart")
-                                    .onMoveCommand { moveDetailFocus(from: "tv.play.restart", direction: $0) }
+                                Button { playback = TVPlayIntent(item: item, resume: false) } label: {
+                                    Image(systemName: PlaybackControlDesign.restartSymbol)
+                                }
+                                .buttonStyle(MediaCinemaCircleIconStyle())
+                                .accessibilityLabel(Text("从头播放"))
+                                .accessibilityIdentifier("tv.play.restart")
+                                .focused($focusedDetail, equals: "tv.play.restart")
+                                .tvDetailFocusFrame("tv.play.restart")
+                                .onMoveCommand { moveDetailFocus(from: "tv.play.restart", direction: $0) }
                             }
                             Button { toggleFavorite() } label: {
-                                Label(isFavoriteState ? "已收藏" : "收藏", systemImage: isFavoriteState ? "heart.fill" : "heart")
+                                Image(systemName: isFavoriteState ? "heart.fill" : "heart")
+                                    .foregroundStyle(isFavoriteState ? TVTheme.accent : .white)
                             }
-                            .buttonStyle(TVHeroSecondaryButtonStyle())
+                            .buttonStyle(MediaCinemaCircleIconStyle())
                             .disabled(savingUserData)
+                            .accessibilityLabel(Text(isFavoriteState ? "已收藏" : "收藏"))
                             .accessibilityIdentifier("tv.detail.favorite")
                             .focused($focusedDetail, equals: "tv.detail.favorite")
                             .tvDetailFocusFrame("tv.detail.favorite")
                             .onMoveCommand { moveDetailFocus(from: "tv.detail.favorite", direction: $0) }
+
                             Button { togglePlayed() } label: {
-                                Label(isPlayedState ? "已看完" : "标为已看", systemImage: isPlayedState ? "checkmark.circle.fill" : "checkmark.circle")
+                                Image(systemName: isPlayedState ? "checkmark.circle.fill" : "checkmark")
                             }
-                            .buttonStyle(TVHeroSecondaryButtonStyle())
+                            .buttonStyle(MediaCinemaCircleIconStyle())
                             .disabled(savingUserData)
+                            .accessibilityLabel(Text(isPlayedState ? "已看完" : "标为已看"))
                             .accessibilityIdentifier("tv.detail.played")
                             .focused($focusedDetail, equals: "tv.detail.played")
                             .tvDetailFocusFrame("tv.detail.played")
                             .onMoveCommand { moveDetailFocus(from: "tv.detail.played", direction: $0) }
+
                             if foldsOverview {
-                                Button(expandedOverview ? "收起简介" : "展开简介") { expandedOverview.toggle() }
-                                    .buttonStyle(TVHeroSecondaryButtonStyle())
-                                    .accessibilityIdentifier("tv.detail.overview")
-                                    .focused($focusedDetail, equals: "tv.detail.overview")
-                                    .tvDetailFocusFrame("tv.detail.overview")
-                                    .onMoveCommand { moveDetailFocus(from: "tv.detail.overview", direction: $0) }
+                                Button { expandedOverview.toggle() } label: {
+                                    Image(systemName: expandedOverview ? "chevron.up" : "text.alignleft")
+                                }
+                                .buttonStyle(MediaCinemaCircleIconStyle())
+                                .accessibilityLabel(Text(expandedOverview ? "收起简介" : "展开简介"))
+                                .accessibilityIdentifier("tv.detail.overview")
+                                .focused($focusedDetail, equals: "tv.detail.overview")
+                                .tvDetailFocusFrame("tv.detail.overview")
+                                .onMoveCommand { moveDetailFocus(from: "tv.detail.overview", direction: $0) }
                             }
                         }
+
                         if let error {
                             MediaLibraryNotice(title: Text("详情暂未更新"), message: Text(error),
                                 accent: TVTheme.accent, messageIdentifier: "tv.detail.error") {
@@ -1498,12 +1549,11 @@ struct TVDetailView: View {
                                 .onMoveCommand { moveDetailFocus(from: "tv.detail.retry", direction: $0) }
                             }.environment(\.colorScheme, .dark)
                         }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                    // The poster occupies the leading column, but actions begin
-                    // to its right. Let the whole hero bridge that spatial gap.
-                    .focusSection().id("tv.detail.hero")
-                    .defaultFocus($focusedDetail, focusMap.preferredAction(lastActionFocus), priority: .userInitiated)
+                .focusSection().id("tv.detail.hero")
+                .defaultFocus($focusedDetail, focusMap.preferredAction(lastActionFocus), priority: .userInitiated)
+
                 MediaDetailInformation(studios: (item.Studios ?? []).map(\.Name)) {
                     if !people.isEmpty {
                         MediaDetailSection(title: Text("演职人员")) {
@@ -1570,8 +1620,13 @@ struct TVDetailView: View {
                             .onMoveCommand { moveDetailFocus(from: fileFocusID, direction: $0) }
                     }
                 }
-            }.padding(70)
-        }.tvPageTheme().tvNavigationBack()
+                .padding(.horizontal, 84)
+                .padding(.bottom, 68)
+            }
+        }
+        .background { Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea() }
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
+        .tvNavigationBack()
         .task(id: "\(initialItem.Id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(detail?.RunTimeTicks ?? 0)") {
             previewSource = nil
             guard livePosterPreview else { return }
@@ -1598,6 +1653,8 @@ struct TVDetailView: View {
                 }
             }
             else if actionFocusIDs.contains(target) {
+                guard scrollHeroOnActionRequest else { return }
+                scrollHeroOnActionRequest = false
                 vertical.scrollTo("tv.detail.hero")
                 DispatchQueue.main.async {
                     guard requestedDetailFocus == target, actionFocusIDs.contains(target) else { return }
@@ -1666,8 +1723,14 @@ struct TVDetailView: View {
     private func recoverRelatedRetryFocus() {
         let target = focusMap.fallbackAfterRetry(lastAction: lastActionFocus,
             lastPerson: lastPersonFocus, lastRelated: lastRelatedFocus)
+        scrollHeroOnActionRequest = target.map { actionFocusIDs.contains($0) } ?? false
         requestedDetailFocus = target; focusedDetail = target
     }
+    private static func resumeClock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
+    }
+
     private func moveDetailFocus(from source: String, direction: MoveCommandDirection) {
         let move: MediaDetailFocusMap.Direction
         switch direction {
@@ -1682,6 +1745,7 @@ struct TVDetailView: View {
         else if similarFocusIDs.contains(source) { lastRelatedFocus = source }
         if let target = focusMap.target(from: source, direction: move, lastAction: lastActionFocus,
             lastPerson: lastPersonFocus, lastRelated: lastRelatedFocus) {
+            scrollHeroOnActionRequest = !actionFocusIDs.contains(source) && actionFocusIDs.contains(target)
             focusedDetail = target
             requestedDetailFocus = target
         }

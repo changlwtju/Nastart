@@ -13,7 +13,7 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
     let Id: String
     let Name: String
     let kind: String?
-    enum CodingKeys: String, CodingKey { case Id, Name, kind = "Type", SeriesId, SeriesName, SeriesPrimaryImageTag, IndexNumber, ParentIndexNumber, Overview, ProductionYear, RunTimeTicks, IsFolder, UserData, People, Genres, CommunityRating, OfficialRating, Studios, Taglines, BackdropImageTags, MediaStreams, MediaSources }
+    enum CodingKeys: String, CodingKey { case Id, Name, kind = "Type", SeriesId, SeriesName, SeriesPrimaryImageTag, IndexNumber, ParentIndexNumber, Overview, ProductionYear, RunTimeTicks, IsFolder, UserData, People, Genres, CommunityRating, OfficialRating, Studios, Taglines, ImageTags, BackdropImageTags, MediaStreams, MediaSources }
     let SeriesId: String?
     let SeriesName: String?
     let SeriesPrimaryImageTag: String?
@@ -30,6 +30,7 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
     let OfficialRating: String?
     let Studios: [TVStudio]?
     let Taglines: [String]?
+    let ImageTags: [String: String]?
     let BackdropImageTags: [String]?
     let MediaStreams: [TVDetailStream]?
     let MediaSources: [TVDetailSource]?

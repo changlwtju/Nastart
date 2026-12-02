@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **全端 Cinema Hero 海报详情页重构与 DS One 对标 UI 精修已在全四台真机上线（iOS `0b99cdc2…` / tvOS `28136299…`）**：
+- 新增 `MediaAmbientPalette` 主色萃取画布与 `MediaCinemaDetailHero` 套件：iOS/iPadOS 详情页实现顶部全出血动态剧照平滑融底渐变、ClearLogo 与单一主播放胶囊（Jellyfin / Emby / Plex / 本地网络影库统一）；Apple TV 移除卡片框改用全屏剧照（`.ignoresSafeArea(.container, edges: [.top, .horizontal])`）+ 毛玻璃简介盒 + 圆形毛玻璃副按钮，并修复 `testOrderedDetailFocusRoundTrip` 横向聚焦与 80pt 坐标偏移；同步完成 `MineView` 双卡一屏紧凑化、`TasksView` 徽章色彩语义统一及 `EmbyCatalogView` 16:9 封面宫格升级。
+- 终版回归：`NetworkMedia`（`371/6 skip/0 fail`）、`NastartTests`（`366/1 skip/0 fail`）、`NastartTVTests`（`84/84`）+ `NastartTVUITests` 离线 4 项（`4/4`）全通过；四台真机（`Appletv` `20 -> 20`、`常立文的iPad` `29 -> 29`、`iPhone 18 Pro Max` `39 -> 39` 域名保留、`iPhone 13` `38 -> 38` PID `31359`）均保数据覆装并拉起，详单见 [Cinema Hero 与 DS One 精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-CINEMA-HERO-AND-DSONE-POLISH.md)。
+
 2026-12-02 **Apple TV Spotlight 精选按钮精修与启动台首页一体化收口上线 `Apple TV 4K`（`f719c15e…`）**：
 - `TVJellyfinSpotlightCarousel` 去掉违和双按钮与冗余小竖海报，改用高对比 `56pt` 胶囊 + `56×56` 圆形毛玻璃翻页钮；`TVNASOverview` 将主机状态、内联遥测(`CPU/内存/硬盘`)、常用操作与「存储与媒体 + 已显示服务」统一收拢成控制台 + 连续 3 列主宫格，免去穿梭多个折叠分区的繁琐按键。
 - `tvOS 27.2` 临时模拟器 `NastartTVTests` **84/84** + `NastartTVUITests` 离线 **4/4** 均通过，`Appletv` 保数据覆装（`20 -> 20` 零差异）并正常拉起，详单见 [TV Spotlight 与启动台一体化交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-SPOTLIGHT-AND-UNIFIED-LAUNCHPAD.md)。

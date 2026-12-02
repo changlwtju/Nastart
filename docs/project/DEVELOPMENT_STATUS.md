@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **全端 Cinema Hero 详情页重构与 DS One UI/UX 对标精修已在四台真机同步上线（详单见 [Cinema Hero 与 DS One 精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-CINEMA-HERO-AND-DSONE-POLISH.md)）**：
+- 完成跨端海报主色调萃取 `MediaAmbientPalette`（复用至 `AudioArtworkAppearance`）及 `MediaCinemaDetailHero` 全套件：iOS/iPadOS 在 Jellyfin/Emby/Plex/本地影库全面启用顶栏全出血海报+底色融底渐变+居中 ClearLogo+单主播放胶囊；Apple TV（Jellyfin/Emby/Plex）改用 100% 全屏剧照+毛玻璃简介框与圆形毛玻璃图标钮，同步消除 `TVDetailView` Hero 横向焦点重滚与水平安全区 80pt 偏移；另完成 `MineView` 一屏紧凑双卡、`TasksView` 状态色统一与 `EmbyCatalogView` 16:9 媒体库宫格升级。
+- 终版通过 `NetworkMediaTests`（`371/6 skip/0 fail`）、`NastartTests`（`366/1 skip/0 fail`）、`NastartTVTests`（`84/84`）+ `NastartTVUITests` 离线 4 项（`4/4`）；签名包（iOS `0b99cdc2…` / tvOS `28136299…`）已保数据覆装并拉起 `Appletv`、`常立文的iPad`、`iPhone 18 Pro Max` 与 `iPhone 13`，待用户在真机实际观影目视验收。
+
 2026-12-02 **Apple TV Spotlight 轮播按钮重塑与启动台首页一体化重构上线（详单见 [TV Spotlight 与启动台一体化交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-SPOTLIGHT-AND-UNIFIED-LAUNCHPAD.md)）**：
 - 修正 Jellyfin 媒体库首页精选轮播卡违和按钮与多余小海报，重塑为统一 `56pt` 电影胶囊 + `56×56` 圆形毛玻璃切换钮；重构 `TVNASOverview` 将多块分散卡区与多个带折叠按钮的 `TVServiceGroup` 合一为「单控制台 + 内联遥测条 + 连续 3 列快捷服务宫格」，大幅减少遥控器方向键跨区操作，并已通过 `NastartTVTests` `84/84` + 离线 4 项 `NastartTVUITests` 回归及 `Appletv`（`f719c15e…` / `20 -> 20`）保数据部署。
 

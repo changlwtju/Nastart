@@ -428,6 +428,7 @@ private struct PlexArtwork: View {
     let store: PlexStore
     let path: String?
     let isContainer: Bool
+    var onImageLoaded: ((UIImage) -> Void)? = nil
     @State private var image: UIImage?
 
     var body: some View {
@@ -444,6 +445,7 @@ private struct PlexArtwork: View {
         .accessibilityHidden(true)
         .task(id: path) {
             image = await store.artwork(path: path)
+            if let image { onImageLoaded?(image) }
         }
     }
 }
@@ -453,6 +455,7 @@ private struct PlexDetailView: View {
     @ObservedObject private var resume = LocalPlaybackResumeStore.shared
     let item: PlexMediaItem
     @State private var detail: PlexMediaItem?
+    @State private var ambientPalette: MediaAmbientPalette = .fallback
     @State private var player: GreenfieldPlaybackLaunchRequest?
     @State private var errorText: String?
     @StateObject private var preparation = PlaybackPreparation()
@@ -460,52 +463,96 @@ private struct PlexDetailView: View {
     private var current: PlexMediaItem { detail ?? item }
 
     var body: some View {
+        let hasResume = (store.resumeSeconds(for: current) ?? 0) > 0
         ScrollView {
-            MediaDetailHero(showsPoster: current.thumb != nil) {
-                Color.black
-            } poster: {
-                PlexArtwork(store: store, path: current.thumb, isContainer: false)
-            } content: {
-                MediaDetailHeading(title: current.title, subtitle: current.displaySubtitle ?? "")
-            }
-
-            VStack(alignment: .leading, spacing: 18) {
-                MediaDetailActionRow {
-                    let hasResume = (store.resumeSeconds(for: current) ?? 0) > 0
-                    Button { play(fromBeginning: false, transcodeOnly: false) } label: {
-                        Label(hasResume ? "继续播放" : "播放", systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.accentDeep)
-
-                    if hasResume {
-                        Button("从头播放") {
-                            play(fromBeginning: true, transcodeOnly: false)
+            VStack(alignment: .leading, spacing: 0) {
+                MediaCinemaDetailHero(ambientColor: ambientPalette.primaryColor) {
+                    PlexArtwork(store: store, path: current.thumb ?? current.art, isContainer: false) { image in
+                        Task.detached(priority: .utility) {
+                            let palette = MediaAmbientPalette.extract(from: image)
+                            await MainActor.run {
+                                withAnimation(.easeInOut(duration: 0.45)) { ambientPalette = palette }
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .tint(AppTheme.accent)
                     }
-
-                    Button("HLS 转码播放") {
-                        play(fromBeginning: false, transcodeOnly: true)
+                } logo: {
+                    MediaEditorialTitleBlock(title: current.title, centered: true, hasLogo: false) {
+                        EmptyView()
                     }
-                    .buttonStyle(.bordered)
-                    .tint(AppTheme.accent)
+                } content: {
+                    MediaEditorialSpecStrip(
+                        yearOrDate: current.displaySubtitle,
+                        pills: ["Plex"],
+                        centered: true
+                    )
                 }
-                .disabled(preparation.isPreparing)
 
-                if preparation.isPreparing { ProgressView("正在准备流媒体…") }
-                if let errorText { Text(errorText).foregroundStyle(.red) }
-                if let summary = MediaDetailSummary.normalized(current.summary) {
-                    MediaDetailSummary(summary)
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 10) {
+                        Button { play(fromBeginning: false, transcodeOnly: false) } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    Circle().fill(Color.white).frame(width: 34, height: 34)
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(.black)
+                                }
+                                Text(hasResume ? "继续播放" : "播放")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: AppTheme.accent))
+
+                        if hasResume {
+                            Button { play(fromBeginning: true, transcodeOnly: false) } label: {
+                                VStack(spacing: 2) {
+                                    Image(systemName: PlaybackControlDesign.restartSymbol)
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text("从头")
+                                        .font(.caption2.weight(.medium))
+                                }
+                            }
+                            .buttonStyle(MediaCinemaAuxButtonStyle())
+                        }
+
+                        Button { play(fromBeginning: false, transcodeOnly: true) } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text("HLS")
+                                    .font(.caption2.weight(.medium))
+                            }
+                        }
+                        .buttonStyle(MediaCinemaAuxButtonStyle())
+                    }
+                    .disabled(preparation.isPreparing)
+
+                    if preparation.isPreparing { ProgressView("正在准备流媒体…").tint(.white) }
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                    if let summary = MediaDetailSummary.normalized(current.summary) {
+                        MediaDetailSection(title: Text("影片简介")) {
+                            MediaDetailSummary(summary)
+                        }
+                    }
                 }
+                .frame(maxWidth: 820, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 36)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(18)
         }
         .mediaDetailScrollContainer()
-        .nastartPageTheme()
-        .navigationTitle(current.title)
+        .ignoresSafeArea(.container, edges: .top)
+        .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
+        .environment(\.colorScheme, .dark)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .onDisappear { preparation.cancel() }
         .greenfieldPlaybackCover(item: $player)

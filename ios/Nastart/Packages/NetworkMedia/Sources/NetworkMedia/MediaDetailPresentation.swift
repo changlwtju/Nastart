@@ -1417,4 +1417,473 @@ public struct MediaDetailFactFlow: Layout {
     }
 }
 
+  /// Full-bleed cinema Hero shared by iOS/iPadOS (editorial portrait poster feathering into
+  /// ambient color wash) and tvOS (100% edge-to-edge viewport stage without outer frame borders).
+  public struct MediaCinemaDetailHero<Backdrop: View, Logo: View, Content: View>: View {
+    let ambientColor: Color
+    let preview: MediaLivePreviewSource?
+    let previewPaused: Bool
+    let backdrop: Backdrop
+    let logo: Logo
+    let content: Content
+
+    @State private var isTrailerMuted = true
+    @State private var isPlayingLivePreview = false
+    @Environment(\.mediaDetailScrollParallaxEnabled) private var scrollParallaxEnabled
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    public init(
+      ambientColor: Color = MediaAmbientPalette.fallback.primaryColor,
+      preview: MediaLivePreviewSource? = nil,
+      previewPaused: Bool = false,
+      @ViewBuilder backdrop: () -> Backdrop,
+      @ViewBuilder logo: () -> Logo,
+      @ViewBuilder content: () -> Content
+    ) {
+      self.ambientColor = ambientColor
+      self.preview = preview
+      self.previewPaused = previewPaused
+      self.backdrop = backdrop()
+      self.logo = logo()
+      self.content = content()
+    }
+
+    public var body: some View {
+      #if os(tvOS)
+        ZStack(alignment: .bottomLeading) {
+          ZStack {
+            MediaMotionBackdrop {
+              backdrop
+            }
+            MediaLiveTrailerOverlay(
+              source: preview,
+              paused: previewPaused,
+              isMuted: $isTrailerMuted,
+              isPlayingLive: $isPlayingLivePreview
+            )
+            // Dual-axis cinema scrim: readable left-column copy + bottom fade into shelves.
+            LinearGradient(
+              colors: [.black.opacity(0.84), .black.opacity(0.46), .black.opacity(0.10)],
+              startPoint: .leading,
+              endPoint: .trailing
+            )
+            LinearGradient(
+              stops: [
+                .init(color: .black.opacity(0.18), location: 0.0),
+                .init(color: .clear, location: 0.28),
+                .init(color: .black.opacity(0.55), location: 0.72),
+                .init(color: ambientColor, location: 1.0)
+              ],
+              startPoint: .top,
+              endPoint: .bottom
+            )
+          }
+          .ignoresSafeArea(.container, edges: .top)
+
+          VStack(alignment: .leading, spacing: 18) {
+            logo
+            content
+          }
+          .frame(maxWidth: 980, alignment: .leading)
+          .padding(.leading, 84)
+          .padding(.trailing, 48)
+          .padding(.top, 56)
+          .padding(.bottom, 40)
+          .foregroundStyle(.white)
+          .environment(\.colorScheme, .dark)
+        }
+        .frame(maxWidth: .infinity, minHeight: 660, alignment: .bottomLeading)
+        .overlay(alignment: .topTrailing) {
+          if isPlayingLivePreview {
+            HStack(spacing: 8) {
+              Circle().fill(Color.orange).frame(width: 8, height: 8)
+              Text(preview?.kind == .highlightClip ? "实况片花 · 静音" : "实况预告 · 静音")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.48), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+            .padding(.top, 36)
+            .padding(.trailing, 48)
+            .allowsHitTesting(false)
+          }
+        }
+      #else
+        VStack(spacing: 12) {
+          logo
+          content
+        }
+        .frame(maxWidth: 740)
+        .padding(.horizontal, 20)
+        .padding(.top, 96)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottom)
+        .background {
+          GeometryReader { heroGeo in
+            let baseWidth = heroGeo.size.width
+            let baseHeight = heroGeo.size.height
+            let rawMinY = scrollParallaxEnabled
+              ? heroGeo.frame(in: .named(MediaDetailScrollSpace.name)).minY
+              : 0
+            let pullDown = scrollParallaxEnabled ? min(max(rawMinY, 0), 240) : 0
+            let scrollUp = scrollParallaxEnabled ? min(max(-rawMinY, 0), baseHeight) : 0
+            let pullScale: CGFloat = 1 + min(pullDown / 280, 0.24)
+            let parallaxY: CGFloat = scrollUp * 0.35
+
+            ZStack {
+              Group {
+                MediaMotionBackdrop {
+                  backdrop
+                }
+                MediaLiveTrailerOverlay(
+                  source: preview,
+                  paused: previewPaused,
+                  isMuted: $isTrailerMuted,
+                  isPlayingLive: $isPlayingLivePreview
+                )
+              }
+              .frame(width: baseWidth, height: baseHeight + pullDown)
+              .scaleEffect(pullScale, anchor: .center)
+              .offset(y: parallaxY)
+
+              // Top status/nav legibility shield + smooth bottom feather wash into ambient canvas.
+              LinearGradient(
+                stops: [
+                  .init(color: .black.opacity(0.38), location: 0.0),
+                  .init(color: .clear, location: 0.22)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+              LinearGradient(
+                stops: [
+                  .init(color: .clear, location: 0.36),
+                  .init(color: ambientColor.opacity(0.42), location: 0.62),
+                  .init(color: ambientColor.opacity(0.86), location: 0.85),
+                  .init(color: ambientColor, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+            }
+            .frame(width: baseWidth, height: baseHeight + pullDown)
+            .clipped()
+            .offset(y: -pullDown / 2)
+          }
+        }
+        .overlay(alignment: .bottomLeading) {
+          if isPlayingLivePreview {
+            Button {
+              isTrailerMuted.toggle()
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: isTrailerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Text(preview?.kind == .highlightClip ? "实况片花" : "实况预告")
+              }
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .background(.black.opacity(0.46), in: Capsule())
+              .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 18)
+            .padding(.leading, 18)
+          }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+      #endif
+    }
+
+    #if !os(tvOS)
+    private var heroHeight: CGFloat {
+      if typeSize.isAccessibilitySize { return 420 }
+      if heightClass == .compact { return 290 }
+      return widthClass == .regular ? 500 : 475
+    }
+    #endif
+  }
+
+  /// Centered or leading ClearLogo presentation falling back cleanly to editorial typography.
+  public struct MediaEditorialTitleBlock<Logo: View>: View {
+    let title: String
+    let originalTitle: String?
+    let centered: Bool
+    let hasLogo: Bool
+    let logo: Logo
+
+    public init(
+      title: String,
+      originalTitle: String? = nil,
+      centered: Bool = true,
+      hasLogo: Bool = false,
+      @ViewBuilder logo: () -> Logo
+    ) {
+      self.title = title
+      self.originalTitle = originalTitle
+      self.centered = centered
+      self.hasLogo = hasLogo
+      self.logo = logo()
+    }
+
+    public var body: some View {
+      VStack(alignment: centered ? .center : .leading, spacing: 6) {
+        if hasLogo {
+          logo
+            .frame(maxWidth: centered ? 290 : 420, maxHeight: logoMaxHeight, alignment: centered ? .center : .leading)
+            .shadow(color: .black.opacity(0.55), radius: 14, y: 5)
+        } else {
+          Text(title)
+            #if os(tvOS)
+              .font(.system(size: 52, weight: .bold))
+            #else
+              .font(.system(size: 28, weight: .bold))
+              .minimumScaleFactor(0.75)
+            #endif
+            .lineLimit(2)
+            .multilineTextAlignment(centered ? .center : .leading)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.5), radius: 10, y: 3)
+          if let originalTitle, !originalTitle.isEmpty,
+             originalTitle.caseInsensitiveCompare(title) != .orderedSame {
+            Text(originalTitle)
+              #if os(tvOS)
+                .font(.system(size: 24, weight: .medium))
+              #else
+                .font(.caption.weight(.medium))
+              #endif
+              .foregroundStyle(.white.opacity(0.76))
+              .lineLimit(1)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+    }
+
+    private var logoMaxHeight: CGFloat {
+      #if os(tvOS)
+      112
+      #else
+      82
+      #endif
+    }
+  }
+
+  /// Single-line rating/year/genre summary + frosted glass spec badges (4K / HEVC / Size / Source).
+  public struct MediaEditorialSpecStrip: View {
+    let rating: Double?
+    let yearOrDate: String?
+    let duration: String?
+    let genres: [String]
+    let pills: [String]
+    let centered: Bool
+
+    public init(
+      rating: Double? = nil,
+      yearOrDate: String? = nil,
+      duration: String? = nil,
+      genres: [String] = [],
+      pills: [String] = [],
+      centered: Bool = true
+    ) {
+      self.rating = rating
+      self.yearOrDate = yearOrDate
+      self.duration = duration
+      self.genres = genres
+      self.pills = pills
+      self.centered = centered
+    }
+
+    public var body: some View {
+      VStack(alignment: centered ? .center : .leading, spacing: 10) {
+        if hasTopLine {
+          HStack(spacing: 8) {
+            if let rating, rating.isFinite, rating > 0 {
+              HStack(spacing: 4) {
+                Image(systemName: "star.fill")
+                  .foregroundStyle(.yellow)
+                Text(String(format: "%.1f", rating))
+                  .fontWeight(.semibold)
+              }
+            }
+            if let yearOrDate, !yearOrDate.isEmpty {
+              Text(yearOrDate)
+            }
+            if let duration, !duration.isEmpty {
+              Text(duration)
+            }
+            if !genres.isEmpty {
+              Text(genres.prefix(3).joined(separator: " / "))
+                .lineLimit(1)
+            }
+          }
+          #if os(tvOS)
+            .font(.system(size: 24, weight: .medium))
+          #else
+            .font(.subheadline.weight(.medium))
+          #endif
+          .foregroundStyle(.white.opacity(0.90))
+        }
+
+        if !pills.isEmpty {
+          HStack(spacing: 8) {
+            ForEach(Array(pills.prefix(5)), id: \.self) { token in
+              Text(token)
+                #if os(tvOS)
+                  .font(.system(size: 20, weight: .semibold))
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 6)
+                #else
+                  .font(.caption.weight(.semibold))
+                  .padding(.horizontal, 10)
+                  .padding(.vertical, 4)
+                #endif
+                .foregroundStyle(.white.opacity(0.95))
+                .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(.white.opacity(0.22), lineWidth: 0.75)
+                )
+            }
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(.black.opacity(0.24), in: Capsule())
+          .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.75))
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+    }
+
+    private var hasTopLine: Bool {
+      (rating.map { $0.isFinite && $0 > 0 } ?? false) || !(yearOrDate ?? "").isEmpty || !(duration ?? "").isEmpty || !genres.isEmpty
+    }
+  }
+
+  /// Frosted rounded-rectangle overview card preventing white/bright backdrop washout.
+  public struct MediaFrostedOverviewCard<Content: View>: View {
+    let content: Content
+    public init(@ViewBuilder content: () -> Content) {
+      self.content = content()
+    }
+    public var body: some View {
+      content
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        .background(.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(.white.opacity(0.22), lineWidth: 1)
+        )
+    }
+  }
+
+  /// High-contrast frosted/gradient primary Play CTA matching the editorial Hero & DS One TV pills.
+  public struct MediaCinemaPrimaryButtonStyle: ButtonStyle {
+    let accent: Color
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(accent: Color = .accentColor) {
+      self.accent = accent
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+      #if os(tvOS)
+        configuration.label
+          .font(.system(size: 27, weight: .semibold))
+          .frame(minWidth: 340, minHeight: 62)
+          .padding(.horizontal, 34)
+          .foregroundStyle(enabled ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white) : Color.secondary)
+          .background(
+            enabled
+              ? AnyShapeStyle(
+                  focused
+                    ? AnyShapeStyle(Color.white)
+                    : AnyShapeStyle(
+                        LinearGradient(
+                          colors: [accent, accent.opacity(0.72)],
+                          startPoint: .leading,
+                          endPoint: .trailing
+                        )
+                      )
+                )
+              : AnyShapeStyle(Color.gray.opacity(0.28)),
+            in: Capsule()
+          )
+          .overlay(Capsule().stroke(.white.opacity(focused ? 0.95 : 0.28), lineWidth: focused ? 3 : 1))
+          .scaleEffect(focused && !reduceMotion ? 1.04 : 1)
+          .shadow(color: .black.opacity(focused ? 0.38 : 0.22), radius: 16, y: 8)
+          .opacity(configuration.isPressed ? 0.82 : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+      #else
+        configuration.label
+          .font(.subheadline.weight(.semibold))
+          .frame(maxWidth: .infinity, minHeight: 56)
+          .padding(.horizontal, 16)
+          .foregroundStyle(enabled ? .white : .white.opacity(0.45))
+          .background(.white.opacity(enabled ? 0.16 : 0.08), in: Capsule())
+          .overlay(Capsule().stroke(.white.opacity(enabled ? 0.26 : 0.12), lineWidth: 1))
+          .opacity(configuration.isPressed ? 0.78 : 1)
+      #endif
+    }
+  }
+
+  /// Compact frosted glass square-rounded accessory button alongside the iOS primary Play pill.
+  public struct MediaCinemaAuxButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+      configuration.label
+        .font(.caption.weight(.semibold))
+        .frame(minWidth: 68, minHeight: 56)
+        .padding(.horizontal, 12)
+        .foregroundStyle(enabled ? .white : .white.opacity(0.45))
+        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(.white.opacity(0.22), lineWidth: 0.85)
+        )
+        .opacity(configuration.isPressed ? 0.78 : 1)
+    }
+  }
+
+  /// Uniform frosted glass circle icon button for secondary actions on both iOS and Apple TV.
+  public struct MediaCinemaCircleIconStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+      #if os(tvOS)
+        configuration.label
+          .font(.system(size: 24, weight: .medium))
+          .frame(width: 60, height: 60)
+          .foregroundStyle(enabled ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white) : Color.secondary)
+          .background(focused ? Color.white : Color.white.opacity(0.16), in: Circle())
+          .overlay(Circle().stroke(.white.opacity(focused ? 0.96 : 0.26), lineWidth: focused ? 3 : 1))
+          .scaleEffect(focused && !reduceMotion ? 1.08 : 1)
+          .shadow(color: .black.opacity(focused ? 0.34 : 0.14), radius: 12, y: 6)
+          .opacity(configuration.isPressed ? 0.8 : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+      #else
+        configuration.label
+          .font(.system(size: 16, weight: .semibold))
+          .frame(width: 44, height: 44)
+          .foregroundStyle(enabled ? .white : .white.opacity(0.4))
+          .background(.white.opacity(0.15), in: Circle())
+          .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.85))
+          .opacity(configuration.isPressed ? 0.75 : 1)
+      #endif
+    }
+  }
+
 #endif

@@ -58,7 +58,7 @@ struct TasksView: View {
                                 NavigationLink {
                                     TaskDetailView(task: task, isHistory: false)
                                 } label: {
-                                    TaskRow(task: task, authorization: dataStore.notificationAuthorization)
+                                    TaskRow(task: task, authorization: dataStore.notificationAuthorization, isHistory: false)
                                 }
                             }
                             .onDelete { offsets in
@@ -135,7 +135,7 @@ struct TasksView: View {
                                 NavigationLink {
                                     TaskDetailView(task: task, isHistory: true)
                                 } label: {
-                                    TaskRow(task: task, authorization: dataStore.notificationAuthorization)
+                                    TaskRow(task: task, authorization: dataStore.notificationAuthorization, isHistory: true)
                                 }
                             }
                             .onDelete { offsets in
@@ -432,14 +432,29 @@ enum ReminderKind: String, CaseIterable, Identifiable {
 private struct TaskRow: View {
     let task: TaskItem
     let authorization: TaskAuthorizationState
+    var isHistory: Bool = false
 
     private var lifecycleStatus: TaskReminderLifecycleStatus {
         TaskReminderPolicy.status(for: task.notificationCandidate, authorization: authorization)
     }
 
+    private var iconForeground: Color {
+        if isHistory { return AppTheme.secondaryInk }
+        switch lifecycleStatus {
+        case .expired: return AppTheme.statusDanger
+        case .leadWindowActive, .authorizationDenied: return AppTheme.statusWarning
+        default: return AppTheme.accent
+        }
+    }
+
+    private var iconBackground: Color {
+        if isHistory { return Color.primary.opacity(0.06) }
+        return iconForeground.opacity(0.11)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            NastartIconBadge(symbol: task.symbol)
+            NastartIconBadge(symbol: task.symbol, foreground: iconForeground, background: iconBackground)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(LocalizedStringKey(task.title))

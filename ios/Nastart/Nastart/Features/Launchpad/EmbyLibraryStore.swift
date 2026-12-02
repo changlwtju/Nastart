@@ -120,9 +120,14 @@ final class EmbyLibraryStore: ObservableObject {
         try await withSession { try await $0.detail($1, itemID: item.id) }
     }
 
-    func artwork(_ item: EmbyMediaEntry) async throws -> UIImage? {
-        let data = try await withSession { try await $0.artwork($1, item: item) }
+    func artwork(_ item: EmbyMediaEntry, maxWidth: Int = 720) async throws -> UIImage? {
+        let data = try await withSession { try await $0.artwork($1, item: item, maxWidth: maxWidth) }
         return data.flatMap(UIImage.init(data:))
+    }
+
+    func logo(_ item: EmbyMediaEntry) async -> UIImage? {
+        guard let data = try? await withSession({ try await $0.logo($1, item: item) }) else { return nil }
+        return UIImage(data: data)
     }
 
     func livePreviewSource(_ item: EmbyMediaEntry, allowClip: Bool) async -> MediaLivePreviewSource? {

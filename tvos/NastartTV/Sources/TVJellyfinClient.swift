@@ -181,6 +181,11 @@ struct TVJellyfinClient {
         endpoint(["Items", id, "Images", "Backdrop", String(index)], query: [
             .init(name: "maxWidth", value: String(width)), .init(name: "quality", value: "94"), .init(name: "api_key", value: token)])
     }
+    func logoURL(for item: TVMediaItem, width: Int = 900) -> URL? {
+        guard let tag = item.ImageTags?["Logo"], !tag.isEmpty else { return nil }
+        return endpoint(["Items", item.Id, "Images", "Logo"], query: [
+            .init(name: "maxWidth", value: String(width)), .init(name: "tag", value: tag), .init(name: "api_key", value: token)])
+    }
     /// Resolve a playable local trailer stream on this Jellyfin server when available.
     /// Silent and bounded so missing trailers never affect detail presentation.
     func localTrailerStreamURL(for id: String) async -> URL? {

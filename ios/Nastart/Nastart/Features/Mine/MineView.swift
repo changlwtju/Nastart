@@ -13,7 +13,7 @@ struct MineView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Group 1: Account & Cloud Sync
+                // Card 1: Account, Sync, Appearance & Playback (high-density one-screen fit)
                 Section {
                     settingsRowLink(destination: .plus)
                     #if DEBUG
@@ -30,21 +30,14 @@ struct MineView: View {
                     .accessibilityIdentifier("mine.plus.debug_toggle")
                     #endif
                     settingsRowLink(destination: .icloud)
-                } header: {
-                    NastartSectionHeader40(title: "账户与同步")
-                }
-                .nastartListSection()
-
-                // Group 2: Appearance & Player
-                Section {
                     settingsRowLink(destination: .appearance)
                     settingsRowLink(destination: .player)
                 } header: {
-                    NastartSectionHeader40(title: "外观与播放")
+                    compactHeader("账户、外观与播放")
                 }
                 .nastartListSection()
 
-                // Group 3: Security, Help & Acknowledgements
+                // Card 2: Security, Help, Acknowledgements & Session
                 Section {
                     settingsRowLink(destination: .privacy)
                     settingsRowLink(destination: .help)
@@ -59,12 +52,7 @@ struct MineView: View {
                         .frame(minHeight: AppTheme.settingsRowMinHeight)
                     }
                     .accessibilityIdentifier("mine.settings.licenses")
-                } header: {
-                    NastartSectionHeader40(title: "mine.section.settings")
-                }
-                .nastartListSection()
 
-                Section {
                     MineSignOutRow(canSignOut: connectionStore.isConnected, message: signOutInfoText) {
                         showSignOutConfirm = true
                     }
@@ -81,9 +69,12 @@ struct MineView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                } header: {
+                    compactHeader("mine.section.settings")
                 }
                 .nastartListSection()
             }
+            .environment(\.defaultMinListRowHeight, AppTheme.settingsRowMinHeight)
             .listStyle(.insetGrouped)
             .nastartCompactListSpacing()
             .nastartReadableWidth()
@@ -102,6 +93,14 @@ struct MineView: View {
                 Text("mine.sign_out.message")
             }
         }
+    }
+
+    private func compactHeader(_ titleKey: LocalizedStringKey) -> some View {
+        Text(titleKey)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(AppTheme.secondaryInk)
+            .textCase(nil)
+            .padding(.top, 2)
     }
 
     private func settingsRowLink(destination: NastartSettingsDestination) -> some View {

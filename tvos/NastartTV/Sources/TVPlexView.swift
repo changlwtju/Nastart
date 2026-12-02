@@ -702,50 +702,61 @@ private struct TVPlexDetailView: View {
     private var current: PlexMediaItem { detail ?? item }
 
     var body: some View {
+        let hasResume = (store.resumeSeconds(for: current) ?? 0) > 0
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                MediaDetailHero(showsPoster: current.thumb != nil) {
-                    TVPlexArtwork(store: store, path: current.art ?? current.thumb, isContainer: false)
-                        .blur(radius: current.art == nil ? 12 : 0)
-                } poster: {
-                    TVPlexArtwork(store: store, path: current.thumb, isContainer: false)
-                } content: {
-                    VStack(alignment: .leading, spacing: 18) {
-                        MediaDetailHeading(title: current.title, subtitle: current.displaySubtitle ?? "")
-                        if let summary = current.summary, !summary.isEmpty {
+            MediaCinemaDetailHero(
+                ambientColor: Color(red: 0.04, green: 0.05, blue: 0.07)
+            ) {
+                TVPlexArtwork(store: store, path: current.art ?? current.thumb, isContainer: false)
+            } logo: {
+                MediaEditorialTitleBlock(title: current.title, centered: false, hasLogo: false) {
+                    EmptyView()
+                }
+            } content: {
+                VStack(alignment: .leading, spacing: 18) {
+                    MediaEditorialSpecStrip(
+                        yearOrDate: current.displaySubtitle,
+                        pills: ["Plex"],
+                        centered: false
+                    )
+                    if let summary = MediaDetailSummary.normalized(current.summary) {
+                        MediaFrostedOverviewCard {
                             MediaDetailSummary(summary, lines: 5)
                         }
-                        MediaDetailActionRow {
-                            let hasResume = (store.resumeSeconds(for: current) ?? 0) > 0
-                            Button {
-                                playback = store.makePlayback(item: current, fromBeginning: false, transcodeOnly: false)
-                            } label: {
-                                Label(hasResume ? "继续播放" : "播放", systemImage: "play.fill")
-                            }
-                            .buttonStyle(NastartMediaActionButtonStyle())
-
-                            if hasResume {
-                                Button {
-                                    playback = store.makePlayback(item: current, fromBeginning: true, transcodeOnly: false)
-                                } label: {
-                                    Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol)
-                                }
-                                .buttonStyle(TVHeroSecondaryButtonStyle())
-                            }
-
-                            Button("HLS 转码") {
-                                playback = store.makePlayback(item: current, fromBeginning: false, transcodeOnly: true)
-                            }
-                            .buttonStyle(TVHeroSecondaryButtonStyle())
-                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    HStack(spacing: 16) {
+                        Button {
+                            playback = store.makePlayback(item: current, fromBeginning: false, transcodeOnly: false)
+                        } label: {
+                            Label(hasResume ? "继续播放" : "立即播放", systemImage: "play.fill")
+                        }
+                        .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: TVTheme.accent))
+
+                        if hasResume {
+                            Button {
+                                playback = store.makePlayback(item: current, fromBeginning: true, transcodeOnly: false)
+                            } label: {
+                                Image(systemName: PlaybackControlDesign.restartSymbol)
+                            }
+                            .buttonStyle(MediaCinemaCircleIconStyle())
+                            .accessibilityLabel(Text("从头播放"))
+                        }
+
+                        Button {
+                            playback = store.makePlayback(item: current, fromBeginning: false, transcodeOnly: true)
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(MediaCinemaCircleIconStyle())
+                        .accessibilityLabel(Text("HLS 转码"))
+                    }
                 }
-                .focusSection()
             }
-            .tvPageInsets()
+            .focusSection()
         }
-        .tvPageTheme()
+        .background { Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea() }
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
         .tvNavigationBack()
         .task(id: item.ratingKey) {
             if let full = try? await store.detail(ratingKey: item.ratingKey) {

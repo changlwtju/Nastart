@@ -108,70 +108,129 @@ private struct EmbyLoginView: View {
 
 private struct EmbyCatalogView: View {
     @ObservedObject var store: EmbyLibraryStore
+    @Environment(\.horizontalSizeClass) private var widthClass
     @State private var didSubmitSearch = false
 
     var body: some View {
-        List {
-            Section {
-                HStack(spacing: 8) {
+        let libraryColumns = Array(repeating: GridItem(.flexible(), spacing: 14), count: widthClass == .regular ? 3 : 2)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.secondaryInk)
                     TextField("搜索影片或剧集", text: $store.searchQuery)
                         .submitLabel(.search)
                         .onSubmit {
                             didSubmitSearch = true
                             Task { await store.runSearch() }
                         }
-                    Button("搜索") {
-                        didSubmitSearch = true
-                        Task { await store.runSearch() }
+                    if !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("搜索") {
+                            didSubmitSearch = true
+                            Task { await store.runSearch() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.accent, in: Capsule())
+                        .disabled(store.isSearching)
                     }
-                    .disabled(store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isSearching)
                 }
-            }.nastartListSection()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .nastartSurface()
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-            if didSubmitSearch {
-                Section("搜索结果（\(store.searchResults.count)）") {
-                    if store.isSearching {
-                        ProgressView()
-                    } else if store.searchResults.isEmpty {
-                        Text("emby.empty").foregroundStyle(.secondary)
-                    } else {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(store.searchResults) { item in
-                                    EmbyItemLink(store: store, item: item).frame(width: 108)
+                if didSubmitSearch {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("搜索结果（\(store.searchResults.count)）")
+                            .font(.headline.weight(.semibold))
+                        if store.isSearching {
+                            ProgressView()
+                        } else if store.searchResults.isEmpty {
+                            Text("emby.empty").foregroundStyle(.secondary)
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(alignment: .top, spacing: 12) {
+                                    ForEach(store.searchResults) { item in
+                                        EmbyItemLink(store: store, item: item).frame(width: 112)
+                                    }
                                 }
                             }
                         }
                     }
-                }.nastartListSection()
-            }
+                }
 
-            Section("emby.libraries") {
-                if store.libraries.isEmpty {
-                    Text("emby.empty").foregroundStyle(.secondary)
-                }
-                ForEach(store.libraries) { item in
-                    NavigationLink {
-                        EmbyCollectionView(store: store, parent: item)
-                    } label: {
-                        Label(item.Name, systemImage: "play.rectangle")
-                    }
-                }
-            }.nastartListSection()
-            if !store.resumeItems.isEmpty {
-                Section("emby.continue") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(store.resumeItems) { item in
-                                EmbyItemLink(store: store, item: item).frame(width: 108)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("emby.libraries")
+                        .font(.title3.weight(.bold))
+                    if store.libraries.isEmpty {
+                        Text("emby.empty").foregroundStyle(.secondary)
+                    } else {
+                        LazyVGrid(columns: libraryColumns, spacing: 14) {
+                            ForEach(store.libraries) { item in
+                                NavigationLink {
+                                    EmbyCollectionView(store: store, parent: item)
+                                } label: {
+                                    ZStack(alignment: .bottomLeading) {
+                                        EmbyArtwork(store: store, item: item, maxWidth: 640)
+                                        LinearGradient(
+                                            colors: [.clear, .black.opacity(0.32), .black.opacity(0.84)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.Name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.white.opacity(0.8))
+                                        }
+                                        .padding(12)
+                                    }
+                                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(.white.opacity(0.14), lineWidth: 0.75)
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
-                }.nastartListSection()
+                }
+
+                if !store.resumeItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("emby.continue")
+                            .font(.title3.weight(.bold))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 12) {
+                                ForEach(store.resumeItems) { item in
+                                    EmbyItemLink(store: store, item: item).frame(width: 112)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let key = store.errorKey {
+                    Text(LocalizedStringKey(key)).foregroundStyle(.secondary)
+                }
             }
-            if let key = store.errorKey { Text(LocalizedStringKey(key)).foregroundStyle(.secondary) }
+            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
         }
-        .nastartReadableWidth()
         .refreshable { await store.refresh() }
     }
 }
@@ -258,6 +317,8 @@ private struct EmbyItemLink: View {
 private struct EmbyArtwork: View {
     let store: EmbyLibraryStore
     let item: EmbyMediaEntry
+    var maxWidth: Int = 720
+    var onImageLoaded: ((UIImage) -> Void)? = nil
     @State private var image: UIImage?
 
     var body: some View {
@@ -268,7 +329,10 @@ private struct EmbyArtwork: View {
         }
         .clipped()
         .accessibilityHidden(true)
-        .task(id: item.ImageTags?["Primary"]) { image = try? await store.artwork(item) }
+        .task(id: "\(item.id)-\(item.ImageTags?["Primary"] ?? "")-\(maxWidth)") {
+            image = try? await store.artwork(item, maxWidth: maxWidth)
+            if let image { onImageLoaded?(image) }
+        }
     }
 }
 
@@ -278,6 +342,8 @@ private struct EmbyDetailView: View {
     let item: EmbyMediaEntry
     @State private var detail: EmbyMediaEntry?
     @State private var previewSource: MediaLivePreviewSource?
+    @State private var logoImage: UIImage?
+    @State private var ambientPalette: MediaAmbientPalette = .fallback
     @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
     @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
     @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
@@ -287,46 +353,117 @@ private struct EmbyDetailView: View {
 
     private var current: EmbyMediaEntry { detail ?? item }
 
+    private var specPills: [String] {
+        var pills: [String] = []
+        if let duration = current.duration, duration > 60 { pills.append("\(Int(duration / 60)) 分钟") }
+        pills.append("Emby")
+        return pills
+    }
+
     var body: some View {
+        let hasResume = store.resumeTicks(current) > 0
         ScrollView {
-            MediaDetailHero(
-                showsPoster: current.ImageTags?["Primary"] != nil,
-                preview: previewSource,
-                previewPaused: player != nil
-            ) {
-                EmbyArtwork(store: store, item: current)
-            } poster: {
-                EmbyArtwork(store: store, item: current)
-            } content: {
-                MediaDetailHeading(title: current.Name, subtitle: current.ProductionYear.map(String.init) ?? "")
-            }
-            .task(id: "\(current.id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(current.RunTimeTicks ?? 0)") {
-                previewSource = nil
-                guard livePosterPreview else { return }
-                let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
-                previewSource = await store.livePreviewSource(current, allowClip: allowClip)
-            }
-            VStack(alignment: .leading, spacing: 18) {
-                MediaDetailActionRow {
-                    Button { play(fromBeginning: false) } label: {
-                        Label(LocalizedStringKey(store.resumeTicks(current) > 0 ? "emby.continue" : "emby.play"), systemImage: "play.fill")
-                    }.buttonStyle(.borderedProminent).tint(AppTheme.accentDeep).accessibilityIdentifier("emby.detail.play")
-                    if store.resumeTicks(current) > 0 {
-                        Button("emby.from_beginning") { play(fromBeginning: true) }.buttonStyle(.bordered).tint(AppTheme.accent)
+            VStack(alignment: .leading, spacing: 0) {
+                MediaCinemaDetailHero(
+                    ambientColor: ambientPalette.primaryColor,
+                    preview: previewSource,
+                    previewPaused: player != nil
+                ) {
+                    EmbyArtwork(store: store, item: current, maxWidth: 1200) { image in
+                        Task.detached(priority: .utility) {
+                            let palette = MediaAmbientPalette.extract(from: image)
+                            await MainActor.run {
+                                withAnimation(.easeInOut(duration: 0.45)) {
+                                    ambientPalette = palette
+                                }
+                            }
+                        }
                     }
-                }.disabled(preparation.isPreparing)
-                if preparation.isPreparing { ProgressView() }
-                if let errorKey { Text(LocalizedStringKey(errorKey)).foregroundStyle(.secondary) }
-                if let overview = MediaDetailSummary.normalized(current.Overview) {
-                    MediaDetailSummary(overview)
+                } logo: {
+                    MediaEditorialTitleBlock(
+                        title: current.Name,
+                        centered: true,
+                        hasLogo: logoImage != nil
+                    ) {
+                        if let logoImage {
+                            Image(uiImage: logoImage).resizable().scaledToFit()
+                        }
+                    }
+                } content: {
+                    MediaEditorialSpecStrip(
+                        yearOrDate: current.ProductionYear.map(String.init),
+                        duration: current.duration.flatMap { $0 > 60 ? "\(Int($0 / 60)) 分钟" : nil },
+                        pills: specPills,
+                        centered: true
+                    )
                 }
+                .task(id: "\(current.id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(current.RunTimeTicks ?? 0)") {
+                    previewSource = nil
+                    guard livePosterPreview else { return }
+                    let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+                    previewSource = await store.livePreviewSource(current, allowClip: allowClip)
+                }
+                .task(id: "\(current.id)-\(current.ImageTags?["Logo"] ?? "")") {
+                    logoImage = await store.logo(current)
+                }
+
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(spacing: 10) {
+                        Button { play(fromBeginning: false) } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    Circle().fill(Color.white).frame(width: 34, height: 34)
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundStyle(.black)
+                                }
+                                Text(LocalizedStringKey(hasResume ? "emby.continue" : "emby.play"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: AppTheme.accent))
+                        .accessibilityIdentifier("emby.detail.play")
+
+                        if hasResume {
+                            Button { play(fromBeginning: true) } label: {
+                                VStack(spacing: 2) {
+                                    Image(systemName: PlaybackControlDesign.restartSymbol)
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text("从头")
+                                        .font(.caption2.weight(.medium))
+                                }
+                            }
+                            .buttonStyle(MediaCinemaAuxButtonStyle())
+                        }
+                    }
+                    .disabled(preparation.isPreparing)
+
+                    if preparation.isPreparing { ProgressView().tint(.white) }
+                    if let errorKey { Text(LocalizedStringKey(errorKey)).foregroundStyle(.secondary) }
+                    if let overview = MediaDetailSummary.normalized(current.Overview) {
+                        MediaDetailSection(title: Text("影片简介")) {
+                            MediaDetailSummary(overview)
+                        }
+                    }
+                }
+                .frame(maxWidth: 820, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 36)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(18)
         }
         .mediaDetailScrollContainer()
-        .nastartPageTheme()
-        .navigationTitle(current.Name)
+        .ignoresSafeArea(.container, edges: .top)
+        .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
+        .environment(\.colorScheme, .dark)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .onDisappear { preparation.cancel() }
         .greenfieldPlaybackCover(item: $player)

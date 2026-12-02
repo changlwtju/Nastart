@@ -475,6 +475,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
     let file: RemoteMediaEntry
     @ObservedObject var model: NetworkLibrariesModel
     var tmdb: TMDBLookup? = nil
+    var onPalette: ((MediaAmbientPalette) -> Void)? = nil
     @State private var image: UIImage?
     @State private var imageIdentity: String?
     private var identity: String {
@@ -502,7 +503,14 @@ struct NetworkPosterCardStyle: ButtonStyle {
         .task(id: identity) {
             let requested = identity
             if imageIdentity != requested { image = nil; imageIdentity = requested }
-            if let cached = displayedImage { image = cached; return }
+            if let cached = displayedImage {
+                image = cached
+                let palette = await Task.detached(priority: .utility) {
+                    MediaAmbientPalette.extract(from: cached.cgImage)
+                }.value
+                onPalette?(palette)
+                return
+            }
             do {
                 var local: Data?
                 do { local = try await model.backdrop(library: library, file: file) }
@@ -522,6 +530,10 @@ struct NetworkPosterCardStyle: ButtonStyle {
                 if let decoded {
                     DecodedArtworkCache.shared.insert(decoded, for: requested)
                     image = UIImage(cgImage: decoded)
+                    let palette = await Task.detached(priority: .utility) {
+                        MediaAmbientPalette.extract(from: decoded)
+                    }.value
+                    onPalette?(palette)
                 }
             } catch { /* The already visible poster remains the fallback. */ }
         }
@@ -558,6 +570,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
     @State private var serverPeople: [MediaCredit] = []
     @State private var serverPeopleIdentity: String?
     @State private var tmdbMatch: TMDBMatch?
+    @State private var ambientPalette: MediaAmbientPalette = .fallback
     private var tmdbLookup: TMDBLookup? { group.flatMap { (model.libraries.first { $0.id == library.id } ?? library).tmdbLookup(group: $0) } }
     private var creditsIdentity: String {
         detailIdentity + "|" + (model.credits?.source.identity ?? "") + "|" + metadata.providerIDs.sorted { $0.key < $1.key }.map { $0.key + ":" + $0.value }.joined(separator: "|") + "|" + (correction == nil ? "original" : "corrected")
@@ -609,7 +622,6 @@ struct NetworkPosterCardStyle: ButtonStyle {
                         detailHero(focus: focus)
                         VStack(alignment: .leading, spacing: 22) {
                             #if os(iOS)
-                            metadataFacts
                             if let tagline = details?.tagline { Text(tagline).font(.subheadline).foregroundStyle(.secondary) }
                             actions(focus: focus)
                             playbackNotice
@@ -625,8 +637,8 @@ struct NetworkPosterCardStyle: ButtonStyle {
                         }
                         #if os(iOS)
                         .frame(width: min(820, max(geometry.size.width - 36, 0)), alignment: .leading)
-                        .padding(.horizontal, 18).padding(.top, 20).padding(.bottom, 36)
-                        .frame(maxWidth: .infinity).background { appearance.background }.zIndex(1)
+                        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 36)
+                        .frame(maxWidth: .infinity).zIndex(1)
                         #else
                         .padding(.top, 38)
                         #endif
@@ -637,9 +649,16 @@ struct NetworkPosterCardStyle: ButtonStyle {
                     .frame(width: geometry.size.width, alignment: .leading)
                 }
                 .mediaDetailScrollContainer()
+                #if os(iOS)
+                .ignoresSafeArea(.container, edges: .top)
+                .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
+                .environment(\.colorScheme, .dark)
+                #endif
             }.modifier(NetworkPageStyle()).navigationTitle("")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
                 #endif
                 .onChange(of: playing?.id) { value in if value == nil { refreshResume() } }
                 .task(id: detailIdentity) {
@@ -694,7 +713,31 @@ struct NetworkPosterCardStyle: ButtonStyle {
                     }
                 }
     }
+    @ViewBuilder
     private func detailHero(focus: MediaDetailFocusContext?) -> some View {
+        #if os(iOS)
+        let pills = [details?.video, details?.audio, current.size.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil }, library.name]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        MediaCinemaDetailHero(ambientColor: ambientPalette.primaryColor) {
+            NetworkDetailBackdrop(library: library, file: current, model: model, tmdb: tmdbLookup) { palette in
+                withAnimation(.easeInOut(duration: 0.45)) { ambientPalette = palette }
+            }
+        } logo: {
+            MediaEditorialTitleBlock(title: displayTitle, originalTitle: details?.originalTitle, centered: true, hasLogo: false) {
+                EmptyView()
+            }
+        } content: {
+            MediaEditorialSpecStrip(
+                rating: details?.rating,
+                yearOrDate: detailSubtitle,
+                duration: details?.runtimeMinutes.map { networkL("\($0) 分钟") },
+                genres: details?.genres ?? [],
+                pills: pills,
+                centered: true
+            )
+        }
+        #else
         MediaDetailHero {
             NetworkDetailBackdrop(library: library, file: current, model: model, tmdb: tmdbLookup)
         } poster: {
@@ -703,15 +746,14 @@ struct NetworkPosterCardStyle: ButtonStyle {
             VStack(alignment: .leading, spacing: 18) {
                 MediaDetailHeading(title: displayTitle,
                     subtitle: detailSubtitle, originalTitle: details?.originalTitle)
-                #if os(tvOS)
                 metadataFacts
                 if let tagline = details?.tagline { Text(tagline).font(.system(size: 24)).foregroundStyle(.white.opacity(0.8)) }
                 MediaDetailSummary(plot ?? "", lines: overviewExpanded ? nil : 4)
                 actions(focus: focus)
                 playbackNotice
-                #endif
             }
         }
+        #endif
     }
     private var detailSubtitle: String {
         #if os(tvOS)
@@ -723,13 +765,42 @@ struct NetworkPosterCardStyle: ButtonStyle {
     private func actions(focus: MediaDetailFocusContext?) -> some View {
         MediaDetailActionRow {
             if canPlay(current), (group?.files.count ?? 1) == 1 {
+                #if os(iOS)
+                Button { playsFromBeginning = false; playing = current } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle().fill(Color.white).frame(width: 34, height: 34)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.black)
+                        }
+                        Text(resumeSeconds == nil ? "播放" : "继续观看")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                    .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: appearance.accent))
+                    .accessibilityIdentifier("network.file.play")
+                    .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.play"))
+                if resumeSeconds != nil {
+                    Button { playsFromBeginning = true; playing = current } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("从头")
+                                .font(.caption2.weight(.medium))
+                        }
+                    }
+                        .buttonStyle(MediaCinemaAuxButtonStyle())
+                        .accessibilityIdentifier("network.file.restart")
+                        .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.restart"))
+                }
+                #else
                 Button { playsFromBeginning = false; playing = current } label: {
                     Label(resumeSeconds == nil ? "播放" : "继续观看", systemImage: "play.fill")
-                        #if os(tvOS)
                         .font(.system(size: 28))
-                        #else
-                        .font(.subheadline.weight(.semibold))
-                        #endif
                 }
                     .buttonStyle(MediaDetailActionStyle(accent: appearance.accent))
                     .accessibilityIdentifier("network.file.play")
@@ -737,16 +808,13 @@ struct NetworkPosterCardStyle: ButtonStyle {
                 if resumeSeconds != nil {
                     Button { playsFromBeginning = true; playing = current } label: {
                         Label("从头播放", systemImage: "arrow.counterclockwise")
-                            #if os(tvOS)
                             .font(.system(size: 28))
-                            #else
-                            .font(.subheadline.weight(.semibold))
-                            #endif
                     }
                         .buttonStyle(MediaDetailActionStyle(accent: appearance.accent))
                         .accessibilityIdentifier("network.file.restart")
                         .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.restart"))
                 }
+                #endif
             }
             #if os(tvOS)
             if let plot, plot.count > 180 { overviewButton(focus: focus) }

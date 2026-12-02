@@ -6613,6 +6613,7 @@ private struct JellyfinMediaEntry: Identifiable, Hashable {
     let collectionType: String?
     let imageItemID: String
     let imageTag: String?
+    let logoImageTag: String?
     let thumbImageTag: String?
     let backdropImageTag: String?
     let backdropImageTags: [String]
@@ -7750,7 +7751,7 @@ private final class JellyfinLibraryStore: ObservableObject {
         parameters.fields = itemFields
         parameters.limit = 500
         parameters.enableImages = true
-        parameters.enableImageTypes = [.primary, .thumb, .backdrop]
+        parameters.enableImageTypes = [.primary, .thumb, .backdrop, .logo]
         parameters.enableUserData = true
         parameters.sortBy = .sortName
         let response = try await client.send(
@@ -7818,6 +7819,22 @@ private final class JellyfinLibraryStore: ObservableObject {
             with: Paths.getItemImage(
                 itemID: useBackdrop || useThumb ? entry.id : entry.imageItemID,
                 imageType: imageType.rawValue,
+                parameters: parameters
+            ),
+            queryAPIKey: true
+        )
+    }
+
+    func logoURL(for entry: JellyfinMediaEntry, width: Int = 800) -> URL? {
+        guard let client, let tag = entry.logoImageTag, !tag.isEmpty else { return nil }
+        var parameters = Paths.GetItemImageParameters()
+        parameters.maxWidth = width
+        parameters.quality = 94
+        parameters.tag = tag
+        return client.url(
+            with: Paths.getItemImage(
+                itemID: entry.id,
+                imageType: ImageType.logo.rawValue,
                 parameters: parameters
             ),
             queryAPIKey: true
@@ -10915,7 +10932,7 @@ private final class JellyfinLibraryStore: ObservableObject {
         parameters.mediaTypes = [.video, .audio]
         parameters.enableUserData = true
         parameters.enableImages = true
-        parameters.enableImageTypes = [.primary, .thumb, .backdrop]
+        parameters.enableImageTypes = [.primary, .thumb, .backdrop, .logo]
         parameters.includeItemTypes = [.movie, .episode, .audio, .video]
         let response = try await client.send(Paths.getResumeItems(parameters: parameters)).value
         try Task.checkCancellation()
@@ -10951,7 +10968,7 @@ private final class JellyfinLibraryStore: ObservableObject {
         parameters.enableUserData = true
         parameters.enableImages = true
         parameters.imageTypeLimit = 1
-        parameters.enableImageTypes = [.primary, .thumb, .backdrop]
+        parameters.enableImageTypes = [.primary, .thumb, .backdrop, .logo]
         let response = try await client.send(Paths.getItems(parameters: parameters)).value
         return (response.items ?? []).compactMap(mapItem)
     }
@@ -11039,6 +11056,7 @@ private final class JellyfinLibraryStore: ObservableObject {
             collectionType: item.collectionType?.rawValue,
             imageItemID: imageItemID,
             imageTag: imageTag,
+            logoImageTag: item.imageTags?[ImageType.logo.rawValue],
             thumbImageTag: item.imageTags?[ImageType.thumb.rawValue],
             backdropImageTag: item.backdropImageTags?.first,
             backdropImageTags: Array((item.backdropImageTags ?? []).prefix(4)),
@@ -11693,30 +11711,33 @@ private struct JellyfinCyclingBackdrop: View {
     @ObservedObject var store: JellyfinLibraryStore
     let item: JellyfinMediaEntry
     let imageWidth: Int
+    var prefersBackdrop: Bool = true
+    var onImageLoaded: ((UIImage) -> Void)? = nil
     @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
     @State private var backdropIndex = 0
 
     private var backdropCount: Int {
-        min(4, max(1, item.backdropImageTags.count))
+        prefersBackdrop ? min(4, max(1, item.backdropImageTags.count)) : 1
     }
 
     var body: some View {
-        let index = item.backdropImageTags.isEmpty ? nil : (backdropIndex % backdropCount)
+        let index = (prefersBackdrop && !item.backdropImageTags.isEmpty) ? (backdropIndex % backdropCount) : nil
         JellyfinPosterImage(
             url: store.imageURL(
                 for: item,
                 width: imageWidth,
-                landscape: true,
-                prefersBackdrop: true,
+                landscape: prefersBackdrop,
+                prefersBackdrop: prefersBackdrop,
                 quality: 94,
                 backdropIndex: index
-            )
+            ),
+            onImageLoaded: onImageLoaded
         )
-        .id("\(item.id)-\(index ?? 0)")
+        .id("\(item.id)-\(prefersBackdrop ? "bd" : "pri")-\(index ?? 0)")
         .transition(.opacity)
-        .task(id: "\(item.id)-\(backdropCount)-\(livePosterPreview)") {
+        .task(id: "\(item.id)-\(backdropCount)-\(livePosterPreview)-\(prefersBackdrop)") {
             backdropIndex = 0
-            guard livePosterPreview, backdropCount > 1 else { return }
+            guard prefersBackdrop, livePosterPreview, backdropCount > 1 else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 4_500_000_000)
                 guard !Task.isCancelled else { return }
@@ -11998,6 +12019,7 @@ private struct JellyfinPosterImage: View {
     let url: URL?
     var scalesToFit = false
     var personPortrait = false
+    var onImageLoaded: ((UIImage) -> Void)? = nil
     @StateObject private var loader = JellyfinPosterImageLoader()
 
     var body: some View {
@@ -12021,6 +12043,9 @@ private struct JellyfinPosterImage: View {
         .clipped()
         .task(id: url) {
             await loader.load(url)
+            if let image = loader.image {
+                onImageLoaded?(image)
+            }
         }
     }
 
@@ -12369,6 +12394,7 @@ private struct JellyfinSeriesView: View {
     @State private var episodes: [JellyfinMediaEntry] = []
     @State private var isLoading = true
     @State private var failed = false
+    @State private var ambientPalette: MediaAmbientPalette = .fallback
 
     var body: some View {
         GeometryReader { proxy in
@@ -12376,11 +12402,16 @@ private struct JellyfinSeriesView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    JellyfinDetailHeader(store: store, item: series)
+                    JellyfinDetailHeader(
+                        store: store,
+                        item: series,
+                        ambientPalette: ambientPalette,
+                        onPaletteChange: { palette in
+                            withAnimation(.easeInOut(duration: 0.45)) { ambientPalette = palette }
+                        }
+                    )
 
                     LazyVStack(alignment: .leading, spacing: 22) {
-                        JellyfinMetadataStrip(item: series)
-
                         if !series.overview.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("jellyfin.overview.title")
@@ -12443,9 +12474,12 @@ private struct JellyfinSeriesView: View {
                 .frame(maxWidth: .infinity)
             }
             .mediaDetailScrollContainer()
+            .ignoresSafeArea(.container, edges: .top)
         }
-        .background { NastartThemeBackground() }
-        .nastartPageTheme()
+        .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
+        .environment(\.colorScheme, .dark)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationTitle(series.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadEpisodes() }
@@ -12520,6 +12554,7 @@ private struct JellyfinMediaDetailView: View {
     @State private var isLoadingDetails = false
     @State private var detailRead = MediaReadState()
     @State private var isOverviewExpanded = false
+    @State private var ambientPalette: MediaAmbientPalette = .fallback
 
     init(store: JellyfinLibraryStore, item: JellyfinMediaEntry) {
         self.store = store
@@ -12535,12 +12570,14 @@ private struct JellyfinMediaDetailView: View {
                     JellyfinDetailHeader(
                         store: store,
                         item: mediaItem,
-                        isPlaybackPresented: playbackRequest != nil || greenfieldPlaybackRequest != nil
+                        isPlaybackPresented: playbackRequest != nil || greenfieldPlaybackRequest != nil,
+                        ambientPalette: ambientPalette,
+                        onPaletteChange: { palette in
+                            withAnimation(.easeInOut(duration: 0.45)) { ambientPalette = palette }
+                        }
                     )
 
                     VStack(alignment: .leading, spacing: MediaDetailDesign.sectionSpacing) {
-                        JellyfinMetadataStrip(item: mediaItem)
-
                     if let tagline = mediaItem.tagline, !tagline.isEmpty {
                         Text(tagline)
                             .font(.subheadline.weight(.medium))
@@ -12607,21 +12644,20 @@ private struct JellyfinMediaDetailView: View {
                         alignment: .leading
                     )
                     .padding(.horizontal, 18)
-                    .padding(.top, 20)
+                    .padding(.top, 14)
                     .padding(.bottom, 36)
                     .frame(maxWidth: .infinity)
-                    // The detail surface must remain opaque when the full-screen
-                    // player dismisses and the underlying header rotates back.
-                    // Keep its artwork/gradient beneath readable metadata.
-                    .background { NastartThemeBackground() }
                     .zIndex(1)
                 }
                 .frame(width: geometry.size.width, alignment: .leading)
             }
             .mediaDetailScrollContainer()
+            .ignoresSafeArea(.container, edges: .top)
         }
-        .background { NastartThemeBackground() }
-        .nastartPageTheme()
+        .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
+        .environment(\.colorScheme, .dark)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: store.playbackStopSnapshot?.revision) { _ in
@@ -12727,39 +12763,77 @@ private struct JellyfinMediaDetailView: View {
     }
 
     private var playbackActionRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            MediaDetailActionRow {
+        let hasResume = (mediaItem.effectivePlaybackPositionTicks ?? 0) > 0
+        let playTitleKey = isPreparingPlayback ? "jellyfin.player.preparing"
+            : (hasResume ? "media.continue.title" : "player.play_in_app")
+        let playSubtitle: String = {
+            if let ep = mediaItem.episodeNumber, let spec = mediaItem.videoDescription {
+                return "第 \(ep) 集 · \(spec)"
+            }
+            if let ticks = mediaItem.effectivePlaybackPositionTicks, ticks > 0 {
+                return Self.resumeClock(ticks)
+            }
+            return mediaItem.videoDescription ?? ""
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
                 Button { preparePlayback() } label: {
-                    HStack(spacing: 10) {
-                        if isPreparingPlayback {
-                            ProgressView()
-                                .tint(.white)
-                        } else {
-                            Image(systemName: "play.fill")
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 34, height: 34)
+                            if isPreparingPlayback {
+                                ProgressView()
+                                    .tint(.black)
+                            } else {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.black)
+                            }
                         }
-                        Text(
-                            LocalizedStringKey(
-                                isPreparingPlayback ? "jellyfin.player.preparing"
-                                    : (mediaItem.effectivePlaybackPositionTicks ?? 0) > 0
-                                        ? "media.continue.title" : "player.play_in_app"
-                            )
-                        )
-                            .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(LocalizedStringKey(playTitleKey))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            if !playSubtitle.isEmpty {
+                                Text(playSubtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.76))
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 48)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(NastartMediaActionButtonStyle())
+                .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: AppTheme.accent))
                 .accessibilityIdentifier("jellyfin.detail.continue")
-                if (mediaItem.effectivePlaybackPositionTicks ?? 0) > 0 {
+
+                if hasResume {
                     Button { preparePlayback(fromBeginning: true) } label: {
-                        Label("player.play_from_beginning", systemImage: PlaybackControlDesign.restartSymbol)
-                            .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(NastartMediaActionButtonStyle())
-                        .accessibilityIdentifier("jellyfin.detail.restart")
+                        VStack(spacing: 2) {
+                            Image(systemName: PlaybackControlDesign.restartSymbol)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("从头")
+                                .font(.caption2.weight(.medium))
+                        }
+                    }
+                    .buttonStyle(MediaCinemaAuxButtonStyle())
+                    .accessibilityLabel(Text("player.play_from_beginning"))
+                    .accessibilityIdentifier("jellyfin.detail.restart")
                 }
+
+                Button {
+                    Task { await store.toggleFavorite(mediaItem) }
+                } label: {
+                    Image(systemName: store.isFavorite(mediaItem) ? "heart.fill" : "heart")
+                        .foregroundStyle(store.isFavorite(mediaItem) ? AppTheme.accent : .white)
+                }
+                .buttonStyle(MediaCinemaCircleIconStyle())
+                .accessibilityLabel(Text("jellyfin.favorite.toggle"))
 
                 Menu {
                     if !ExternalOpenTarget.installedPlayers.isEmpty {
@@ -12780,11 +12854,11 @@ private struct JellyfinMediaDetailView: View {
                     }.nastartListSection()
                 } label: {
                     Image(systemName: "arrow.up.forward.app")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(width: 44, height: 48)
-                        .nastartSurface()
-                        .clipShape(RoundedRectangle(cornerRadius: AppTheme.actionCornerRadius, style: .continuous))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.white.opacity(0.15), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.85))
                 }
                 .accessibilityLabel(Text("devices.files.open_external"))
             }
@@ -12794,6 +12868,7 @@ private struct JellyfinMediaDetailView: View {
                let duration = mediaItem.runTimeTicks, duration > 0 {
                 Text("\(Self.resumeClock(ticks)) / \(Self.resumeClock(duration))")
                     .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.72))
                     .accessibilityIdentifier("jellyfin.detail.resumePosition")
             }
             if isPreparingPlayback {
@@ -13115,48 +13190,72 @@ private struct JellyfinDetailHeader: View {
     @ObservedObject var store: JellyfinLibraryStore
     let item: JellyfinMediaEntry
     var isPlaybackPresented = false
+    var ambientPalette: MediaAmbientPalette = .fallback
+    var onPaletteChange: ((MediaAmbientPalette) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
     @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
     @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var previewSource: MediaLivePreviewSource?
 
+    private var prefersVerticalHero: Bool {
+        horizontalSizeClass != .regular && item.imageTag != nil && item.kind != .musicAlbum
+    }
+
+    private var specPills: [String] {
+        var values: [String] = []
+        if let video = item.videoDescription, !video.isEmpty { values.append(video) }
+        if let audio = item.audioDescription, !audio.isEmpty { values.append(audio) }
+        if let container = item.container, !container.isEmpty { values.append(container.uppercased()) }
+        if let size = item.mediaSize, size > 0 {
+            values.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+        }
+        values.append("Jellyfin")
+        return values
+    }
+
     var body: some View {
-        MediaDetailHero(
-            showsPoster: item.imageTag != nil,
+        MediaCinemaDetailHero(
+            ambientColor: ambientPalette.primaryColor,
             preview: previewSource,
             previewPaused: isPlaybackPresented
         ) {
             JellyfinCyclingBackdrop(
                 store: store,
                 item: item,
-                imageWidth: horizontalSizeClass == .regular ? 2400 : 1280
+                imageWidth: horizontalSizeClass == .regular ? 2400 : 1280,
+                prefersBackdrop: !prefersVerticalHero,
+                onImageLoaded: { image in
+                    Task.detached(priority: .utility) {
+                        let palette = MediaAmbientPalette.extract(from: image)
+                        await MainActor.run { onPaletteChange?(palette) }
+                    }
+                }
             )
-        } poster: {
-            JellyfinPosterImage(url: store.imageURL(for: item, width: 480), scalesToFit: true)
+        } logo: {
+            MediaEditorialTitleBlock(
+                title: item.title,
+                originalTitle: item.originalTitle,
+                centered: true,
+                hasLogo: item.logoImageTag != nil
+            ) {
+                JellyfinPosterImage(url: store.logoURL(for: item, width: 800), scalesToFit: true)
+            }
         } content: {
-            MediaDetailHeading(title: item.title, subtitle: item.subtitle, originalTitle: item.originalTitle)
+            MediaEditorialSpecStrip(
+                rating: item.communityRating,
+                yearOrDate: item.premiereDate?.formatted(date: .abbreviated, time: .omitted) ?? item.productionYear.map(String.init),
+                duration: item.runTimeTicks.flatMap { $0 > 0 ? "\($0 / 600_000_000) 分钟" : nil },
+                genres: item.genres,
+                pills: specPills,
+                centered: true
+            )
         }
         .task(id: "\(item.id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(item.runTimeTicks ?? 0)") {
             previewSource = nil
             guard livePosterPreview else { return }
             let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
             previewSource = await store.livePreviewSource(for: item, allowClip: allowClip)
-        }
-        .overlay(alignment: .topTrailing) {
-            Button {
-                Task { await store.toggleFavorite(item) }
-            } label: {
-                Image(systemName: store.isFavorite(item) ? "heart.fill" : "heart")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(store.isFavorite(item) ? AppTheme.accent : .white)
-                    .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.42), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("jellyfin.favorite.toggle"))
-            .padding(.top, 12)
-            .padding(.trailing, 12)
         }
     }
 }

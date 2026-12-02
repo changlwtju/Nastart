@@ -581,66 +581,62 @@ private struct TVEmbyDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                MediaDetailHero(
-                    showsPoster: poster != nil,
-                    preview: previewSource,
-                    previewPaused: playbackSheet != nil
-                ) {
-                    if let poster {
-                        Image(uiImage: poster).resizable().scaledToFill()
-                    } else {
-                        Color(white: 0.12)
-                    }
-                } poster: {
-                    if let poster {
-                        Image(uiImage: poster).resizable().scaledToFill()
-                    } else {
-                        Color.white.opacity(0.08)
-                    }
-                } content: {
-                    VStack(alignment: .leading, spacing: 18) {
-                        MediaDetailHeading(title: item.Name)
-                        HStack(spacing: 16) {
-                            if let year = item.ProductionYear { Text(String(year)) }
-                            if let duration = item.duration, duration > 60 {
-                                Text("\(Int(duration / 60)) 分钟")
-                            }
-                        }
-                        .font(TVType.caption)
-                        .foregroundStyle(.white.opacity(0.84))
-                        if let overview = item.Overview, !overview.isEmpty {
+            MediaCinemaDetailHero(
+                ambientColor: Color(red: 0.04, green: 0.05, blue: 0.07),
+                preview: previewSource,
+                previewPaused: playbackSheet != nil
+            ) {
+                if let poster {
+                    Image(uiImage: poster).resizable().scaledToFill()
+                } else {
+                    Color(white: 0.10)
+                }
+            } logo: {
+                MediaEditorialTitleBlock(title: item.Name, centered: false, hasLogo: false) {
+                    EmptyView()
+                }
+            } content: {
+                VStack(alignment: .leading, spacing: 18) {
+                    MediaEditorialSpecStrip(
+                        yearOrDate: item.ProductionYear.map(String.init),
+                        duration: item.duration.flatMap { $0 > 60 ? "\(Int($0 / 60)) 分钟" : nil },
+                        pills: ["Emby"],
+                        centered: false
+                    )
+                    if let overview = MediaDetailSummary.normalized(item.Overview) {
+                        MediaFrostedOverviewCard {
                             MediaDetailSummary(overview, lines: 5)
                         }
-                        MediaDetailActionRow {
+                    }
+
+                    HStack(spacing: 16) {
+                        Button {
+                            if let adapter = store.adapter(for: item, resume: hasResume) {
+                                playbackSheet = TVEmbyPlaybackSheet(adapter: adapter)
+                            }
+                        } label: {
+                            Label(hasResume ? "继续播放" : "立即播放", systemImage: "play.fill")
+                        }
+                        .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: TVTheme.accent))
+
+                        if hasResume {
                             Button {
-                                if let adapter = store.adapter(for: item, resume: hasResume) {
+                                if let adapter = store.adapter(for: item, resume: false) {
                                     playbackSheet = TVEmbyPlaybackSheet(adapter: adapter)
                                 }
                             } label: {
-                                Label(hasResume ? "继续播放" : "播放", systemImage: "play.fill")
+                                Image(systemName: PlaybackControlDesign.restartSymbol)
                             }
-                            .buttonStyle(NastartMediaActionButtonStyle())
-
-                            if hasResume {
-                                Button {
-                                    if let adapter = store.adapter(for: item, resume: false) {
-                                        playbackSheet = TVEmbyPlaybackSheet(adapter: adapter)
-                                    }
-                                } label: {
-                                    Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol)
-                                }
-                                .buttonStyle(TVHeroSecondaryButtonStyle())
-                            }
+                            .buttonStyle(MediaCinemaCircleIconStyle())
+                            .accessibilityLabel(Text("从头播放"))
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .focusSection()
             }
-            .tvPageInsets()
+            .focusSection()
         }
-        .tvPageTheme()
+        .background { Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea() }
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
         .tvNavigationBack()
         .task(id: initialItem.id) {
             async let fullItem = try? store.detail(itemID: initialItem.id)
