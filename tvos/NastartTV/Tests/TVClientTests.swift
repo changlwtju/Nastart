@@ -1466,5 +1466,6 @@ final class TVAudioAndPictureAdaptationTests: XCTestCase {
         let keyB = TVPlaybackSourceAdapter.embyResumeKey(session: embySession, itemID: "movie-42")
         XCTAssertEqual(keyA, keyB)
         XCTAssertTrue(keyA.hasPrefix("emby:"))
+        XCTAssertEqual(TVCloudSyncStore.containerIdentifier, "iCloud.com.changliwen.nastart")
     }
 }

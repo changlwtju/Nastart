@@ -453,7 +453,7 @@ struct NastartPlusOverview: View {
                 NastartSettingsText(key: "plus.feature." + feature.key, fallback: feature.title)
                     .font(sectionFont).fixedSize(horizontal: false, vertical: true)
                 if feature.key == "icloud" {
-                    #if os(tvOS)
+                    #if os(tvOS) && !NASTART_TV_ICLOUD
                     NastartSettingsText(key: "plus.overview.tv_sync", fallback: "此电视暂未提供 iCloud 同步")
                         .font(bodyFont).fixedSize(horizontal: false, vertical: true)
                     #else

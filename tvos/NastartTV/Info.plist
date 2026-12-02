@@ -27,7 +27,14 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_https._tcp.</string>
+		<string>_http._tcp.</string>
+		<string>_smb._tcp.</string>
+		<string>_nastart-agent._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>连接家庭网络中的 NAS 和 Jellyfin，浏览文件、查看设备状态并播放视频。</string>
+	<string>Nastart uses your local network to discover and connect to your NAS and media servers. 连接家庭网络中的 NAS 与媒体服务，浏览文件、查看设备状态并播放音视频。</string>
 </dict>
 </plist>

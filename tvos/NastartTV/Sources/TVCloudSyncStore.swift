@@ -5,6 +5,7 @@ import NetworkMedia
 
 @MainActor
 final class TVCloudSyncStore: ObservableObject {
+    static let containerIdentifier = "iCloud.com.changliwen.nastart"
     static let visibilityKey = "tv.service.visibility.v1"
     static let tasksKey = "tv.tasks.synced.v1"
     static let legacyTasksKey = "tv.tasks.local.v1"
@@ -87,7 +88,7 @@ final class TVCloudSyncStore: ObservableObject {
     static func forCurrentInstallation() -> TVCloudSyncStore {
         #if NASTART_TV_ICLOUD
         return TVCloudSyncStore(
-            database: CKContainer.default().privateCloudDatabase,
+            database: CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase,
             syncTasksOnActivation: true
         )
         #else

@@ -1,5 +1,10 @@
 # 当前进度
 
+2026-12-02 **T15 离线 Release 校验与配置收敛（`C-P1-06` / tvOS Release CloudKit + Privacy Manifest 对齐 + 全量单测回归）全部通过（付费账号与在途设备保持外部阻塞）**：
+- **配置修复**：修正 `TVCloudSyncStore.forCurrentInstallation()` 在 `#if NASTART_TV_ICLOUD` 下使用 `CKContainer.default()` 导致的容器偏差，统一使用 `containerIdentifier = "iCloud.com.changliwen.nastart"`；补齐 `tvos/NastartTV/NastartTV.entitlements`（Release + `NASTART_TV_ICLOUD`）、`NastartTV.Debug.entitlements`（Debug 空字典保留个人团队签名兼容）、`PrivacyInfo.xcprivacy` 及双语/Bonjour `Info.plist`，并收敛 `AppTheme.swift` 中 tvOS iCloud 说明文案条件；`TVClientTests` 新增容器 ID 断言。
+- **离线验证与全量单测**：10 份 plist/entitlements/pbxproj 全部 `plutil -lint` `OK`；无签名 Release Archive 双端编通（`IOS_ARCHIVE_OK` + `TVOS_ARCHIVE_OK` 均包含 `PrivacyInfo.xcprivacy` 且 `IOS_DEBUG_STRIPPED_OK` / `TV_DEBUG_STRIPPED_OK` 确认 Debug 调试覆写被剔除）；**`NastartTests` 全量（含 505 项 `PlaybackNextCoreTests`）871 项执行/2 项既有跳过/0 失败**、**`NastartTVTests` 83/83 0 失败**（`NO_TEMP_SIM`）。详见 [T15 离线 Release 报告](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-T15-OFFLINE-RELEASE-READINESS.md)。
+- **外部阻塞**：`$99/年` 付费计划就位后可执行签名 Release IPA / 生产 CloudKit / Sandbox 购买；`iPhone 13`（当前未配对）与 `iPhone 18 Pro Max`（外出）保持待衔接状态。
+
 2026-12-02 **Phase 2 Wave 3B（`T13` + `T14`：三主题表面/对比度/确认框优化与文案/1871 键中英本地化全对齐）完成离线全测与在位双机保留覆装（`iPhone 13` 未配对、`iPhone 18` 外出未动）**：
 - `T13`：修复 `JellyfinLoginView`/`DSMConnectionRestoreView`/`NASConnectionWelcomeView`/`EmbyDetailView`/`PlexDetailView`/`NetworkLibraryPlaybackView` 暗色对比度，使 `ServiceListRow` 响应 `.nastartCard` 三主题表面，取消 `ReminderWatchRow` 双层卡片嵌套，将 `AudioStationTab` 5 项切换改为防截断胶囊栏，补齐 `DockerContainersView` 空态及「删除事项 / 重置服务可见性 / 恢复默认端点」`confirmationDialog`。
 - `T14`：更新 `NastartPlayerIntegrations` 至 6 款原生媒体库并清除「原生媒体库尚未接入」误导文案，tvOS `hasNativeLibrary` 补齐 `.emby`，`Localizable.strings` 补译 85+ 界面词条并回填此前缺失的 410 条键至 **`en` / `zh-Hans` 1871 == 1871 零缺口**；新增 `testWave3BIntegrationsAndLocalizationParity`。

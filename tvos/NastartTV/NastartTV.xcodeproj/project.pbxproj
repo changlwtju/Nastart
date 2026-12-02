@@ -92,6 +92,10 @@
 		"2151F6EEEB448FAFA182A83B" = { isa = PBXBuildFile; fileRef = "58589B594EB5FBF9C72EE55B"; };
 		"A011C0A011C0A011C0A011C0" = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
 		"B011C0B011C0B011C0B011C0" = { isa = PBXBuildFile; fileRef = "A011C0A011C0A011C0A011C0"; };
+		"A011C0A011C0A011C0A011C1" = { isa = PBXFileReference; lastKnownFileType = text.xml; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
+		"B011C0B011C0B011C0B011C1" = { isa = PBXBuildFile; fileRef = "A011C0A011C0A011C0A011C1"; };
+		"A011C0A011C0A011C0A011C2" = { isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "NastartTV.entitlements"; sourceTree = "<group>"; };
+		"A011C0A011C0A011C0A011C3" = { isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "NastartTV.Debug.entitlements"; sourceTree = "<group>"; };
 		"502473C5BF8E3E6EB2714B1B" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -306,6 +310,7 @@
 			"buildActionMask" = 2147483647;
 			"files" = (
 				"B011C0B011C0B011C0B011C0",
+				"B011C0B011C0B011C0B011C1",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -322,6 +327,7 @@
 				"SUPPORTED_PLATFORMS" = "appletvos appletvsimulator";
 				"DEVELOPMENT_TEAM" = "5436TB5498";
 				"CODE_SIGN_STYLE" = "Automatic";
+				"CODE_SIGN_ENTITLEMENTS" = "NastartTV.Debug.entitlements";
 				"SWIFT_OPTIMIZATION_LEVEL" = "-Onone";
 				"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "DEBUG";
 				"LD_RUNPATH_SEARCH_PATHS" = (
@@ -351,8 +357,9 @@
 				"SUPPORTED_PLATFORMS" = "appletvos appletvsimulator";
 				"DEVELOPMENT_TEAM" = "5436TB5498";
 				"CODE_SIGN_STYLE" = "Automatic";
+				"CODE_SIGN_ENTITLEMENTS" = "NastartTV.entitlements";
 				"SWIFT_OPTIMIZATION_LEVEL" = "-O";
-				"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "";
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS" = "NASTART_TV_ICLOUD";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -666,6 +673,9 @@
 			"isa" = "PBXGroup";
 			"children" = (
 				"A011C0A011C0A011C0A011C0",
+				"A011C0A011C0A011C0A011C1",
+				"A011C0A011C0A011C0A011C2",
+				"A011C0A011C0A011C0A011C3",
 				"5494262DC15AACDA8B53D907",
 				"3A70420C8C30B687D5A7E450",
 				"98C1F91E716CEFFAD6C8DC95",

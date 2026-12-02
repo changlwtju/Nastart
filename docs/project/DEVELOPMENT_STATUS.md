@@ -1,5 +1,8 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **T15 离线 Release 校验与配置收敛完成：tvOS `C-P1-06` CloudKit/Entitlements/PrivacyInfo 对齐，双端无签名 Release Archive 与全量 871+83 单测通过（待付费计划与真机窗口）**：
+- 已将 tvOS Release CloudKit 对齐共享容器 `iCloud.com.changliwen.nastart`、分离 `NastartTV.Debug.entitlements` / `NastartTV.entitlements`、补齐 `PrivacyInfo.xcprivacy` 与 `Info.plist`，验证双端无签名 Release Archive 编通、Debug 开关剥离、及全量 `NastartTests`（含 505 项 `PlaybackNextCoreTests`，871 执行 / 2 跳过 / 0 失败）与 `NastartTVTests`（83/83 0 失败）。详单见 [T15 离线 Release 报告](../archive/handoffs/2026-12/GEMINI-2026-12-02-T15-OFFLINE-RELEASE-READINESS.md)。当前仅剩需付费团队与物理真机解锁/归位解锁的在机验收与发布项。
+
 2026-12-02 **Phase 2 Wave 3B（`T13` + `T14`：三主题/对比度/确认收口与文案/多语言全对齐）20 处改动已验证并部署至 `iPad A16` 与 `Apple TV 4K`，Phase 2 全波次代码与离线校验收口（`iPhone 13` 未配对、`iPhone 18` 外出未动）**：
 - `NetworkMediaTests`（407 执行/6 跳过/0 失败）、`NastartTests`（跳过 `PlaybackNextCoreTests`，366 执行/1 跳过/0 失败，含 `testWave3BIntegrationsAndLocalizationParity`）与 `NastartTVTests`（83/0 失败）全通过；签名 `Nastart.app`（`e1d28936…`）与 `NastartTV.app`（`8415bc92…`）分别保留覆装 `iPad A16`（`29/29`）与 `Apple TV 4K`（`19/19`）并核验启动截屏；详情见 [Wave 3B 交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W3B-UI-LOCALIZATION.md)。下一步待 `iPhone 13` 配对补装实测与 `iPhone 18` 归位进入 Phase 3（`T15`）。
 
