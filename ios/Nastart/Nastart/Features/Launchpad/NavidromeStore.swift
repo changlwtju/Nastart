@@ -10,6 +10,8 @@ final class NavidromeStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var albumSort: SubsonicAlbumListType = .newest
     @Published private(set) var albums: [SubsonicAlbum] = []
+    @Published private(set) var hasMoreAlbums = false
+    @Published private(set) var isLoadingMoreAlbums = false
     @Published private(set) var artists: [SubsonicArtist] = []
     @Published private(set) var playlists: [SubsonicPlaylist] = []
     @Published var searchQuery = ""
@@ -107,6 +109,7 @@ final class NavidromeStore: ObservableObject {
         try? keychain.clearSubsonicSession(endpoint: endpoint)
         session = nil
         albums = []
+        hasMoreAlbums = false
         artists = []
         playlists = []
         searchResult = nil
@@ -123,12 +126,14 @@ final class NavidromeStore: ObservableObject {
         defer { isLoadingLibrary = false }
 
         do {
+            let pageSize = 100
             let client = try makeClient()
-            async let albumsTask = client.albums(session, type: albumSort, size: 60, offset: 0)
+            async let albumsTask = client.albums(session, type: albumSort, size: pageSize, offset: 0)
             async let artistsTask = client.artists(session)
             async let playlistsTask = client.playlists(session)
             let (fetchedAlbums, fetchedArtists, fetchedPlaylists) = try await (albumsTask, artistsTask, playlistsTask)
             albums = fetchedAlbums
+            hasMoreAlbums = fetchedAlbums.count >= pageSize
             artists = fetchedArtists
             playlists = fetchedPlaylists
         } catch let subsonic as SubsonicError {
@@ -150,8 +155,28 @@ final class NavidromeStore: ObservableObject {
         defer { isLoadingLibrary = false }
 
         do {
+            let pageSize = 100
             let client = try makeClient()
-            albums = try await client.albums(session, type: type, size: 60, offset: 0)
+            let fetched = try await client.albums(session, type: type, size: pageSize, offset: 0)
+            albums = fetched
+            hasMoreAlbums = fetched.count >= pageSize
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadMoreAlbums() async {
+        guard let session, hasMoreAlbums, !isLoadingMoreAlbums else { return }
+        isLoadingMoreAlbums = true
+        defer { isLoadingMoreAlbums = false }
+        let pageSize = 100
+        do {
+            let client = try makeClient()
+            let next = try await client.albums(session, type: albumSort, size: pageSize, offset: albums.count)
+            var seen = Set(albums.map(\.id))
+            let added = next.filter { seen.insert($0.id).inserted }
+            albums.append(contentsOf: added)
+            hasMoreAlbums = next.count >= pageSize && !added.isEmpty
         } catch {
             errorMessage = error.localizedDescription
         }

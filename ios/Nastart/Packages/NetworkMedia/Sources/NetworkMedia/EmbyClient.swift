@@ -221,7 +221,7 @@ public struct EmbyClient: Sendable {
     }
 
     public func items(_ session: EmbySession, parentID: String? = nil, start: Int = 0,
-                      limit: Int = 48, resuming: Bool = false) async throws -> Page {
+                      limit: Int = 48, resuming: Bool = false, searchTerm: String? = nil) async throws -> Page {
         try validate(session)
         if let parentID { try Self.validate(id: parentID) }
         var query: [URLQueryItem] = [
@@ -238,6 +238,12 @@ public struct EmbyClient: Sendable {
         if resuming {
             query += [.init(name: "Recursive", value: "true"), .init(name: "Filters", value: "IsResumable"),
                       .init(name: "MediaTypes", value: "Video")]
+        } else if let searchTerm = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines), !searchTerm.isEmpty {
+            query += [
+                .init(name: "Recursive", value: "true"),
+                .init(name: "SearchTerm", value: searchTerm),
+                .init(name: "IncludeItemTypes", value: "Movie,Series,Episode,Video")
+            ]
         }
         return try await decode(["Users", session.userID, "Items"], query: query, session: session)
     }

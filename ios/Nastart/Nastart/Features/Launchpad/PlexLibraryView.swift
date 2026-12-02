@@ -327,7 +327,9 @@ private struct PlexChildrenView: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var children: [PlexMediaItem] = []
-    @State private var isLoading = true
+    @State private var nextOffset = 0
+    @State private var hasMore = true
+    @State private var isLoading = false
     @State private var errorText: String?
 
     var body: some View {
@@ -348,6 +350,9 @@ private struct PlexChildrenView: View {
                         ProgressView()
                     } else if let errorText {
                         Text(errorText).foregroundStyle(.secondary)
+                        Button("action.refresh") { Task { await loadPage() } }
+                    } else if hasMore {
+                        Button("加载更多") { Task { await loadPage() } }
                     } else if children.isEmpty {
                         Text("暂无剧集").foregroundStyle(.secondary)
                     }
@@ -360,20 +365,36 @@ private struct PlexChildrenView: View {
         .nastartPageTheme()
         .navigationTitle(parent.title)
         .task(id: parent.ratingKey) {
-            isLoading = true
-            errorText = nil
-            do {
-                children = try await store.children(ratingKey: parent.ratingKey)
-            } catch {
+            children = []
+            nextOffset = 0
+            hasMore = true
+            await loadPage()
+        }
+    }
+
+    private func loadPage() async {
+        guard !isLoading, hasMore else { return }
+        isLoading = true
+        errorText = nil
+        defer { isLoading = false }
+        do {
+            let page = try await store.childrenPage(ratingKey: parent.ratingKey, start: nextOffset)
+            try Task.checkCancellation()
+            var seen = Set(children.map(\.id))
+            children += page.items.filter { seen.insert($0.id).inserted }
+            nextOffset += page.items.count
+            hasMore = !page.items.isEmpty && nextOffset < page.totalSize
+        } catch {
+            if !Task.isCancelled {
                 errorText = error.localizedDescription
             }
-            isLoading = false
         }
     }
 }
 
 private struct PlexItemLink: View {
     @ObservedObject var store: PlexStore
+    @ObservedObject private var resume = LocalPlaybackResumeStore.shared
     let item: PlexMediaItem
 
     var body: some View {
@@ -429,6 +450,7 @@ private struct PlexArtwork: View {
 
 private struct PlexDetailView: View {
     @ObservedObject var store: PlexStore
+    @ObservedObject private var resume = LocalPlaybackResumeStore.shared
     let item: PlexMediaItem
     @State private var detail: PlexMediaItem?
     @State private var player: GreenfieldPlaybackLaunchRequest?

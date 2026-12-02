@@ -304,6 +304,22 @@ struct NavidromeLibraryView: View {
                         .padding(.vertical, 2)
                     }
                 }
+                if store.hasMoreAlbums {
+                    Button {
+                        Task { await store.loadMoreAlbums() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if store.isLoadingMoreAlbums {
+                                ProgressView()
+                            } else {
+                                Text("加载更多专辑")
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(store.isLoadingMoreAlbums)
+                }
             }
         }
         .nastartListSection()

@@ -172,4 +172,80 @@ final class PlexClientTests: XCTestCase {
         XCTAssertEqual(reqs.last?.url?.path, "/:/timeline")
         XCTAssertEqual(reqs.last?.value(forHTTPHeaderField: "X-Plex-Token"), "srv-tok")
     }
+
+    func testResumePositionRespectsTimestampsAndChildrenPageUsesContainerWindow() async throws {
+        let newerServer = PlexMediaItem(
+            ratingKey: "1",
+            key: "/library/metadata/1",
+            type: "movie",
+            title: "Movie",
+            durationMs: 1_000_000,
+            viewOffsetMs: 420_000,
+            viewCount: 0,
+            lastViewedAt: 1_700_000_200
+        )
+        XCTAssertEqual(
+            PlexResumePosition.seconds(
+                for: newerServer,
+                localPosition: 90,
+                localUpdatedAt: Date(timeIntervalSince1970: 1_700_000_100)
+            ),
+            420
+        )
+        XCTAssertEqual(
+            PlexResumePosition.seconds(
+                for: newerServer,
+                localPosition: 90,
+                localUpdatedAt: Date(timeIntervalSince1970: 1_700_000_300)
+            ),
+            90
+        )
+
+        let finishedOnOtherDevice = PlexMediaItem(
+            ratingKey: "2",
+            key: "/library/metadata/2",
+            type: "episode",
+            title: "Episode",
+            durationMs: 1_000_000,
+            viewOffsetMs: 0,
+            viewCount: 1,
+            lastViewedAt: 1_700_000_200
+        )
+        XCTAssertNil(
+            PlexResumePosition.seconds(
+                for: finishedOnOtherDevice,
+                localPosition: 200,
+                localUpdatedAt: Date(timeIntervalSince1970: 1_700_000_100)
+            )
+        )
+
+        let transport = MockTransport([
+            try json([
+                "MediaContainer": [
+                    "totalSize": 120,
+                    "Metadata": [[
+                        "ratingKey": "61",
+                        "key": "/library/metadata/61",
+                        "type": "episode",
+                        "title": "Ep 61"
+                    ]]
+                ]
+            ])
+        ])
+        let client = try PlexClient(endpoint: endpoint) { req, lim in await transport.send(req, limit: lim) }
+        let session = PlexServerSession(
+            endpoint: endpoint,
+            serverID: "srv",
+            serverName: "Plex",
+            token: "tok",
+            clientIdentifier: "dev"
+        )
+        let page = try await client.childrenPage(session, ratingKey: "10", start: 60, size: 60)
+        XCTAssertEqual(page.totalSize, 120)
+        XCTAssertEqual(page.items.first?.ratingKey, "61")
+        let req = await transport.requests.last
+        let queryItems = URLComponents(url: try XCTUnwrap(req?.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(queryItems.first { $0.name == "X-Plex-Container-Start" }?.value, "60")
+        XCTAssertEqual(queryItems.first { $0.name == "X-Plex-Container-Size" }?.value, "60")
+    }
 }

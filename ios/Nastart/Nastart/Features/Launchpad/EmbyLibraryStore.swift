@@ -7,6 +7,9 @@ final class EmbyLibraryStore: ObservableObject {
     @Published private(set) var session: EmbySession?
     @Published private(set) var libraries: [EmbyMediaEntry] = []
     @Published private(set) var resumeItems: [EmbyMediaEntry] = []
+    @Published var searchQuery = ""
+    @Published private(set) var searchResults: [EmbyMediaEntry] = []
+    @Published private(set) var isSearching = false
     @Published private(set) var isLoading = false
     @Published private(set) var errorKey: String?
     private let endpoint: URL
@@ -92,6 +95,25 @@ final class EmbyLibraryStore: ObservableObject {
 
     func items(in parentID: String, start: Int) async throws -> EmbyClient.Page {
         try await withSession { try await $0.items($1, parentID: parentID, start: start) }
+    }
+
+    func runSearch() async {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResults = []
+            return
+        }
+        isSearching = true
+        errorKey = nil
+        defer { isSearching = false }
+        do {
+            let page = try await withSession { try await $0.items($1, limit: 60, searchTerm: trimmed) }
+            searchResults = page.Items.filter { $0.isFolder || $0.isVideo }
+        } catch let failure as EmbyClient.Failure {
+            if !Task.isCancelled { errorKey = Self.message(for: failure) }
+        } catch {
+            if !Task.isCancelled { errorKey = Self.message(for: error) }
+        }
     }
 
     func detail(_ item: EmbyMediaEntry) async throws -> EmbyMediaEntry {
@@ -233,6 +255,8 @@ final class EmbyLibraryStore: ObservableObject {
         activeClient = nil
         libraries = []
         resumeItems = []
+        searchResults = []
+        searchQuery = ""
     }
 
     private func connected() throws -> (EmbyClient, EmbySession) {

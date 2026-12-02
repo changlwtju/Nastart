@@ -6477,6 +6477,7 @@ private enum JellyfinEntryKind: String {
     case movie
     case series
     case episode
+    case musicAlbum
     case audio
     case video
     case unknown
@@ -7703,6 +7704,12 @@ private final class JellyfinLibraryStore: ObservableObject {
                 if left.1 != right.1 { return left.1 < right.1 }
                 return left.2.localizedStandardCompare(right.2) == .orderedAscending
             }
+        registerFavoriteState(from: items)
+        return items
+    }
+
+    func loadAlbumTracks(albumID: String) async throws -> [JellyfinMediaEntry] {
+        let items = try await loadItems(parentID: albumID, kinds: [.audio], limit: 500)
         registerFavoriteState(from: items)
         return items
     }
@@ -10821,7 +10828,8 @@ private final class JellyfinLibraryStore: ObservableObject {
         case .movie: kind = .movie
         case .series: kind = .series
         case .episode: kind = .episode
-        case .audio, .musicAlbum: kind = .audio
+        case .musicAlbum: kind = .musicAlbum
+        case .audio: kind = .audio
         case .video, .musicVideo: kind = .video
         default: kind = .unknown
         }
@@ -12087,9 +12095,88 @@ private struct JellyfinMediaRouteView: View {
     var body: some View {
         if item.kind == .series {
             JellyfinSeriesView(store: store, series: item)
+        } else if item.kind == .musicAlbum {
+            JellyfinMusicAlbumView(store: store, album: item)
         } else {
             JellyfinMediaDetailView(store: store, item: item)
         }
+    }
+}
+
+private struct JellyfinMusicAlbumView: View {
+    @ObservedObject var store: JellyfinLibraryStore
+    let album: JellyfinMediaEntry
+    @State private var tracks: [JellyfinMediaEntry] = []
+    @State private var isLoading = true
+    @State private var failed = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let contentWidth = min(max(proxy.size.width - 36, 0), 820)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    JellyfinDetailHeader(store: store, item: album)
+
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        JellyfinMetadataStrip(item: album)
+
+                        MediaLibraryContent(
+                            isLoading: isLoading,
+                            hasContent: !tracks.isEmpty,
+                            failure: failed ? Text("jellyfin.episodes.load_failed") : nil,
+                            failureTitle: Text("jellyfin.episodes.load_incomplete"),
+                            accent: AppTheme.accent,
+                            messageIdentifier: "jellyfin.album.error"
+                        ) {
+                            if tracks.isEmpty {
+                                NastartEmptyStateCard(
+                                    symbol: "music.note",
+                                    title: "暂无曲目",
+                                    message: "此音乐专辑暂无可读取的音频文件"
+                                )
+                            } else {
+                                ForEach(tracks) { track in
+                                    NavigationLink {
+                                        JellyfinMediaDetailView(store: store, item: track)
+                                    } label: {
+                                        JellyfinEpisodeRow(store: store, episode: track)
+                                    }
+                                    .buttonStyle(.plain)
+                                    if track.id != tracks.last?.id {
+                                        Divider()
+                                    }
+                                }
+                            }
+                        } recovery: {
+                            Button("action.retry") { Task { await loadTracks() } }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                    .frame(width: contentWidth, alignment: .leading)
+                    .padding(.top, 22)
+                    .padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .background { NastartThemeBackground() }
+        .nastartPageTheme()
+        .navigationTitle(album.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: album.id) { await loadTracks() }
+    }
+
+    private func loadTracks() async {
+        isLoading = true
+        failed = false
+        do {
+            tracks = try await store.loadAlbumTracks(albumID: album.id)
+        } catch {
+            failed = true
+        }
+        isLoading = false
     }
 }
 

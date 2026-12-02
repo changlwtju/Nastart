@@ -41,6 +41,11 @@ final class AudioStationStore: ObservableObject {
     @Published private(set) var playlists: [AudioStationPlaylist] = []
     @Published private(set) var folderBreadcrumbs: [AudioStationFolderEntry] = []
     @Published private(set) var folderEntries: [AudioStationFolderEntry] = []
+    @Published private(set) var hasMoreActiveTab = false
+    @Published private(set) var isLoadingMore = false
+
+    private static let pageSize = 200
+    private static let maxCollectionPages = 20
 
     let initialServer: URL?
     let allowsSelfSignedCertificates: Bool
@@ -121,6 +126,8 @@ final class AudioStationStore: ObservableObject {
         playlists = []
         folderEntries = []
         folderBreadcrumbs = []
+        hasMoreActiveTab = false
+        isLoadingMore = false
         errorMessage = nil
     }
 
@@ -134,21 +141,78 @@ final class AudioStationStore: ObservableObject {
         guard let session else { return }
         isLoadingContent = true
         errorMessage = nil
+        hasMoreActiveTab = false
         defer { isLoadingContent = false }
         let client = makeClient(for: session.baseURL, dsmSession: nil)
         let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pageSize = Self.pageSize
         do {
             switch selectedTab {
             case .albums:
-                albums = try await client.albums(session, keyword: keyword.isEmpty ? nil : keyword)
+                let page = try await client.albums(session, offset: 0, limit: pageSize, keyword: keyword.isEmpty ? nil : keyword)
+                albums = page
+                hasMoreActiveTab = page.count >= pageSize
             case .songs:
-                songs = try await client.songs(session, keyword: keyword.isEmpty ? nil : keyword)
+                let page = try await client.songs(session, offset: 0, limit: pageSize, keyword: keyword.isEmpty ? nil : keyword)
+                songs = page
+                hasMoreActiveTab = page.count >= pageSize
             case .artists:
-                artists = try await client.artists(session, keyword: keyword.isEmpty ? nil : keyword)
+                let page = try await client.artists(session, offset: 0, limit: pageSize, keyword: keyword.isEmpty ? nil : keyword)
+                artists = page
+                hasMoreActiveTab = page.count >= pageSize
             case .folders:
-                folderEntries = try await client.folders(session, id: folderBreadcrumbs.last?.id)
+                let page = try await client.folders(session, id: folderBreadcrumbs.last?.id, offset: 0, limit: pageSize)
+                folderEntries = page
+                hasMoreActiveTab = page.count >= pageSize
             case .playlists:
-                playlists = try await client.playlists(session)
+                let page = try await client.playlists(session, offset: 0, limit: pageSize)
+                playlists = page
+                hasMoreActiveTab = page.count >= pageSize
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadMoreActiveTab() async {
+        guard let session, hasMoreActiveTab, !isLoadingMore else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        let client = makeClient(for: session.baseURL, dsmSession: nil)
+        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pageSize = Self.pageSize
+        do {
+            switch selectedTab {
+            case .albums:
+                let page = try await client.albums(session, offset: albums.count, limit: pageSize, keyword: keyword.isEmpty ? nil : keyword)
+                let seen = Set(albums.map(\.id))
+                let added = page.filter { !seen.contains($0.id) }
+                albums.append(contentsOf: added)
+                hasMoreActiveTab = page.count >= pageSize && !added.isEmpty
+            case .songs:
+                let page = try await client.songs(session, offset: songs.count, limit: pageSize, keyword: keyword.isEmpty ? nil : keyword)
+                let seen = Set(songs.map(\.id))
+                let added = page.filter { !seen.contains($0.id) }
+                songs.append(contentsOf: added)
+                hasMoreActiveTab = page.count >= pageSize && !added.isEmpty
+            case .artists:
+                let page = try await client.artists(session, offset: artists.count, limit: pageSize, keyword: keyword.isEmpty ? nil : keyword)
+                let seen = Set(artists.map(\.id))
+                let added = page.filter { !seen.contains($0.id) }
+                artists.append(contentsOf: added)
+                hasMoreActiveTab = page.count >= pageSize && !added.isEmpty
+            case .folders:
+                let page = try await client.folders(session, id: folderBreadcrumbs.last?.id, offset: folderEntries.count, limit: pageSize)
+                let seen = Set(folderEntries.map(\.id))
+                let added = page.filter { !seen.contains($0.id) }
+                folderEntries.append(contentsOf: added)
+                hasMoreActiveTab = page.count >= pageSize && !added.isEmpty
+            case .playlists:
+                let page = try await client.playlists(session, offset: playlists.count, limit: pageSize)
+                let seen = Set(playlists.map(\.id))
+                let added = page.filter { !seen.contains($0.id) }
+                playlists.append(contentsOf: added)
+                hasMoreActiveTab = page.count >= pageSize && !added.isEmpty
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -170,16 +234,34 @@ final class AudioStationStore: ObservableObject {
         await loadActiveTab()
     }
 
+    private func loadAllSongs(_ fetchPage: (Int, Int) async throws -> [AudioStationSong]) async throws -> [AudioStationSong] {
+        var collected: [AudioStationSong] = []
+        var seen = Set<String>()
+        var offset = 0
+        for _ in 0..<Self.maxCollectionPages {
+            let page = try await fetchPage(offset, Self.pageSize)
+            let added = page.filter { seen.insert($0.id).inserted }
+            collected.append(contentsOf: added)
+            if page.count < Self.pageSize || added.isEmpty { break }
+            offset += page.count
+        }
+        return collected
+    }
+
     func loadAlbumSongs(_ album: AudioStationAlbum) async throws -> [AudioStationSong] {
         guard let session else { return [] }
         let client = makeClient(for: session.baseURL, dsmSession: nil)
-        return try await client.songs(session, album: album.name, albumArtist: album.albumArtist)
+        return try await loadAllSongs { offset, limit in
+            try await client.songs(session, offset: offset, limit: limit, album: album.name, albumArtist: album.albumArtist)
+        }
     }
 
     func loadArtistSongs(_ artist: AudioStationArtist) async throws -> [AudioStationSong] {
         guard let session else { return [] }
         let client = makeClient(for: session.baseURL, dsmSession: nil)
-        return try await client.songs(session, artist: artist.name)
+        return try await loadAllSongs { offset, limit in
+            try await client.songs(session, offset: offset, limit: limit, artist: artist.name)
+        }
     }
 
     func loadPlaylistSongs(_ playlist: AudioStationPlaylist) async throws -> [AudioStationSong] {
@@ -470,6 +552,25 @@ struct AudioStationLibraryView: View {
                 case .playlists:
                     playlistsSection(session: session)
                 }
+                if store.hasMoreActiveTab {
+                    Section {
+                        Button {
+                            Task { await store.loadMoreActiveTab() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if store.isLoadingMore {
+                                    ProgressView()
+                                } else {
+                                    Text("加载更多")
+                                }
+                                Spacer()
+                            }
+                        }
+                        .disabled(store.isLoadingMore)
+                    }
+                    .nastartListSection()
+                }
             }
         }
         .nastartReadableWidth()
@@ -585,6 +686,22 @@ struct AudioStationLibraryView: View {
         .nastartListSection()
     }
 
+    private var filteredFolderEntries: [AudioStationFolderEntry] {
+        let query = store.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.folderEntries }
+        return store.folderEntries.filter { entry in
+            entry.name.localizedCaseInsensitiveContains(query)
+                || (entry.song?.title.localizedCaseInsensitiveContains(query) == true)
+                || (entry.song?.artist?.localizedCaseInsensitiveContains(query) == true)
+        }
+    }
+
+    private var filteredPlaylists: [AudioStationPlaylist] {
+        let query = store.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.playlists }
+        return store.playlists.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
     @ViewBuilder
     private func foldersSection(session: AudioStationSession) -> some View {
         Section {
@@ -609,15 +726,17 @@ struct AudioStationLibraryView: View {
                     }
                 }
             }
-            if store.folderEntries.isEmpty && !store.isLoadingContent {
+            if filteredFolderEntries.isEmpty && !store.isLoadingContent {
                 NastartEmptyStateCard(
                     symbol: "folder",
-                    title: "目录为空",
-                    message: "当前文件夹暂无音频或子目录"
+                    title: store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "目录为空" : "暂无匹配项",
+                    message: store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "当前文件夹暂无音频或子目录"
+                        : "请调整搜索关键词或清空搜索后重试"
                 )
             } else {
-                let folderSongs = store.folderEntries.compactMap(\.song)
-                ForEach(store.folderEntries) { entry in
+                let folderSongs = filteredFolderEntries.compactMap(\.song)
+                ForEach(filteredFolderEntries) { entry in
                     if entry.isFolder {
                         Button {
                             Task { await store.openFolder(entry) }
@@ -681,15 +800,15 @@ struct AudioStationLibraryView: View {
 
     @ViewBuilder
     private func playlistsSection(session: AudioStationSession) -> some View {
-        Section("播放列表（\(store.playlists.count)）") {
-            if store.playlists.isEmpty && !store.isLoadingContent {
+        Section("播放列表（\(filteredPlaylists.count)）") {
+            if filteredPlaylists.isEmpty && !store.isLoadingContent {
                 NastartEmptyStateCard(
                     symbol: "music.note.list",
-                    title: "暂无播放列表",
-                    message: "在群晖 Audio Station 创建播放列表后将显示在这里"
+                    title: store.playlists.isEmpty ? "暂无播放列表" : "暂无匹配播放列表",
+                    message: store.playlists.isEmpty ? "在群晖 Audio Station 创建播放列表后将显示在这里" : "请调整搜索关键词或清空搜索"
                 )
             } else {
-                ForEach(store.playlists) { playlist in
+                ForEach(filteredPlaylists) { playlist in
                     NavigationLink {
                         AudioStationTrackCollectionView(
                             title: playlist.name,
@@ -868,9 +987,20 @@ private struct AudioStationTrackCollectionView: View {
     let onLaunchPlayback: (AudioStationSong, [AudioStationSong], Bool) -> Void
 
     @State private var songs: [AudioStationSong] = []
+    @State private var searchQuery = ""
     @State private var loading = true
     @State private var errorMessage: String?
     @State private var pendingPlayContext: AudioStationPendingSongSelection?
+
+    private var visibleSongs: [AudioStationSong] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return songs }
+        return songs.filter {
+            $0.title.localizedCaseInsensitiveContains(trimmed)
+                || ($0.artist?.localizedCaseInsensitiveContains(trimmed) == true)
+                || ($0.album?.localizedCaseInsensitiveContains(trimmed) == true)
+        }
+    }
 
     var body: some View {
         List {
@@ -884,19 +1014,19 @@ private struct AudioStationTrackCollectionView: View {
                     .foregroundStyle(.orange)
                     .nastartListSection()
             } else {
-                if let first = songs.first {
+                if let first = visibleSongs.first {
                     Section {
                         Button {
-                            onLaunchPlayback(first, songs, true)
+                            onLaunchPlayback(first, visibleSongs, true)
                         } label: {
-                            Label("播放全部（\(songs.count) 首） · \(store.effectiveDeliveryMode.badgeText)", systemImage: "play.fill")
+                            Label("播放全部（\(visibleSongs.count) 首） · \(store.effectiveDeliveryMode.badgeText)", systemImage: "play.fill")
                                 .foregroundStyle(AppTheme.accent)
                         }
                     }
                     .nastartListSection()
                 }
                 Section {
-                    ForEach(songs) { song in
+                    ForEach(visibleSongs) { song in
                         Button {
                             handleTrackTap(song)
                         } label: {
@@ -931,6 +1061,7 @@ private struct AudioStationTrackCollectionView: View {
         .nastartReadableWidth()
         .nastartPageTheme()
         .navigationTitle(title)
+        .searchable(text: $searchQuery, prompt: "搜索曲目或艺术家")
         .task {
             loading = true
             errorMessage = nil

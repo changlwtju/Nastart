@@ -199,4 +199,24 @@ final class EmbyClientTests: XCTestCase {
         XCTAssertNil(conflict.nativeEndpoint(for: saved))
         XCTAssertEqual(EmbyClient.endpoints(startingAt: endpoint), [endpoint])
     }
+
+    func testItemsPassesSearchTermRecursiveAndVideoItemTypes() async throws {
+        let pageJSON = #"{"Items":[],"TotalRecordCount":0}"#
+        let transport = Transport([pageJSON])
+        let client = try client(transport)
+        let session = EmbySession(
+            endpoint: endpoint,
+            serverID: "s",
+            userID: "user-1",
+            username: "Viewer",
+            token: "tok",
+            authorization: .apiKey
+        )
+        _ = try await client.items(session, limit: 60, searchTerm: "盗梦空间")
+        let req = await transport.requests.last
+        let items = URLComponents(url: try XCTUnwrap(req?.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items.first { $0.name == "SearchTerm" }?.value, "盗梦空间")
+        XCTAssertEqual(items.first { $0.name == "Recursive" }?.value, "true")
+        XCTAssertEqual(items.first { $0.name == "IncludeItemTypes" }?.value, "Movie,Series,Episode,Video")
+    }
 }

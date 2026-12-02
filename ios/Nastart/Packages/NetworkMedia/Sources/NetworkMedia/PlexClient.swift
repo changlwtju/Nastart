@@ -228,6 +228,9 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
     public let art: String?
     public let durationMs: Int?
     public let viewOffsetMs: Int?
+    public let viewCount: Int?
+    public let lastViewedAt: Int?
+    public let updatedAt: Int?
     public let media: [PlexMedia]
 
     public var id: String { ratingKey }
@@ -247,6 +250,9 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         art: String? = nil,
         durationMs: Int? = nil,
         viewOffsetMs: Int? = nil,
+        viewCount: Int? = nil,
+        lastViewedAt: Int? = nil,
+        updatedAt: Int? = nil,
         media: [PlexMedia] = []
     ) {
         self.ratingKey = ratingKey
@@ -263,6 +269,9 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         self.art = art
         self.durationMs = durationMs
         self.viewOffsetMs = viewOffsetMs
+        self.viewCount = viewCount
+        self.lastViewedAt = lastViewedAt
+        self.updatedAt = updatedAt
         self.media = media
     }
 
@@ -286,6 +295,11 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         return sec
     }
 
+    public var serverResumeTimestamp: Date? {
+        guard let epoch = lastViewedAt ?? updatedAt, epoch > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(epoch))
+    }
+
     public var displaySubtitle: String? {
         if type.lowercased() == "episode" {
             var parts: [String] = []
@@ -303,6 +317,35 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
             parts.append(res.uppercased())
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+public enum PlexResumePosition {
+    public static func seconds(
+        for item: PlexMediaItem,
+        localPosition: Double?,
+        localUpdatedAt: Date?
+    ) -> Double? {
+        let serverResume = item.resumeSeconds
+        let duration = item.durationSeconds
+        let validLocal: Double? = {
+            guard let localPosition, localPosition.isFinite, localPosition >= 3 else { return nil }
+            if let duration, localPosition >= duration - 5 { return nil }
+            return localPosition
+        }()
+
+        if let serverUpdatedAt = item.serverResumeTimestamp {
+            if let localUpdatedAt, localUpdatedAt > serverUpdatedAt {
+                return validLocal ?? serverResume
+            }
+            if serverResume != nil {
+                return serverResume
+            }
+            if (item.viewCount ?? 0) > 0 && (item.viewOffsetMs ?? 0) == 0 {
+                return nil
+            }
+        }
+        return validLocal ?? serverResume
     }
 }
 
@@ -672,8 +715,25 @@ public struct PlexClient: Sendable {
     }
 
     public func children(_ session: PlexServerSession, ratingKey: String) async throws -> [PlexMediaItem] {
-        let container = try await decodeContainer(path: ["library", "metadata", ratingKey, "children"], session: session)
-        return (container.Metadata ?? []).map(\.asItem)
+        try await childrenPage(session, ratingKey: ratingKey, start: 0, size: 200).items
+    }
+
+    public func childrenPage(
+        _ session: PlexServerSession,
+        ratingKey: String,
+        start: Int = 0,
+        size: Int = 60
+    ) async throws -> (items: [PlexMediaItem], totalSize: Int) {
+        let container = try await decodeContainer(
+            path: ["library", "metadata", ratingKey, "children"],
+            query: [
+                URLQueryItem(name: "X-Plex-Container-Start", value: "\(max(0, start))"),
+                URLQueryItem(name: "X-Plex-Container-Size", value: "\(max(1, min(200, size)))")
+            ],
+            session: session
+        )
+        let list = (container.Metadata ?? []).map(\.asItem)
+        return (list, container.totalSize ?? list.count)
     }
 
     public func metadata(_ session: PlexServerSession, ratingKey: String) async throws -> PlexMediaItem {
@@ -966,6 +1026,9 @@ private struct PlexMetadataWire: Decodable {
     let art: String?
     let duration: Int?
     let viewOffset: Int?
+    let viewCount: Int?
+    let lastViewedAt: Int?
+    let updatedAt: Int?
     let Media: [PlexMediaWire]?
 
     var asItem: PlexMediaItem {
@@ -984,6 +1047,9 @@ private struct PlexMetadataWire: Decodable {
             art: art,
             durationMs: duration,
             viewOffsetMs: viewOffset,
+            viewCount: viewCount,
+            lastViewedAt: lastViewedAt,
+            updatedAt: updatedAt,
             media: (Media ?? []).map(\.asMedia)
         )
     }

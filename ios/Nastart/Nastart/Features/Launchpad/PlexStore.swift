@@ -277,6 +277,11 @@ final class PlexStore: ObservableObject {
         return try await activeClient.children(session, ratingKey: ratingKey)
     }
 
+    func childrenPage(ratingKey: String, start: Int = 0) async throws -> (items: [PlexMediaItem], totalSize: Int) {
+        guard let session, let activeClient else { throw PlexClientError.unauthorized }
+        return try await activeClient.childrenPage(session, ratingKey: ratingKey, start: start, size: 60)
+    }
+
     func detail(ratingKey: String) async throws -> PlexMediaItem {
         guard let session, let activeClient else { throw PlexClientError.unauthorized }
         return try await activeClient.metadata(session, ratingKey: ratingKey)
@@ -313,11 +318,11 @@ final class PlexStore: ObservableObject {
         guard let session else { return item.resumeSeconds }
         let key = resumeKey(item: item, session: session)
         let local = resumeStore.entry(for: key)
-        if let local, local.positionSeconds >= 3 {
-            if let dur = item.durationSeconds, local.positionSeconds >= dur - 5 { return nil }
-            return local.positionSeconds
-        }
-        return item.resumeSeconds
+        return PlexResumePosition.seconds(
+            for: item,
+            localPosition: local?.positionSeconds,
+            localUpdatedAt: local?.updatedAt
+        )
     }
 
     func playback(item: PlexMediaItem, fromBeginning: Bool, transcodeOnly: Bool = false) async throws -> MediaPlaybackRequest {

@@ -108,9 +108,44 @@ private struct EmbyLoginView: View {
 
 private struct EmbyCatalogView: View {
     @ObservedObject var store: EmbyLibraryStore
+    @State private var didSubmitSearch = false
 
     var body: some View {
         List {
+            Section {
+                HStack(spacing: 8) {
+                    TextField("搜索影片或剧集", text: $store.searchQuery)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            didSubmitSearch = true
+                            Task { await store.runSearch() }
+                        }
+                    Button("搜索") {
+                        didSubmitSearch = true
+                        Task { await store.runSearch() }
+                    }
+                    .disabled(store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isSearching)
+                }
+            }.nastartListSection()
+
+            if didSubmitSearch {
+                Section("搜索结果（\(store.searchResults.count)）") {
+                    if store.isSearching {
+                        ProgressView()
+                    } else if store.searchResults.isEmpty {
+                        Text("emby.empty").foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 12) {
+                                ForEach(store.searchResults) { item in
+                                    EmbyItemLink(store: store, item: item).frame(width: 108)
+                                }
+                            }
+                        }
+                    }
+                }.nastartListSection()
+            }
+
             Section("emby.libraries") {
                 if store.libraries.isEmpty {
                     Text("emby.empty").foregroundStyle(.secondary)
