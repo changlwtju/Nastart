@@ -1,5 +1,8 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **Apple TV Spotlight 轮播按钮重塑与启动台首页一体化重构上线（详单见 [TV Spotlight 与启动台一体化交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-SPOTLIGHT-AND-UNIFIED-LAUNCHPAD.md)）**：
+- 修正 Jellyfin 媒体库首页精选轮播卡违和按钮与多余小海报，重塑为统一 `56pt` 电影胶囊 + `56×56` 圆形毛玻璃切换钮；重构 `TVNASOverview` 将多块分散卡区与多个带折叠按钮的 `TVServiceGroup` 合一为「单控制台 + 内联遥测条 + 连续 3 列快捷服务宫格」，大幅减少遥控器方向键跨区操作，并已通过 `NastartTVTests` `84/84` + 离线 4 项 `NastartTVUITests` 回归及 `Appletv`（`f719c15e…` / `20 -> 20`）保数据部署。
+
 2026-12-02 **详情页 Hero 电影级动态海报重构与滑动流畅度修复已在四台真机同步上线（详单见 [Hero 动态海报与视差交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-HERO-MOTION-AND-PARALLAX.md)）**：
 - 修复 `NavigationStack` 入场抑制 `.repeatForever` 动画导致仅在播放退出后才生效的问题（改用 `.task(id: motionEnabled)` `60ms` 后启动），全面剔除 `.plusLighter` 扫光条、左下角小海报上下晃动与动态层 `.blur(...)` 离屏渲染卡顿源，并以 `.mediaDetailScrollContainer()` 在 iOS/iPadOS 详情页接入下拉弹性延伸缩放 + 上滑 `0.35x` 景深视差，实况片段防抖缩至 `300ms`、多剧照轮播提速至 `4.5s`/`5s`。
 - `NetworkMediaTests`（过滤子进程 HTTP 后 `370/6 skip/0 fail`）、`iPhone 17e` `NastartTests`（`366/1 skip/0 fail`）、`tvOS 27.2` `NastartTVTests` `84/84` + 离线 4 项 `NastartTVUITests` 均通过；签名包（iOS `652f8019…` / tvOS `7d29bf5f…`）已在 `常立文的iPad`、`iPhone 18 Pro Max`、`iPhone 13` 与 `Appletv` 全部保数据覆装并拉起，待用户现场观感与跟手度确认。

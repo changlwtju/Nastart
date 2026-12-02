@@ -440,6 +440,57 @@ struct TVTileStyle: ButtonStyle {
     }
 }
 
+struct TVSpotlightPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TVType.body.weight(.semibold))
+            .frame(minHeight: 56)
+            .padding(.horizontal, 28)
+            .foregroundStyle(
+                enabled
+                    ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white)
+                    : Color.secondary
+            )
+            .background(
+                enabled
+                    ? (focused ? Color.white : TVTheme.accent.opacity(0.90))
+                    : Color.gray.opacity(0.25),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(.white.opacity(focused ? 0.95 : 0.24), lineWidth: focused ? 3 : 1)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+            .shadow(color: .black.opacity(focused ? 0.36 : 0.18), radius: 14, y: 6)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+struct TVSpotlightCircleButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TVType.body.weight(.semibold))
+            .frame(width: 56, height: 56)
+            .foregroundStyle(focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white)
+            .background(focused ? Color.white : Color.white.opacity(0.16), in: Circle())
+            .overlay(
+                Circle().stroke(.white.opacity(focused ? 0.95 : 0.26), lineWidth: focused ? 3 : 1)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.07 : 1)
+            .shadow(color: .black.opacity(focused ? 0.32 : 0.14), radius: 10, y: 4)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
 struct TVHeroSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
@@ -1003,104 +1054,94 @@ private struct TVJellyfinSpotlightCarousel: View {
                 isPlayingLive: $isPlayingLiveTrailer
             )
             LinearGradient(
-                colors: [.black.opacity(0.40), .black.opacity(0.64), .black.opacity(0.88)],
+                colors: [.black.opacity(0.18), .black.opacity(0.56), .black.opacity(0.90)],
                 startPoint: .top,
                 endPoint: .bottom
             )
             LinearGradient(
-                colors: [.black.opacity(0.84), .black.opacity(0.56), .black.opacity(0.28)],
+                colors: [.black.opacity(0.86), .black.opacity(0.54), .black.opacity(0.20)],
                 startPoint: .leading,
                 endPoint: .trailing
             )
 
-            HStack(alignment: .center, spacing: 36) {
-                AsyncImage(url: client.imageURL(item.posterID, width: 540)) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.white.opacity(0.08)
-                }
-                .frame(width: 190, height: 285)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(.white.opacity(0.28), lineWidth: 0.75)
-                )
-                .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 12) {
-                        Text(item.resumeSeconds > 0 ? "继续观看 · 实况精选" : "实况推荐")
-                            .font(TVType.micro.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(TVTheme.accent.opacity(0.88), in: Capsule())
-                        if isPlayingLiveTrailer {
-                            HStack(spacing: 6) {
-                                Circle().fill(Color.orange).frame(width: 7, height: 7)
-                                Text(previewSource?.kind == .highlightClip ? "实况片花" : "实况预告")
-                            }
-                            .font(TVType.micro.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.black.opacity(0.45), in: Capsule())
-                        }
-                    }
-
-                    Text(item.Name)
-                        .font(TVType.hero)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Text(item.resumeSeconds > 0 ? "继续观看" : "精选推荐")
+                        .font(TVType.micro.weight(.semibold))
                         .foregroundStyle(.white)
-                        .lineLimit(2)
-
-                    MediaDetailFacts(.init(
-                        rating: item.CommunityRating,
-                        officialRating: item.OfficialRating,
-                        duration: item.duration,
-                        video: item.videoDescription,
-                        audio: item.audioDescription,
-                        date: item.ProductionYear.map(String.init),
-                        genres: Array((item.Genres ?? []).prefix(3))
-                    ))
-                    .foregroundStyle(.white.opacity(0.86))
-
-                    if let overview = MediaDetailSummary.normalized(item.Overview) {
-                        Text(overview)
-                            .font(TVType.body)
-                            .foregroundStyle(Color(white: 0.90))
-                            .lineLimit(2)
-                            .lineSpacing(4)
-                    }
-
-                    HStack(spacing: 16) {
-                        NavigationLink {
-                            TVDetailView(client: client, initialItem: item)
-                        } label: {
-                            Label(item.resumeSeconds > 0 ? "继续或查看详情" : "查看详情", systemImage: "play.circle.fill")
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(TVTheme.accent.opacity(0.90), in: Capsule())
+                    if isPlayingLiveTrailer {
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.orange).frame(width: 7, height: 7)
+                            Text(previewSource?.kind == .highlightClip ? "实况片花" : "实况预告")
                         }
-                        .buttonStyle(NastartMediaActionButtonStyle())
-                        .focused($isSpotlightFocused)
-                        .accessibilityIdentifier("tv.media.spotlight.open")
-
-                        if items.count > 1 {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.45)) {
-                                    selection = (selection + 1) % items.count
-                                }
-                            } label: {
-                                Label("下一部（\(selection + 1)/\(items.count)）", systemImage: "chevron.right")
-                            }
-                            .buttonStyle(TVHeroSecondaryButtonStyle())
-                            .focused($isSpotlightFocused)
-                            .accessibilityIdentifier("tv.media.spotlight.next")
-                        }
+                        .font(TVType.micro.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.45), in: Capsule())
                     }
-                    .padding(.top, 4)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(item.Name)
+                    .font(TVType.hero)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+
+                MediaDetailFacts(.init(
+                    rating: item.CommunityRating,
+                    officialRating: item.OfficialRating,
+                    duration: item.duration,
+                    video: item.videoDescription,
+                    audio: item.audioDescription,
+                    date: item.ProductionYear.map(String.init),
+                    genres: Array((item.Genres ?? []).prefix(3))
+                ))
+                .foregroundStyle(.white.opacity(0.86))
+
+                if let overview = MediaDetailSummary.normalized(item.Overview) {
+                    Text(overview)
+                        .font(TVType.body)
+                        .foregroundStyle(Color(white: 0.90))
+                        .lineLimit(2)
+                        .lineSpacing(4)
+                        .frame(maxWidth: 920, alignment: .leading)
+                }
+
+                HStack(spacing: 16) {
+                    NavigationLink {
+                        TVDetailView(client: client, initialItem: item)
+                    } label: {
+                        Label(
+                            item.resumeSeconds > 0 ? "继续观看" : "立即查看",
+                            systemImage: item.resumeSeconds > 0 ? "play.fill" : "chevron.forward.circle"
+                        )
+                    }
+                    .buttonStyle(TVSpotlightPrimaryButtonStyle())
+                    .focused($isSpotlightFocused)
+                    .accessibilityIdentifier("tv.media.spotlight.open")
+
+                    if items.count > 1 {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.45)) {
+                                selection = (selection + 1) % items.count
+                            }
+                        } label: {
+                            Image(systemName: "chevron.forward")
+                        }
+                        .buttonStyle(TVSpotlightCircleButtonStyle())
+                        .focused($isSpotlightFocused)
+                        .accessibilityLabel("下一部（\(selection + 1)/\(items.count)）")
+                        .accessibilityIdentifier("tv.media.spotlight.next")
+                    }
+                }
+                .padding(.top, 6)
             }
-            .padding(.horizontal, 44)
-            .padding(.vertical, 34)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 52)
+            .padding(.vertical, 40)
         }
         .frame(height: 450)
         .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))

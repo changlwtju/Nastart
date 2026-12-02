@@ -1099,123 +1099,148 @@ struct TVNASOverview: View {
     @State private var openJellyfin = false
     @State private var initialJFServer: URL?
     @State private var serviceDetail: TVDiscoveredService?
+    @State private var showingServiceDetail = false
     @State private var status = TVNASStatusSnapshot()
     @State private var sharedFolderCount: Int?
     @State private var movieCount: Int?
     @State private var error: String?
     @State private var loading = true
     @State private var refresh = UUID()
+    @AppStorage("appearance.showServiceStatus") private var showServiceStatus = true
+    @AppStorage("appearance.card.showSubtitle") private var showCardSubtitle = false
+    private var orderedVisibleServices: [TVDiscoveredService] {
+        let rank = Dictionary(uniqueKeysWithValues: TVServiceCategory.allCases.enumerated().map { ($0.element, $0.offset) })
+        return visibleServices.sorted {
+            let lhsRank = rank[$0.category] ?? 99
+            let rhsRank = rank[$1.category] ?? 99
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
     var body: some View {
         Group {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
-                    summary
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 22)
-                        .background {
-                            if theme == "glassDeck" {
-                                RoundedRectangle(cornerRadius: TVLayout.radius).fill(.regularMaterial)
-                            } else {
-                                RoundedRectangle(cornerRadius: TVLayout.radius).fill(TVTheme.surface)
+                    VStack(alignment: .leading, spacing: 20) {
+                        summary
+                        Divider().overlay(TVTheme.separator)
+                        inlineTelemetryBar
+                    }
+                    .padding(.horizontal, 30)
+                    .padding(.vertical, 24)
+                    .tvCardSurface(radius: TVLayout.radius)
+                    .focusSection()
+
+                    if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("快捷入口与服务").font(TVType.section)
+                            Spacer()
+                            if !discovering {
+                                Text("已显示 \(orderedVisibleServices.count) / \(discovery.services.filter { $0.kind == "容器" }.count) 项服务")
+                                    .font(TVType.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        .focusSection()
-                    if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
-                    HStack(spacing: TVLayout.gap) {
-                        metric("CPU", symbol: "cpu", value: status.cpu)
-                        metric("内存", symbol: "memorychip", value: status.memory)
-                        metric("硬盘", symbol: "internaldrive", value: status.storage)
-                    }
-                    shortcuts
-                    VStack(alignment: .leading, spacing: 24) {
-                        HStack {
-                            Text("Docker 服务").font(TVType.section)
-                            Spacer()
-                            Text("\(visibleServices.count) / \(discovery.services.filter { $0.kind == "容器" }.count) 项显示").font(TVType.caption).foregroundStyle(.secondary)
-                            TVHeaderActionButton(title: "管理显示", systemImage: "slider.horizontal.3") {
-                                manageServices = true
-                            }
-                            .accessibilityIdentifier("tv.services.manageVisibility")
-                        }.focusSection()
                         if discovering { ProgressView("正在发现服务") }
                         ForEach(discovery.warnings, id: \.self) { Text($0).font(TVType.caption).foregroundStyle(.secondary) }
                         if !discovering && discovery.services.isEmpty && discovery.warnings.isEmpty {
-                            Text("当前账号没有可见服务。仍可从 Jellyfin 入口手动连接。")
+                            Text("当前账号没有可见服务，仍可直接打开「存储与媒体」连接媒体库。")
+                                .font(TVType.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        ForEach(TVServiceCategory.allCases) { category in
-                            let services = visibleServices.filter { $0.category == category }
-                            if !services.isEmpty {
-                                TVServiceGroup(category: category, services: services, client: client, showDetails: showDetails)
+
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(), spacing: 20),
+                                GridItem(.flexible(), spacing: 20),
+                                GridItem(.flexible(), spacing: 20)
+                            ],
+                            spacing: 20
+                        ) {
+                            unifiedStorageTile
+                            ForEach(orderedVisibleServices) { service in
+                                unifiedServiceTile(service)
                             }
                         }
-                        if !hiddenServices.isEmpty {
-                            VStack(alignment: .leading, spacing: 16) {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                        showOtherServices.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 16) {
-                                        Image(systemName: "tray.full")
-                                            .font(TVType.body)
-                                            .foregroundStyle(TVTheme.accent)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text("其他已发现服务与容器（\(hiddenServices.count)）")
-                                                .font(TVType.section)
-                                            Text("后端数据库、已停止或暂无独立网页的服务与套件")
-                                                .font(TVType.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: showOtherServices ? "chevron.up" : "chevron.down")
-                                            .font(TVType.micro)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .padding(24)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .tvCardSurface(radius: TVLayout.radius)
-                                }
-                                .buttonStyle(TVServiceInsetStyle(card: true))
-                                .focusSection()
+                    }
+                    .focusSection()
 
-                                if showOtherServices {
-                                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible())], spacing: 14) {
-                                        ForEach(hiddenServices) { service in
-                                            Button {
-                                                selectedOtherService = service
-                                                showingOtherServiceDetail = true
-                                            } label: {
-                                                HStack(spacing: 18) {
-                                                    TVIconBadge(symbol: service.symbolName)
-                                                    VStack(alignment: .leading, spacing: 6) {
-                                                        Text(service.name).font(TVType.body).lineLimit(1)
-                                                        Text(service.sniffedWebTitle ?? service.visibilityReasonText)
-                                                            .font(TVType.caption)
-                                                            .foregroundStyle(.secondary)
-                                                            .lineLimit(1)
-                                                    }
-                                                    Spacer()
-                                                    Image(systemName: "chevron.right")
-                                                        .font(TVType.micro)
+                    if !hiddenServices.isEmpty {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showOtherServices.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 16) {
+                                    Image(systemName: "tray.full")
+                                        .font(TVType.body)
+                                        .foregroundStyle(TVTheme.accent)
+                                    Text("其他已发现服务与容器（\(hiddenServices.count)）")
+                                        .font(TVType.body.weight(.medium))
+                                    Spacer()
+                                    Image(systemName: showOtherServices ? "chevron.up" : "chevron.down")
+                                        .font(TVType.micro)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 26)
+                                .padding(.vertical, 18)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .tvCardSurface(radius: TVLayout.radius)
+                            }
+                            .buttonStyle(TVServiceInsetStyle(card: true))
+                            .focusSection()
+
+                            if showOtherServices {
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), spacing: 20),
+                                        GridItem(.flexible(), spacing: 20),
+                                        GridItem(.flexible(), spacing: 20)
+                                    ],
+                                    spacing: 16
+                                ) {
+                                    ForEach(hiddenServices) { service in
+                                        Button {
+                                            selectedOtherService = service
+                                            showingOtherServiceDetail = true
+                                        } label: {
+                                            HStack(spacing: 16) {
+                                                TVIconBadge(symbol: service.symbolName)
+                                                VStack(alignment: .leading, spacing: 4) {
+                                                    Text(service.name).font(TVType.body).lineLimit(1)
+                                                    Text(service.sniffedWebTitle ?? service.visibilityReasonText)
+                                                        .font(TVType.caption)
                                                         .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
                                                 }
-                                                .padding(20)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                Spacer()
+                                                Image(systemName: "chevron.right")
+                                                    .font(TVType.micro)
+                                                    .foregroundStyle(.secondary)
                                             }
-                                            .buttonStyle(TVServiceInsetStyle(card: true))
+                                            .padding(20)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                         }
+                                        .buttonStyle(TVServiceInsetStyle(card: true))
                                     }
-                                    .focusSection()
                                 }
+                                .focusSection()
                             }
                         }
-
                     }
                 }.frame(maxWidth: 1650, alignment: .leading).padding(.horizontal, 70).padding(.top, TVLayout.pageTop).padding(.bottom, 70)
             }.tvPageTheme()
             .navigationDestination(isPresented: $showingOtherServiceDetail) {
                 if let selectedOtherService {
                     TVServiceDetailView(service: selectedOtherService, client: client)
+                }
+            }
+            .navigationDestination(isPresented: $showingServiceDetail) {
+                if let serviceDetail {
+                    TVServiceDetailView(service: serviceDetail, client: client)
                 }
             }
             .navigationDestination(isPresented: $manageServices) {
@@ -1294,6 +1319,11 @@ struct TVNASOverview: View {
                 .background(.thinMaterial, in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.08), lineWidth: 1))
 
+                TVHeaderActionButton(title: "管理显示", systemImage: "slider.horizontal.3") {
+                    manageServices = true
+                }
+                .accessibilityIdentifier("tv.services.manageVisibility")
+
                 TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                     refresh = UUID()
                 }
@@ -1301,6 +1331,36 @@ struct TVNASOverview: View {
                 .accessibilityIdentifier("tv.nas.refresh")
             }
         }
+    }
+
+    private var inlineTelemetryBar: some View {
+        HStack(spacing: 32) {
+            inlineMetricPill("CPU", symbol: "cpu", value: status.cpu)
+            inlineMetricPill("内存", symbol: "memorychip", value: status.memory)
+            inlineMetricPill("硬盘", symbol: "internaldrive", value: status.storage)
+        }
+    }
+
+    private func inlineMetricPill(_ name: String, symbol: String, value: Double?) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(TVType.caption)
+                .foregroundStyle(TVTheme.accent)
+            Text(name)
+                .font(TVType.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(value.map { String(format: "%.0f%%", min(100, max(0, $0))) } ?? "—")
+                .font(TVType.body.weight(.semibold))
+                .monospacedDigit()
+            GeometryReader { geometry in
+                Capsule().fill(TVTheme.separator).overlay(alignment: .leading) {
+                    Capsule().fill(TVTheme.accent)
+                        .frame(width: geometry.size.width * min(1, max(0, (value ?? 0) / 100)))
+                }
+            }
+            .frame(height: 5)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
     private var networkServicesContext: NetworkMediaServicesContext {
         let account = state.nasAccount
@@ -1409,45 +1469,119 @@ struct TVNASOverview: View {
               let source = try? JellyfinCreditsSource(endpoint: account.server, userID: account.userID, token: account.token) else { return nil }
         return NetworkMediaCreditsContext(source: source) { state.account == account }
     }
-    private var shortcuts: some View {
-        VStack(spacing: TVLayout.gap) {
-          NavigationLink {
-              networkMediaLibraryView(nas: networkNASContext, appearance: NetworkMediaAppearance(accent: TVTheme.accent,
-                  background: AnyView(TVPageBackground()), surface: AnyView(networkRowSurface), commandStyle: theme == "commandCenter"), services: networkServicesContext,
-                  destinations: NetworkMediaDestinations(
-                      files: AnyView(TVNASFiles(client: client, path: "/", title: "设备文件")),
-                      media: AnyView(TVJellyfinEntry()),
-                      audioStation: AnyView(TVAudioStationEntry()),
-                      audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
-                      playback: { source, close in AnyView(TVNetworkLibraryPlayer(source: source, close: close)) },
-                      credits: networkCreditsContext
-                  ))
-                  .id(state.nasAccount?.sid)
-          }
-              label: { TVFeatureTile(title: "存储与媒体", subtitle: "浏览文件 · 整理媒体库", symbol: "externaldrive.badge.wifi") }
-              .environment(\.tvCompactInformation, true)
-              .buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.open.networkLibrary")
+    private var unifiedStorageTile: some View {
+        NavigationLink {
+            networkMediaLibraryView(nas: networkNASContext, appearance: NetworkMediaAppearance(accent: TVTheme.accent,
+                background: AnyView(TVPageBackground()), surface: AnyView(networkRowSurface), commandStyle: theme == "commandCenter"), services: networkServicesContext,
+                destinations: NetworkMediaDestinations(
+                    files: AnyView(TVNASFiles(client: client, path: "/", title: "设备文件")),
+                    media: AnyView(TVJellyfinEntry()),
+                    audioStation: AnyView(TVAudioStationEntry()),
+                    audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
+                    playback: { source, close in AnyView(TVNetworkLibraryPlayer(source: source, close: close)) },
+                    credits: networkCreditsContext
+                ))
+                .id(state.nasAccount?.sid)
+        } label: {
+            unifiedTileContent(
+                symbol: "externaldrive.badge.wifi",
+                title: "存储与媒体",
+                subtitle: "浏览文件 · 整理媒体库",
+                running: true,
+                showStatusDot: false,
+                highlight: true
+            )
         }
-        .focusSection()
+        .buttonStyle(TVServiceInsetStyle(card: true))
+        .accessibilityIdentifier("tv.open.networkLibrary")
     }
-    private func metric(_ name: String, symbol: String, value: Double?) -> some View {
-        HStack(spacing: 24) {
+
+    @ViewBuilder
+    private func unifiedServiceTile(_ service: TVDiscoveredService) -> some View {
+        let subtitle: String = {
+            if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
+                return sniffedTitle
+            }
+            if showDetails {
+                return service.detail
+            }
+            if showCardSubtitle {
+                return service.verifiedJellyfin != nil ? "打开媒体库" : "查看状态与连接"
+            }
+            return service.category.title
+        }()
+
+        if let endpoint = service.verifiedJellyfin {
+            NavigationLink { TVJellyfinEntry(initialServer: endpoint) } label: {
+                unifiedTileContent(
+                    symbol: service.symbolName,
+                    title: service.name,
+                    subtitle: subtitle,
+                    running: service.running,
+                    showStatusDot: showServiceStatus,
+                    highlight: false
+                )
+            }
+            .buttonStyle(TVServiceInsetStyle(card: true))
+            .accessibilityIdentifier("tv.service.item." + service.id)
+        } else {
+            Button {
+                serviceDetail = service
+                showingServiceDetail = true
+            } label: {
+                unifiedTileContent(
+                    symbol: service.symbolName,
+                    title: service.name,
+                    subtitle: subtitle,
+                    running: service.running,
+                    showStatusDot: showServiceStatus,
+                    highlight: false
+                )
+            }
+            .buttonStyle(TVServiceInsetStyle(card: true))
+            .accessibilityIdentifier("tv.service.item." + service.id)
+        }
+    }
+
+    private func unifiedTileContent(
+        symbol: String,
+        title: String,
+        subtitle: String,
+        running: Bool?,
+        showStatusDot: Bool,
+        highlight: Bool
+    ) -> some View {
+        HStack(spacing: 18) {
             TVIconBadge(symbol: symbol)
-            VStack(alignment: .leading, spacing: 10) {
-                Text(name).font(TVType.body.weight(.semibold))
-                Text(value.map { String(format: "%.0f%%", min(100, max(0, $0))) } ?? "—")
-                    .font(TVType.section).monospacedDigit()
-                GeometryReader { geometry in
-                    Capsule().fill(TVTheme.separator).overlay(alignment: .leading) {
-                        Capsule().fill(TVTheme.accent).frame(width: geometry.size.width * min(1, max(0, (value ?? 0) / 100)))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(TVType.body.weight(highlight ? .semibold : .medium))
+                        .lineLimit(1)
+                    if showStatusDot {
+                        Circle()
+                            .fill(running == true ? Color.green : Color.gray.opacity(0.65))
+                            .frame(width: 8, height: 8)
                     }
-                }.frame(height: 4)
+                }
+                Text(subtitle)
+                    .font(TVType.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-        }.padding(24).frame(maxWidth: .infinity, alignment: .leading).frame(height: compactMetrics ? TVLayout.informationRowHeight : TVLayout.cardHeight)
-            .background {
-                if theme == "glassDeck" { RoundedRectangle(cornerRadius: TVLayout.radius).fill(.regularMaterial) }
-                else { RoundedRectangle(cornerRadius: TVLayout.radius).fill(TVTheme.surface) }
-            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(TVType.micro)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .tvCardSurface(radius: TVLayout.radius)
+        .overlay(
+            RoundedRectangle(cornerRadius: TVLayout.radius, style: .continuous)
+                .stroke(highlight ? TVTheme.accent.opacity(0.32) : .clear, lineWidth: 1)
+        )
     }
 
 }

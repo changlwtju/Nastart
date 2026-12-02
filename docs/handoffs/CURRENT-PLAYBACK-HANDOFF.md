@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **Apple TV Spotlight 精选按钮精修与启动台首页一体化收口上线 `Apple TV 4K`（`f719c15e…`）**：
+- `TVJellyfinSpotlightCarousel` 去掉违和双按钮与冗余小竖海报，改用高对比 `56pt` 胶囊 + `56×56` 圆形毛玻璃翻页钮；`TVNASOverview` 将主机状态、内联遥测(`CPU/内存/硬盘`)、常用操作与「存储与媒体 + 已显示服务」统一收拢成控制台 + 连续 3 列主宫格，免去穿梭多个折叠分区的繁琐按键。
+- `tvOS 27.2` 临时模拟器 `NastartTVTests` **84/84** + `NastartTVUITests` 离线 **4/4** 均通过，`Appletv` 保数据覆装（`20 -> 20` 零差异）并正常拉起，详单见 [TV Spotlight 与启动台一体化交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-SPOTLIGHT-AND-UNIFIED-LAUNCHPAD.md)。
+
 2026-12-02 **详情页 Hero 电影级动态海报重构与滑动流畅度修复已更新全四台真机（iOS `652f8019…` / tvOS `7d29bf5f…`）**：
 - `MediaMotionBackdrop` 改用 `.task(id: motionEnabled)` `60ms` settle 后启动硬件仿射 Ken Burns 推拉（进入即动），清除 3 层 `.plusLighter` 扫光、小海报垂直晃动与 Emby/NetworkMedia 动态层 `.blur(...)` 卡顿源；接入 `mediaDetailScrollContainer()` 实现 iOS/iPadOS 详情页下拉弹性延伸缩放 + 上滑 `0.35x` 景深视差，并将实况片花/预告防抖缩至 `300ms`、多剧照轮播节拍提速（iOS `4.5s` / tvOS `5s`）。
 - 回归与真机：`NetworkMedia`（过滤子进程 HTTP 后 `370/6 skip/0 fail`）、`NastartTests`（`366/1 skip/0 fail`）、`NastartTVTests`（`84/84`）+ `NastartTVUITests` 离线 `4/4` 均通过；`iPad`（`29 -> 29`）、`iPhone 18 Pro Max`（`39 -> 39`，域名保留）、`iPhone 13`（`38 -> 38`，PID `31294`）与 `Appletv`（`20 -> 20`）均保数据覆装并拉起，详单见 [Hero 动态海报与视差交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-HERO-MOTION-AND-PARALLAX.md)。
