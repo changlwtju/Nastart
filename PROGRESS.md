@@ -1,5 +1,10 @@
 # 当前进度
 
+2026-12-02 **Phase 2 Wave 3B（`T13` + `T14`：三主题表面/对比度/确认框优化与文案/1871 键中英本地化全对齐）完成离线全测与在位双机保留覆装（`iPhone 13` 未配对、`iPhone 18` 外出未动）**：
+- `T13`：修复 `JellyfinLoginView`/`DSMConnectionRestoreView`/`NASConnectionWelcomeView`/`EmbyDetailView`/`PlexDetailView`/`NetworkLibraryPlaybackView` 暗色对比度，使 `ServiceListRow` 响应 `.nastartCard` 三主题表面，取消 `ReminderWatchRow` 双层卡片嵌套，将 `AudioStationTab` 5 项切换改为防截断胶囊栏，补齐 `DockerContainersView` 空态及「删除事项 / 重置服务可见性 / 恢复默认端点」`confirmationDialog`。
+- `T14`：更新 `NastartPlayerIntegrations` 至 6 款原生媒体库并清除「原生媒体库尚未接入」误导文案，tvOS `hasNativeLibrary` 补齐 `.emby`，`Localizable.strings` 补译 85+ 界面词条并回填此前缺失的 410 条键至 **`en` / `zh-Hans` 1871 == 1871 零缺口**；新增 `testWave3BIntegrationsAndLocalizationParity`。
+- 测试与部署：`NetworkMediaTests` `407` 项（跳过 6 项既有网络测试，`0` 失败）、`NastartTests`（跳过 `PlaybackNextCoreTests`，`366` 项/跳过 `1`/`0` 失败）及 `NastartTVTests` `83/83` 全通过；签名 `Nastart.app`（`e1d28936…`）保留覆装 **iPad A16**（`29/29`，`1640x2360` 截屏通过）、签名 `NastartTV.app`（`8415bc92…`）保留覆装 **Apple TV 4K**（`19/19`，`3840x2160` 截屏通过）；`iPhone 13` 当前仅见 ECID 未配对、`iPhone 18` 外出未动。详见 [Wave 3B 交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-W3B-UI-LOCALIZATION.md)。Phase 2 收口，后续按设备与付费账号条件推进 `iPhone 13` 补装联调与 Phase 3（`T15`）。
+
 2026-12-02 **Phase 2 Wave 3A（`T12`：`A-P1-09` Apple TV tvOS 播放对齐与 Plus 主题门禁）完成 8 文件改动、`NastartTVTests` 全通过及 `Apple TV 4K` 保留数据覆装核验（`iPhone 18` 外出未动）**：
 - 完成音频元数据/LRC/封面自签名 TLS 锚定与 TOFU 校验、`.plex` `"stopped"` / `"Playing/Stopped"` 状态上报与轨道/断点传递、`AVPlayer` 非 KS 路线音轨字幕恢复、`TVEmbyDetailView` 本地断点同步、按播放器能力显隐 HDR/字幕面板，以及 tvOS Plus 主题门禁收口（`TVPlusEntitlement` 未开通回落 `cleanGrid`）。
 - 临时 `tvOS 27.2` 模拟器跑通 `NastartTVTests` **83/83 通过（0 失败）**；签名构建 `NastartTV.app/NastartTV`（SHA-256 `71cf42a0ed84f6c354d300a929b0e7dafe7c9b32edbd7df13a756f843aa82494`）保留数据覆装 `Apple TV 4K`（`00008110-000235903E99801E`），19 项偏好零差异（`diff_keys: []`），4K 启动截图确认 NAS 在线态与主界面完整保留；详见 [Wave 3A 交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-W3A-TVOS-PARITY.md)。下一阶段为 Wave 3B（`T13` UI 细节微调 + `T14` 本地化与清理）。

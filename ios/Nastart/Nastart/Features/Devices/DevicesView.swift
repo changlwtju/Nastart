@@ -332,11 +332,19 @@ private struct DockerContainersView: View {
     var body: some View {
         List {
             Section {
-                ForEach(containers) { container in
-                    NavigationLink {
-                        DockerContainerDetailView(container: container)
-                    } label: {
-                        DockerContainerRow(container: container)
+                if containers.isEmpty {
+                    NastartEmptyStateCard(
+                        symbol: "shippingbox",
+                        title: "devices.containers.empty",
+                        message: "devices.containers.empty_hint"
+                    )
+                } else {
+                    ForEach(containers) { container in
+                        NavigationLink {
+                            DockerContainerDetailView(container: container)
+                        } label: {
+                            DockerContainerRow(container: container)
+                        }
                     }
                 }
             }.nastartListSection()
@@ -344,6 +352,7 @@ private struct DockerContainersView: View {
         .listStyle(.insetGrouped)
         .nastartReadableWidth().nastartPageTheme()
         .navigationTitle("devices.resource.containers")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

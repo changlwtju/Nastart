@@ -476,18 +476,21 @@ private struct PlexDetailView: View {
                         Label(hasResume ? "继续播放" : "播放", systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.accentDeep)
 
                     if hasResume {
                         Button("从头播放") {
                             play(fromBeginning: true, transcodeOnly: false)
                         }
                         .buttonStyle(.bordered)
+                        .tint(AppTheme.accent)
                     }
 
                     Button("HLS 转码播放") {
                         play(fromBeginning: false, transcodeOnly: true)
                     }
                     .buttonStyle(.bordered)
+                    .tint(AppTheme.accent)
                 }
                 .disabled(preparation.isPreparing)
 

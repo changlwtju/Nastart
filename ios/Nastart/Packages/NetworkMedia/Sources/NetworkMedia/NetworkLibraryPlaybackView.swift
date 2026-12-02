@@ -30,8 +30,11 @@ import SwiftUI
                 VStack(spacing: 24) {
                     if let error { Text(error).multilineTextAlignment(.center) }
                     else { ProgressView("正在准备播放") }
-                    Button(error == nil ? "取消" : "返回") { close() }.accessibilityIdentifier("network.player.close")
-                }.padding(40).foregroundStyle(.white).tint(.orange)
+                    Button(error == nil ? "取消" : "返回") { close() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.72, green: 0.34, blue: 0.20))
+                        .accessibilityIdentifier("network.player.close")
+                }.padding(40).foregroundStyle(.white)
             }
         }.preferredColorScheme(.dark)
             .task {

@@ -867,6 +867,7 @@ private struct PlayerSettingsView: View {
     private func integrationState(for product: MediaServiceProduct) -> NastartPlayerServiceState {
         guard let status = dataStore.services.first(where: {
             $0.name.localizedCaseInsensitiveContains(product.rawValue)
+                || $0.name.localizedCaseInsensitiveContains(product.title)
         })?.status else { return .notObserved }
         switch status {
         case .online: return .online

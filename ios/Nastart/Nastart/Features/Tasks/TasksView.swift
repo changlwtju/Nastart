@@ -390,9 +390,7 @@ private struct ReminderWatchRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .padding(.vertical, 7)
-        .padding(.horizontal, 5)
-        .nastartCard(cornerRadius: 8)
+        .padding(.vertical, 6)
     }
 }
 
@@ -487,6 +485,7 @@ private struct TaskDetailView: View {
     let isHistory: Bool
     @EnvironmentObject private var dataStore: AppDataStore
     @Environment(\.dismiss) private var dismiss
+    @State private var showDeleteConfirmation = false
 
     private var currentTask: TaskItem {
         if isHistory {
@@ -544,10 +543,16 @@ private struct TaskDetailView: View {
                         dismiss()
                     }
                     Button("删除事项", role: .destructive) {
-                        dataStore.deleteTask(displayTask)
-                        dismiss()
+                        showDeleteConfirmation = true
                     }
                     .accessibilityIdentifier("tasks.detail.delete")
+                    .confirmationDialog("tasks.detail.delete_confirm", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
+                        Button("删除事项", role: .destructive) {
+                            dataStore.deleteTask(displayTask)
+                            dismiss()
+                        }
+                        Button("action.cancel", role: .cancel) {}
+                    }
                 } header: {
                     Text("tasks.detail.actions")
                 }.nastartListSection()

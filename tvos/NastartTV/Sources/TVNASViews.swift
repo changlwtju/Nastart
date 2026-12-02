@@ -2573,12 +2573,19 @@ struct TVPlayerSettingsView: View {
                 Text("服务集成").font(TVType.section)
                 VStack(alignment: .leading, spacing: 16) {
                     NastartPlayerIntegrationRows { product in
-                        let matching = services.filter { ($0.name + " " + $0.detail).localizedCaseInsensitiveContains(product.title) }
+                        let matching = services.filter {
+                            ($0.name + " " + $0.detail).localizedCaseInsensitiveContains(product.title)
+                                || ($0.name + " " + $0.detail).localizedCaseInsensitiveContains(product.rawValue)
+                        }
                         if product == .jellyfin, state.account != nil { return .savedAuthorization }
                         if product == .emby, matching.contains(where: { $0.managementEndpoints.contains(where: { TVAccountVault.hasEmbySession(endpoint: $0) }) }) {
                             return .savedAuthorization
                         }
                         if product == .plex, matching.contains(where: { $0.managementEndpoints.contains(where: { TVAccountVault.hasPlexServerSession(endpoint: $0) }) }) {
+                            return .savedAuthorization
+                        }
+                        if [.navidrome, .subsonic].contains(product),
+                           matching.contains(where: { $0.managementEndpoints.contains(where: { TVAccountVault.hasSubsonicSession(endpoint: $0) }) }) {
                             return .savedAuthorization
                         }
                         return matching.isEmpty ? .notObserved : .discovered

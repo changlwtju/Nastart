@@ -458,8 +458,11 @@ private struct TVExitProbeAsyncSurface: View {
             } else {
                 VStack(spacing: 24) {
                     ProgressView("正在准备播放")
-                    Button("取消", action: onExit).accessibilityIdentifier("tv.exit.probe.preparing")
-                }.padding(40).foregroundStyle(.white).tint(.orange)
+                    Button("取消", action: onExit)
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.72, green: 0.34, blue: 0.20))
+                        .accessibilityIdentifier("tv.exit.probe.preparing")
+                }.padding(40).foregroundStyle(.white)
             }
         }.preferredColorScheme(.dark)
             .overlay(alignment: .topLeading) {

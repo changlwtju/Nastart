@@ -893,12 +893,7 @@ private struct ServiceListRow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(rowBackground)
-            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                    .stroke(AppTheme.hairline, lineWidth: 1)
-            }
+            .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
             .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -909,10 +904,6 @@ private struct ServiceListRow: View {
                 Label("launchpad.service.hide", systemImage: "eye.slash")
             }
         }
-    }
-
-    private var rowBackground: some ShapeStyle {
-        AnyShapeStyle(AppTheme.secondarySurface)
     }
 }
 

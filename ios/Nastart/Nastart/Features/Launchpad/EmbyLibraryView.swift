@@ -296,9 +296,9 @@ private struct EmbyDetailView: View {
                 MediaDetailActionRow {
                     Button { play(fromBeginning: false) } label: {
                         Label(LocalizedStringKey(store.resumeTicks(current) > 0 ? "emby.continue" : "emby.play"), systemImage: "play.fill")
-                    }.buttonStyle(.borderedProminent).accessibilityIdentifier("emby.detail.play")
+                    }.buttonStyle(.borderedProminent).tint(AppTheme.accentDeep).accessibilityIdentifier("emby.detail.play")
                     if store.resumeTicks(current) > 0 {
-                        Button("emby.from_beginning") { play(fromBeginning: true) }.buttonStyle(.bordered)
+                        Button("emby.from_beginning") { play(fromBeginning: true) }.buttonStyle(.bordered).tint(AppTheme.accent)
                     }
                 }.disabled(preparation.isPreparing)
                 if preparation.isPreparing { ProgressView() }

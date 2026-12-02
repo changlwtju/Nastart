@@ -165,7 +165,7 @@ struct NavidromeLibraryView: View {
             Section {
                 Picker("视图", selection: $selectedTab) {
                     ForEach(LibraryTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        Text(LocalizedStringKey(tab.rawValue)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)

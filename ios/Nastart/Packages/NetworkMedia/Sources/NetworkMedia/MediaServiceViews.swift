@@ -133,11 +133,7 @@ private func productSummary(_ product: MediaServiceProduct, candidates: [MediaSe
 }
 
 private func hasNativeLibrary(_ product: MediaServiceProduct) -> Bool {
-    #if os(iOS)
     [.jellyfin, .emby, .plex, .audioStation, .navidrome, .subsonic].contains(product)
-    #else
-    [.jellyfin, .plex, .audioStation, .navidrome, .subsonic].contains(product)
-    #endif
 }
 
 private struct NetworkServiceProductView: View {

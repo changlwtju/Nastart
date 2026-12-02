@@ -1,5 +1,8 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **Phase 2 Wave 3B（`T13` + `T14`：三主题/对比度/确认收口与文案/多语言全对齐）20 处改动已验证并部署至 `iPad A16` 与 `Apple TV 4K`，Phase 2 全波次代码与离线校验收口（`iPhone 13` 未配对、`iPhone 18` 外出未动）**：
+- `NetworkMediaTests`（407 执行/6 跳过/0 失败）、`NastartTests`（跳过 `PlaybackNextCoreTests`，366 执行/1 跳过/0 失败，含 `testWave3BIntegrationsAndLocalizationParity`）与 `NastartTVTests`（83/0 失败）全通过；签名 `Nastart.app`（`e1d28936…`）与 `NastartTV.app`（`8415bc92…`）分别保留覆装 `iPad A16`（`29/29`）与 `Apple TV 4K`（`19/19`）并核验启动截屏；详情见 [Wave 3B 交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W3B-UI-LOCALIZATION.md)。下一步待 `iPhone 13` 配对补装实测与 `iPhone 18` 归位进入 Phase 3（`T15`）。
+
 2026-12-02 **Phase 2 Wave 3A（`T12`：`A-P1-09` Apple TV tvOS 播放对齐与 Plus 主题门禁）8 处 tvOS 改动已集成验证并部署至 `Apple TV 4K`（`iPad A16` / `iPhone 13` 维持 `00b44ffe…`，`iPhone 18` 外出未动）**：
 - 已完成音频自签名元数据 TLS 锚定与 TOFU 校验、Plex 停止状态与音轨/字幕断点同步、`TVPlayerControlsModel` 轨道偏好恢复、`TVEmbyDetailView` 本地断点融合、能力门控 HDR/字幕面板，以及 tvOS Plus 主题门禁强制回落；`NastartTVTests` **83/83 通过（0 失败）**，签名 `NastartTV.app/NastartTV`（`71cf42a0…`）保留覆装 `Apple TV 4K` 并通过 19 项偏好一致性及 4K 启动截屏核验；详单见 [Wave 3A 交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W3A-TVOS-PARITY.md)。下一阶段为 Wave 3B（`T13` + `T14`）。
 

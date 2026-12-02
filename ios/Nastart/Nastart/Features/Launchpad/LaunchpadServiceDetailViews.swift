@@ -8,6 +8,7 @@ struct LaunchpadServiceManagementView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var showResetConfirmation = false
 
     var body: some View {
         List {
@@ -32,8 +33,8 @@ struct LaunchpadServiceManagementView: View {
             )
 
             Section {
-                Button("launchpad.services.reset") {
-                    dataStore.resetLaunchpadServiceVisibility()
+                Button("launchpad.services.reset", role: .destructive) {
+                    showResetConfirmation = true
                 }
             } footer: {
                 Text("launchpad.services.footer")
@@ -43,6 +44,12 @@ struct LaunchpadServiceManagementView: View {
         .navigationTitle("launchpad.services.manage")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "launchpad.services.search")
+        .confirmationDialog("launchpad.services.reset.confirm", isPresented: $showResetConfirmation, titleVisibility: .visible) {
+            Button("launchpad.services.reset", role: .destructive) {
+                dataStore.resetLaunchpadServiceVisibility()
+            }
+            Button("action.cancel", role: .cancel) {}
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("action.done") {
@@ -735,6 +742,7 @@ private struct ServiceEndpointEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var showsValidationError = false
+    @State private var showRestoreConfirmation = false
 
     var body: some View {
         NavigationStack {
@@ -751,8 +759,7 @@ private struct ServiceEndpointEditor: View {
                 if overrideURL != nil {
                     Section {
                         Button("service.endpoint.restore_auto", role: .destructive) {
-                            onSave(nil)
-                            dismiss()
+                            showRestoreConfirmation = true
                         }
                     }.nastartListSection()
                 }
@@ -760,6 +767,13 @@ private struct ServiceEndpointEditor: View {
             .nastartReadableWidth().nastartPageTheme()
             .navigationTitle("service.endpoint.title")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("service.endpoint.restore_auto.confirm", isPresented: $showRestoreConfirmation, titleVisibility: .visible) {
+                Button("service.endpoint.restore_auto", role: .destructive) {
+                    onSave(nil)
+                    dismiss()
+                }
+                Button("action.cancel", role: .cancel) {}
+            }
             .onAppear {
                 address = (overrideURL ?? suggestedURL)?.absoluteString ?? ""
             }

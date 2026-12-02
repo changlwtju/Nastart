@@ -899,7 +899,7 @@ enum NastartPlayerServiceState: String {
 }
 
 enum NastartPlayerIntegrations {
-    static let products: [MediaServiceProduct] = [.jellyfin, .emby, .plex, .navidrome]
+    static let products: [MediaServiceProduct] = [.jellyfin, .emby, .plex, .audioStation, .navidrome, .subsonic]
     static func symbol(for product: MediaServiceProduct) -> String {
         switch product {
         case .jellyfin: return "play.rectangle"
@@ -928,11 +928,9 @@ struct NastartPlayerIntegrationRows: View {
                         status(product).multilineTextAlignment(.trailing)
                     }
                 }
-                if product != .jellyfin {
-                    NastartSettingsText(key: "mine.players.integration.native_pending", fallback: "原生媒体库尚未接入")
-                        .font(captionFont).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                NastartSettingsText(key: "mine.players.integration.native_ready", fallback: "已支持原生媒体库与播放")
+                    .font(captionFont).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("player.integration." + product.rawValue)

@@ -907,6 +907,31 @@ final class VideoPlayerGestureAndPictureTests: XCTestCase {
         XCTAssertEqual(overlay.text, "Hello Delay")
     }
 
+    func testWave3BIntegrationsAndLocalizationParity() throws {
+        XCTAssertEqual(
+            NastartPlayerIntegrations.products.map(\.rawValue),
+            ["jellyfin", "emby", "plex", "audioStation", "navidrome", "subsonic"]
+        )
+
+        let enURL = try XCTUnwrap(Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: "en"))
+        let zhURL = try XCTUnwrap(Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: "zh-Hans"))
+        let enDict = try XCTUnwrap(NSDictionary(contentsOf: enURL) as? [String: String])
+        let zhDict = try XCTUnwrap(NSDictionary(contentsOf: zhURL) as? [String: String])
+        XCTAssertEqual(Set(enDict.keys), Set(zhDict.keys))
+
+        for key in [
+            "mine.players.integration.native_ready",
+            "devices.containers.empty",
+            "devices.containers.empty_hint",
+            "tasks.detail.delete_confirm",
+            "launchpad.services.reset.confirm",
+            "service.endpoint.restore_auto.confirm"
+        ] {
+            XCTAssertNotNil(enDict[key], "Missing en localization for \(key)")
+            XCTAssertNotNil(zhDict[key], "Missing zh-Hans localization for \(key)")
+        }
+    }
+
     private func waitBriefRunLoopTick() {
         RunLoop.current.run(until: Date().addingTimeInterval(0.02))
     }

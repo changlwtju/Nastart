@@ -1,5 +1,8 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **Phase 2 Wave 3B（`T13` + `T14`：三主题/对比度/确认收口与 1871 键中英本地化全对齐）已部署 `iPad A16`（`e1d28936…`）与 `Apple TV 4K`（`8415bc92…`）；Phase 2 代码开发全收口（`iPhone 13` 未解锁配对维持 `00b44ffe…`，`iPhone 18` 外出未动）**：
+- 完成暗色高对比按钮统一、`ServiceListRow` 主题材质对齐、Audio Station 胶囊 tab、`DockerContainersView` 空态、3 处高风险确认框、6 款原生媒体库状态统一，以及 `en` / `zh-Hans` `Localizable.strings` **1871 == 1871 零缺口**；离线与模拟器测试 `NetworkMediaTests`（407/6 skip/0 fail）、`NastartTests`（366/1 skip/0 fail，不含重型 `PlaybackNextCoreTests`）与 `NastartTVTests`（83/0 fail）全通过；在位 `iPad A16`（29/29）与 `Apple TV 4K`（19/19）保留覆装与启动截屏通过。详见 [Wave 3B 交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W3B-UI-LOCALIZATION.md)。后续待 `iPhone 13` 配对补装 UI/WDA 验收及 `iPhone 18` 归位进入 Phase 3（`T15`）。
+
 2026-12-02 **Phase 2 Wave 3A（`T12`：`A-P1-09` Apple TV tvOS 播放对齐与 Plus 主题门禁）已完成 `NastartTVTests` 83/83 校验及 `Apple TV 4K` 保留数据覆装（`71cf42a0…`；`iPad A16` / `iPhone 13` 维持 Wave 2B `00b44ffe…`，`iPhone 18` 外出未动）**：
 - `Apple TV 4K`（`00008110-000235903E99801E`）已覆装最新签名 `NastartTV.app`，`pre/post` 19 项偏好键无变化（`diff_keys: []`），冷启动 4K 截屏核验 `Synology DSM DS918+` 在线及 `cleanGrid` 主题恢复正常；详单见 [Wave 3A 交接](../../docs/archive/handoffs/2026-12/GEMINI-2026-12-02-W3A-TVOS-PARITY.md)。下一阶段为 Wave 3B（`T13` UI 细节微调 + `T14` 本地化与清理）。
 

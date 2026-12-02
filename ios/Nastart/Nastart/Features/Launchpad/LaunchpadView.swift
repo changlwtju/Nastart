@@ -11290,16 +11290,12 @@ private struct JellyfinLoginView: View {
                 Button {
                     Task { await store.signIn(username: username, password: password) }
                 } label: {
-                    HStack {
-                        if store.isLoading { ProgressView().tint(.white) }
+                    HStack(spacing: 8) {
+                        if store.isLoading { ProgressView().tint(AppTheme.invertedForeground) }
                         Text("jellyfin.login.action")
-                            .fontWeight(.semibold)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primaryAction)
+                .buttonStyle(NastartPrimaryButtonStyle())
                 .disabled(store.isLoading || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(24)

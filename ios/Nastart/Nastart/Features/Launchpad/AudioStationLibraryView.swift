@@ -513,12 +513,29 @@ struct AudioStationLibraryView: View {
             passthroughSettingsSection
 
             Section {
-                Picker("浏览方式", selection: $store.selectedTab) {
-                    ForEach(AudioStationTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(AudioStationTab.allCases) { tab in
+                            let selected = store.selectedTab == tab
+                            Button {
+                                guard store.selectedTab != tab else { return }
+                                store.selectedTab = tab
+                            } label: {
+                                Text(LocalizedStringKey(tab.title))
+                                    .font(AppTheme.capsuleFont)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .foregroundStyle(selected ? .white : AppTheme.primaryInk)
+                                    .background(selected ? AppTheme.accentDeep : AppTheme.pillFill, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? [.isSelected] : [])
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
-                .pickerStyle(.segmented)
                 .onChange(of: store.selectedTab) { _ in
                     Task { await store.loadActiveTab() }
                 }

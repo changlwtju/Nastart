@@ -692,9 +692,9 @@ private struct DSMConnectionRestoreView: View {
         VStack(spacing: 18) {
             Image(systemName: "server.rack")
                 .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.invertedForeground)
                 .frame(width: 58, height: 58)
-                .background(AppTheme.primaryAction)
+                .background(AppTheme.invertedBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             ProgressView("connect.review.loading")
