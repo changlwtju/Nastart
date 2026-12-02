@@ -1102,7 +1102,7 @@ private struct FilePreviewView: View {
                         playsFromBeginning = true
                         previewFile()
                     } label: {
-                        Label("player.play_from_beginning", systemImage: "backward.end.fill")
+                        Label("player.play_from_beginning", systemImage: PlaybackControlDesign.restartSymbol)
                     }
                     .disabled(isPreparingPreview)
                 }

@@ -183,6 +183,10 @@ struct DedicatedAudioPlayerView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             AudioSleepTimerToolbarBadge()
+            PlaybackAirPlayRouteButton(prioritizesVideoDevices: false)
+                .frame(width: 44, height: 44)
+                .accessibilityLabel(Text("player.airplay"))
+                .accessibilityIdentifier("audio.player.airplay")
             AudioPlayerMoreMenu(session: session)
         }
         .buttonStyle(.plain)
@@ -281,9 +285,7 @@ struct DedicatedAudioPlayerView: View {
     private var progressControls: some View {
         VStack(spacing: 2) {
             HStack {
-                if openQueue != nil {
-                    transportJump(-15, icon: "gobackward.15", label: "player.seek_backward")
-                }
+                transportJump(-15, icon: "gobackward.15", label: "player.seek_backward")
                 Slider(value: $scrubPosition, in: 0...1, onEditingChanged: { editing in
                     isScrubbing = editing
                     if !editing {
@@ -293,9 +295,7 @@ struct DedicatedAudioPlayerView: View {
                 })
                 .disabled(!session.isSeekable)
                 .tint(AppTheme.accent)
-                if openQueue != nil {
-                    transportJump(15, icon: "goforward.15", label: "player.seek_forward")
-                }
+                transportJump(15, icon: "goforward.15", label: "player.seek_forward")
             }
             .buttonStyle(.plain)
             HStack {
@@ -325,11 +325,10 @@ struct DedicatedAudioPlayerView: View {
             }
             FolderTransportRow(controls: controls) { playButton }
         } else {
-            HStack(spacing: 44) {
-                transportJump(-15, icon: "gobackward.15", label: "player.seek_backward")
+            HStack(spacing: AppTheme.controlSpacing) {
                 playButton
-                transportJump(15, icon: "goforward.15", label: "player.seek_forward")
             }
+            .frame(maxWidth: .infinity)
             .buttonStyle(.plain)
         }
     }
@@ -524,11 +523,19 @@ final class AudioPlaybackTrack: ObservableObject {
     }
 
     init(request: MediaPlaybackRequest, folder: FolderPlaybackSession,
+         initialPlaybackRate: Double = 1.0,
+         onPlaybackRateChanged: ((Double) -> Void)? = nil,
          resumeStore: LocalPlaybackResumeStore = .shared) {
         self.request = request
         self.folder = folder
         let title = folder.currentTitle
-        session = AudioPlaybackSession(request: request, initialTitle: title, resumeStore: resumeStore)
+        session = AudioPlaybackSession(
+            request: request,
+            initialTitle: title,
+            initialPlaybackRate: initialPlaybackRate,
+            onPlaybackRateChanged: onPlaybackRateChanged,
+            resumeStore: resumeStore
+        )
         display = TrackDisplay(title: title, fallbackTitle: request.title)
     }
 
@@ -735,11 +742,16 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
     private var knownPlaybackDuration = 0.0
     var onPlaybackEnded: (() -> Void)?
     var onDurationChanged: ((Double) -> Void)?
+    private let onPlaybackRateChanged: ((Double) -> Void)?
 
     init(request: MediaPlaybackRequest, initialTitle: String? = nil,
+         initialPlaybackRate: Double = 1.0,
+         onPlaybackRateChanged: ((Double) -> Void)? = nil,
          resumeStore: LocalPlaybackResumeStore = .shared) {
         self.request = request
         self.resumeStore = resumeStore
+        self.onPlaybackRateChanged = onPlaybackRateChanged
+        self.playbackRate = initialPlaybackRate.isFinite ? min(max(initialPlaybackRate, 0.5), 2.0) : 1.0
         nowPlayingMetadata = [MPMediaItemPropertyTitle: AudioDisplayText.simplified(initialTitle ?? request.title)]
         formatLabel = request.fileExtensionHint.isEmpty
             ? NSLocalizedString("audio.player.audio", comment: "")
@@ -779,6 +791,7 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
         guard rate.isFinite else { return }
         playbackRate = min(max(rate, 0.5), 2)
         player.rate = Float(playbackRate)
+        onPlaybackRateChanged?(playbackRate)
         updateNowPlaying()
     }
 
@@ -1169,6 +1182,8 @@ final class AudioPlaybackSession: ObservableObject {
     var onPlaybackEnded: (() -> Void)?
     var onDurationChanged: ((Double) -> Void)?
     init(request: MediaPlaybackRequest, initialTitle: String? = nil,
+         initialPlaybackRate: Double = 1.0,
+         onPlaybackRateChanged: ((Double) -> Void)? = nil,
          resumeStore: LocalPlaybackResumeStore = .shared) {}
     func setNowPlayingMetadata(title: String, artist: String?, album: String?, artwork: UIImage?) {}
     func restartTrack() -> Bool { false }
@@ -1222,7 +1237,7 @@ private struct AudioPlayerMoreMenu: View {
                 get: { session.playbackRate },
                 set: { session.setPlaybackRate($0) }
             )) {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                ForEach(PlaybackControlDesign.rates.map(Double.init), id: \.self) { rate in
                     Text("\(rate.formatted())×").tag(rate)
                 }
             }

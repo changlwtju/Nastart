@@ -1,5 +1,8 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **Phase 2 Wave 2B（`T11`：`A-P1-07` + `A-P1-08` iOS/iPadOS 音视频播放器核心与交互收口）10 处文件改动已集成验证并部署至 `iPad A16` 与 `iPhone 13`（`Apple TV` 未动、`iPhone 18` 外出未动）**：
+- `iPhone 17e` 模拟器定向 `56/56`（含新增 3 项）与 `PlaybackNextCoreTests` `505` 项（1 既跳过，0 失败）全部通过；签名包 `Nastart.app`（`00b44ffe…`）已保留数据覆装 `iPad A16`（PID `7487`，`29/29`）与 `iPhone 13`（PID `30711`，`38/38`）并完成 `iPhone 13` WDA AirPlay/菜单核验；下一步按 [全盘优化工作计划](MASTER-OPTIMIZATION-WORK-PLAN-2026-12-02.md) 推进 Wave 3（`T12` / `T13` 尾项 / `T14`）。详情见 [Wave 2B 月度交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W2B-PLAYBACK-ENGINE-PARITY.md)。
+
 2026-12-02 **Phase 2 Wave 2A（`T09` + `T10` / `A-P1-06`：媒体库检索、分页、专辑展开与 Plex 续播时间戳对齐）12 处文件改动已集成验证并部署至家内三机（`iPhone 18` 外出未动）**：
 - `NetworkMediaTests` `20/20`、`iPhone 17e` 模拟器 `NastartTests` `30/30` 全部通过；签名包 `Nastart.app`（`30386a29…`）与 `NastartTV.app`（`09f076ad…`）已保留数据覆装 `iPad A16`（`29/29`）、`Apple TV 4K`（`19/19`）、`iPhone 13`（`38/38`）并完成 `iPhone 13` WDA `AudioStationTrackCollectionView` 检索验证，详情见 [Wave 2A 月度交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W2A-MEDIA-LIBRARIES.md)。
 

@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import AVKit
 import Combine
+import MediaPlayer
 import NetworkMedia
 #if canImport(KSPlayer)
 import KSPlayer
@@ -129,6 +130,7 @@ struct GreenfieldVideoPlayerView: View {
     }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var subtitleAppearance = PlaybackSubtitleAppearanceStore.shared
     @State private var lastLocalProgressSave = Date.distantPast
     @StateObject private var model = GreenfieldVideoPlayerModel()
     @StateObject private var ksControls = GreenfieldPlaybackControls()
@@ -337,6 +339,9 @@ struct GreenfieldVideoPlayerView: View {
             if let folderItemID { folderPlayback?.sourceChangeUpdated(isChanging, itemID: folderItemID) }
         }
         .onChange(of: controls.durationSeconds) { _ in publishFolderClock() }
+        .onChange(of: subtitleAppearance.appearance) { appearance in
+            model.applyAVSubtitleAppearance(appearance)
+        }
         .onChange(of: controls.isPlaying) { playing in
             publishFolderClock()
             if !playing, uiRequest.source == .jellyfin, !controls.wantsPlayback {
@@ -609,8 +614,17 @@ struct GreenfieldVideoPlayerView: View {
                 }
                 control.pipDidStart = minimizePresentation
                 control.pipRestore = restorePresentation
-                control.pipDidClose = { [weak model, closePresentation] in
-                    model?.stop()
+                control.pipDidClose = { [weak model, weak control, weak folderPlayback, folderItemID, closePresentation, restorePresentation] in
+                    if let control {
+                        Self.persistLocalProgress(controls: control, request: resumeRequest, boundary: .pipDidClose)
+                        model?.checkpointPlaybackProgress(controls: control)
+                    }
+                    if let folderPlayback, let folderItemID,
+                       folderPlayback.handleVideoPictureInPictureClosed(itemID: folderItemID) {
+                        restorePresentation? { _ in }
+                        return
+                    }
+                    model?.stop(finalPositionSeconds: control?.preciseCurrentSeconds)
                     closePresentation?()
                 }
             }
@@ -618,6 +632,8 @@ struct GreenfieldVideoPlayerView: View {
             avControls.onTimelineDiscontinuity = model.resetContinuity
             ksControls.pipInitialExternalSubtitleURL = uiRequest.externalSubtitleURL
             ksControls.pipExternalSubtitle.setURL(uiRequest.externalSubtitleURL)
+            avControls.pipInitialExternalSubtitleURL = uiRequest.externalSubtitleURL
+            avControls.pipExternalSubtitle.setURL(uiRequest.externalSubtitleURL)
             ksControls.traceID = activeRequest.playbackTraceID
             avControls.traceID = activeRequest.playbackTraceID
             model.avControls = avControls
@@ -629,7 +645,10 @@ struct GreenfieldVideoPlayerView: View {
             sourceLoadTask?.cancel()
             saveLocalProgress(force: true, boundary: .viewDisappear)
             model.stop(finalPositionSeconds: controls.currentSeconds)
-            if folderPlayback == nil { PlayerOrientationController.setPlayerActive(false) }
+            if folderPlayback == nil {
+                PlayerNowPlaying.clear(owner: uiRequest.id)
+                PlayerOrientationController.setPlayerActive(false)
+            }
         }
     }
 
@@ -650,13 +669,24 @@ struct GreenfieldVideoPlayerView: View {
     }
 
     private func publishFolderClock() {
-        guard let folderPlayback, let folderItemID, folderPlayback.active?.request.id == folderItemID else { return }
-        folderPlayback.publishVideoNowPlaying(seconds: controls.currentSeconds, duration: controls.durationSeconds,
-                                              rate: controls.isPlaying ? Double(controls.rate) : 0)
+        if let folderPlayback, let folderItemID, folderPlayback.active?.request.id == folderItemID {
+            folderPlayback.publishVideoNowPlaying(seconds: controls.currentSeconds, duration: controls.durationSeconds,
+                                                  rate: controls.isPlaying ? Double(controls.rate) : 0)
+            return
+        }
+        guard folderPlayback == nil, controls.isReady else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: uiRequest.title,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: controls.currentSeconds,
+            MPNowPlayingInfoPropertyPlaybackRate: controls.isPlaying ? Double(controls.rate) : 0
+        ]
+        if controls.durationSeconds > 0 { info[MPMediaItemPropertyPlaybackDuration] = controls.durationSeconds }
+        PlayerNowPlaying.set(info, owner: uiRequest.id)
     }
 
     private enum ResumeSaveBoundary: String {
-        case close, pause, viewDisappear, sceneInactive, sceneWillDeactivate, sceneDidEnterBackground, nativeCallback, pipWillStart
+        case close, pause, viewDisappear, sceneInactive, sceneWillDeactivate, sceneDidEnterBackground, nativeCallback, pipWillStart, pipDidClose
     }
     private func saveLocalProgress(force: Bool = false, boundary: ResumeSaveBoundary? = nil) {
         // An abrupt process termination cannot run the pause/exit callbacks.
@@ -1511,6 +1541,8 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
             await coordinator?.finishPlayback(plan: plan)
         }
         onPlaybackEnded?()
+        ksControls?.isPlaying = false
+        ksControls?.isTransportBuffering = false
     }
 
     private func sanitizedKSPlayerTime(
@@ -1629,6 +1661,27 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         endObservation = nil
     }
 
+    func applyAVSubtitleAppearance(
+        _ appearance: PlaybackSubtitleAppearance,
+        to targetItem: AVPlayerItem? = nil,
+        plan: PlaybackPlan? = nil
+    ) {
+        guard let item = targetItem ?? player.currentItem else { return }
+        let fontPercent = min(10.0, max(3.0, 5.0 * Double(appearance.scalePreset.multiplier)))
+        let linePosition = min(95.0, max(12.0, 90.0 - PlaybackSubtitleAppearance.clampedVerticalOffset(appearance.verticalOffsetFraction) * 100.0))
+        if let style = AVTextStyleRule(textMarkupAttributes: [
+            kCMTextMarkupAttribute_ForegroundColorARGB as String: [1.0, 1.0, 1.0, 1.0],
+            kCMTextMarkupAttribute_BackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
+            kCMTextMarkupAttribute_CharacterBackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
+            kCMTextMarkupAttribute_BaseFontSizePercentageRelativeToVideoHeight as String: fontPercent,
+            kCMTextMarkupAttribute_TextPositionPercentageRelativeToWritingDirection as String: 50.0,
+            kCMTextMarkupAttribute_OrthogonalLinePositionPercentageRelativeToWritingDirection as String: linePosition
+        ]) {
+            item.textStyleRules = [style]
+            if let plan { recordAVHandoffBoundary("afterTextStyle", plan: plan) }
+        }
+    }
+
     private func installPlayerItem(for plan: PlaybackPlan) {
         removeEndObservation()
         if plan.intent.sourceKind == .jellyfin {
@@ -1655,16 +1708,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
             avRetainsHandoffBuffer = false
         }
         preparedPlayer = nil
-        if let style = AVTextStyleRule(textMarkupAttributes: [
-            kCMTextMarkupAttribute_ForegroundColorARGB as String: [1.0, 1.0, 1.0, 1.0],
-            kCMTextMarkupAttribute_BackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
-            kCMTextMarkupAttribute_CharacterBackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
-            kCMTextMarkupAttribute_BaseFontSizePercentageRelativeToVideoHeight as String: 5.0,
-            kCMTextMarkupAttribute_TextPositionPercentageRelativeToWritingDirection as String: 50.0
-        ]) {
-            item.textStyleRules = [style]
-            recordAVHandoffBoundary("afterTextStyle", plan: plan)
-        }
+        applyAVSubtitleAppearance(PlaybackSubtitleAppearanceStore.shared.appearance, to: item, plan: plan)
 #if DEBUG
         // Adding an output to a decoded item can flush its pipeline and create
         // an empty-buffer wait caused by diagnostics. Adopt the warmup output
@@ -1821,18 +1865,29 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         controls.audioTracks = []; controls.subtitleTracks = []
         controls.selectedAudioTrackID = -1; controls.selectedSubtitleTrackID = -1
         player.isMuted = controls.isMuted
+        player.defaultRate = controls.rate
         controls.togglePlaybackAction = { [weak self, weak controls] in
             guard let self, let controls else { return }
             self.avWantsPlayback.toggle()
-            if self.avWantsPlayback { self.player.playImmediately(atRate: controls.rate) }
+            if self.avWantsPlayback {
+                let isAtEnd = controls.durationSeconds > 1 && controls.currentSeconds >= controls.durationSeconds - 0.5
+                if isAtEnd, controls.isSeekable {
+                    controls.seekPlayback?(0)
+                } else {
+                    self.player.playImmediately(atRate: controls.rate)
+                }
+            }
             else { self.player.pause(); self.resetContinuity() }
             controls.isPlaying = self.avWantsPlayback
             controls.didTogglePlayback()
             controls.record(self.avWantsPlayback ? "play" : "pause")
         }
         controls.updateRate = { [weak self] rate in
-            guard let self, self.avWantsPlayback else { return }
-            self.player.rate = rate
+            guard let self else { return }
+            self.player.defaultRate = rate
+            if self.avWantsPlayback {
+                self.player.rate = rate
+            }
         }
         controls.muteAction = { [weak self] in self?.player.isMuted = $0 }
         controls.canSeekAbsolute = { [weak self] seconds in
@@ -1989,6 +2044,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
            size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
            controls.subtitleVideoSize != size { controls.subtitleVideoSize = size }
         let seconds = max(0, rawSeconds + avTimelineOffset)
+        controls.pipExternalSubtitle.update(time: seconds)
         controls.updateClock(seconds)
         let rawDuration = player.currentItem?.duration.seconds ?? 0
         let duration = renderingPlan?.timeline.duration

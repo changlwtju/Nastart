@@ -1,5 +1,8 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **Phase 2 Wave 2B（`T11`：`A-P1-07` + `A-P1-08` iOS/iPadOS 音视频播放器核心与交互收口）已完成验证并覆装 `iPad A16` / `iPhone 13`（`00b44ffe…`；`Apple TV` 未动、`iPhone 18` 外出未动）**：
+- 本批（10 处文件改动）补齐 `AVPlayer` `defaultRate` 与动态 `AVTextStyleRule` 样式、KS/AV 片尾重播、`pipDidClose` `deferredEnd` 队列续播、`PlayerNowPlaying` 独立视频所有权、`VLCMediaPlayerSession.setSubtitleDelay`、字幕选轨保持面板、WebUI 统一 `greenfieldPlaybackCover`、跨曲保持音频倍速、`NowPlayingListView` 编辑状态一致及音视频顶栏 `AVRoutePickerView`（AirPlay）；`iPhone 17e` 模拟器 `56/56` + `PlaybackNextCoreTests` `505`（1 既跳过，0 失败）通过；`iPad A16`（PID `7487`，`29/29`）与 `iPhone 13`（PID `30711`，`38/38`）保留数据覆装，并在 `iPhone 13` 完成 WDA AirPlay 与更多菜单实屏核验，详情见 [Wave 2B 月度交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W2B-PLAYBACK-ENGINE-PARITY.md)。
+
 2026-12-02 **Phase 2 Wave 2A（`T09` + `T10` / `A-P1-06`：媒体库搜索、分页、Jellyfin 专辑展开与 Plex 续播时间戳校验）已完成验证并覆装家内三机（`30386a29…` / `09f076ad…`；`iPhone 18` 外出未动）**：
 - 本批（12 处文件改动）补齐 `Jellyfin` `.musicAlbum` 展开、`Emby` 库内视频搜索、`Plex` 服务端时间戳优先续播与 `PlexChildrenView` 分页、`Navidrome`（100/页）与 `AudioStation`（200/页 + 专辑内搜索）加载能力；`NetworkMediaTests` `20/20`、`iPhone 17e` `NastartTests` `30/30` 通过；`iPad A16`（`29/29`）、`Apple TV 4K`（`19/19`）、`iPhone 13`（`38/38`）保留数据覆装并通过 iPhone 13 WDA `AudioStationTrackCollectionView` 检索验证，详情见 [Wave 2A 月度交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W2A-MEDIA-LIBRARIES.md)。
 

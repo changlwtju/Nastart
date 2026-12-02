@@ -1124,7 +1124,7 @@ struct ServiceWebUIView: View {
     @State private var canGoForward = false
     @State private var sharePayload: ServiceSharePayload?
     @State private var showStreamSetup = false
-    @State private var playbackRequest: MediaPlaybackRequest?
+    @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
     @State private var downloadedFileURL: URL?
 
     init(
@@ -1195,7 +1195,7 @@ struct ServiceWebUIView: View {
                     canGoForward: $canGoForward,
                     compatibilityFallbackRequested: $showCompatibilityBrowser,
                     pendingMediaURL: Binding(
-                        get: { playbackRequest?.url },
+                        get: { greenfieldPlaybackRequest?.intent.directURL },
                         set: { url in
                             guard let url else { return }
                             let request = MediaPlaybackRequest(url: url, title: service.name)
@@ -1203,7 +1203,8 @@ struct ServiceWebUIView: View {
                                 playbackHost.openAudio(request)
                             } else {
                                 if !request.isAudioOnly { playbackHost?.stopAudio() }
-                                playbackRequest = request
+                                PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
+                                greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
                             }
                         }
                     ),
@@ -1386,13 +1387,7 @@ struct ServiceWebUIView: View {
                 }
             }
         }
-        .fullScreenCover(item: $playbackRequest, onDismiss: {
-            PlayerOrientationController.setPlayerActive(false)
-        }) { request in
-            NavigationStack {
-                BuiltInMediaPlayerView(request: request)
-            }
-        }
+        .greenfieldPlaybackCover(item: $greenfieldPlaybackRequest)
     }
 
     private var resolvedMode: ResolvedWebMode {

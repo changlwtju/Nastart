@@ -513,6 +513,75 @@ final class MiniPlayerTests: XCTestCase {
         try await waitUntil { secondTrack.session.elapsedSeconds > 0 }
     }
 
+    func testFolderQueuePreservesAudioPlaybackRateAcrossTrackChanges() async throws {
+        let fixture = try AudioFixture()
+        defer { fixture.remove() }
+        let (first, _) = try fixture.track("RateFirst", frames: 300)
+        let (second, _) = try fixture.track("RateSecond", frames: 300)
+        let host = makeHost([first, second])
+        defer { host.stop() }
+        let folder = try XCTUnwrap(host.folder)
+        let track1 = try XCTUnwrap(folder.audioTrack)
+        track1.session.setPlaybackRate(1.5)
+        XCTAssertEqual(folder.audioPlaybackRate, 1.5, accuracy: 0.001)
+
+        folder.next(from: first.id)
+        try await waitUntil { folder.active?.request.id == second.id && folder.audioTrack != nil }
+        let track2 = try XCTUnwrap(folder.audioTrack)
+        XCTAssertEqual(track2.session.playbackRate, 1.5, accuracy: 0.001)
+    }
+
+    func testVideoPictureInPictureClosedAdvancesDeferredEndWhenQueued() async throws {
+        let fixture = try AudioFixture()
+        defer { fixture.remove() }
+        let videoURL1 = fixture.directory.appendingPathComponent("video-1.mp4")
+        let videoURL2 = fixture.directory.appendingPathComponent("video-2.mp4")
+        let video1 = MediaPlaybackRequest(url: videoURL1, title: "Video 1", contentKind: .video)
+        let video2 = MediaPlaybackRequest(url: videoURL2, title: "Video 2", contentKind: .video)
+
+        var pipActive = true
+        let folder = FolderPlaybackSession(
+            queue: MediaPlaybackQueue(requests: [video1, video2]),
+            initial: PreparedFolderPlayback(video1),
+            prepare: { req, _ in PreparedFolderPlayback(req) }
+        )
+        folder.start()
+        defer { folder.stop() }
+        folder.connect(
+            itemID: video1.id,
+            clock: { 12 },
+            restart: { true },
+            canReplaceRenderer: { !pipActive }
+        )
+        folder.finished(itemID: video1.id)
+        XCTAssertEqual(folder.active?.request.id, video1.id)
+
+        pipActive = false
+        let keptOpen = folder.handleVideoPictureInPictureClosed(itemID: video1.id)
+        XCTAssertTrue(keptOpen)
+        try await waitUntil { folder.active?.request.id == video2.id }
+        XCTAssertEqual(folder.queue.current?.id, video2.id)
+    }
+
+    func testPlayerNowPlayingClearRespectsOwner() {
+        let ownerA = UUID()
+        let ownerB = UUID()
+        PlayerNowPlaying.set([MPMediaItemPropertyTitle: "Owned Video"], owner: ownerA)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String,
+            "Owned Video"
+        )
+
+        PlayerNowPlaying.clear(owner: ownerB)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String,
+            "Owned Video"
+        )
+
+        PlayerNowPlaying.clear(owner: ownerA)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+    }
+
     private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         for _ in 0..<100 {
             if condition() { return }

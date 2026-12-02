@@ -869,7 +869,16 @@ struct GreenfieldKSPlayerRenderer: View {
         controls.pipExternalSubtitle.setDelay(controls.subtitleDelaySeconds)
         controls.togglePlaybackAction = { [weak coordinator, weak controls] in
             guard let layer = coordinator?.playerLayer, let controls else { return }
-            if layer.wantsPlayback { layer.pause() } else { layer.play() }
+            if layer.wantsPlayback && layer.player.isPlaying {
+                layer.pause()
+            } else if controls.durationSeconds > 1,
+                      controls.currentSeconds >= controls.durationSeconds - 0.5,
+                      controls.isSeekable {
+                layer.play()
+                controls.seekPlayback?(0)
+            } else {
+                layer.play()
+            }
             controls.isPlaying = layer.player.isPlaying
             controls.didTogglePlayback()
             controls.record(controls.isPlaying ? "play" : "pause")

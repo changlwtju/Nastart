@@ -2542,6 +2542,11 @@ private final class VLCMediaPlayerSession: NSObject, ObservableObject, VLCMediaP
         scheduleTrackSelectionCheck(kind: .audio)
     }
 
+    func setSubtitleDelay(_ delaySeconds: Double) {
+        let normalized = PlaybackSubtitleDelayStore.clampedDelay(delaySeconds)
+        player.currentVideoSubTitleDelay = Int((normalized * 1_000_000).rounded())
+    }
+
     func stop() {
         didRequestStop = true
         isUserPaused = false
@@ -4657,6 +4662,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(AppTheme.accent)
+                            Button("action.done", action: close)
+                                .buttonStyle(.bordered)
                         } else if let useSystemPlayer {
                             Button {
                                 useSystemPlayer(
@@ -4668,6 +4675,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(AppTheme.accent)
+                            Button("action.done", action: close)
+                                .buttonStyle(.bordered)
                         } else {
                             Text(LocalizedStringKey(request.source == .jellyfin
                                 ? "jellyfin.player.retry_hint"
@@ -4739,7 +4748,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             revealControls()
             PlaybackSleepTimer.shared.registerPauseHandler(owner: sleepTimerOwner) { [weak session] in
                 session?.pauseForSleepTimer()
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+                PlayerNowPlaying.clear(owner: request.id)
             }
         }
         .onDisappear {
@@ -4870,6 +4879,11 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             VideoSleepTimerBadge {
                 presentPanel(.settings)
             }
+
+            PlaybackAirPlayRouteButton(prioritizesVideoDevices: true)
+                .frame(width: 44, height: 44)
+                .accessibilityLabel(Text("player.airplay"))
+                .accessibilityIdentifier("playback.airplay")
 
             playerChromeButton(
                 systemImage: session.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -5169,7 +5183,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                                    sourceID == selectedSourceSubtitleTrackID,
                                    sourceID == request.selectedSourceSubtitleTrackID,
                                    sourceID != nil || request.greenfieldSubtitlesDisabled {
-                                    dismissPanel()
+                                    revealControls()
                                     return
                                 }
                                 selectedSourceSubtitleTrackID = sourceID
@@ -5190,7 +5204,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                                         runtimeStateForSourceChange()
                                     )
                                 }
-                                dismissPanel()
+                                revealControls()
                             }
                         } else {
                             trackRows(
@@ -5203,7 +5217,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                                 guard let track = session.subtitleTracks.first(where: { $0.id == id }) else { return }
                                 session.selectSubtitle(track)
                                 session.setSubtitleDelay(subtitleDelaySeconds)
-                                dismissPanel()
+                                revealControls()
                             }
                         }
                     }
@@ -5417,8 +5431,22 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
                 VideoSleepTimerPanelSection(onSelect: revealControls)
 
-                if showsPictureInPictureControl || request.allowsExternalHandoff {
+                if canSeek || showsPictureInPictureControl || request.allowsExternalHandoff {
                     Divider()
+                }
+
+                if canSeek {
+                    panelCommand(
+                        titleKey: "player.play_from_beginning",
+                        systemImage: PlaybackControlDesign.restartSymbol
+                    ) {
+                        commitSeek(to: 0)
+                        if !session.isPlaying {
+                            session.togglePlayback()
+                        }
+                        dismissPanel()
+                        revealControls()
+                    }
                 }
 
                 if showsPictureInPictureControl {

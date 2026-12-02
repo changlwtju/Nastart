@@ -3,8 +3,7 @@ import SwiftUI
 struct DirectMediaPlayerSetupView: View {
     @Environment(\.appPlaybackHost) private var playbackHost
     @State private var address: String
-    @State private var playbackRequest: MediaPlaybackRequest?
-    private let usesGreenfieldPlayer = true
+    @State private var audioFallbackRequest: MediaPlaybackRequest?
     @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
     @State private var showValidationError = false
 
@@ -33,14 +32,16 @@ struct DirectMediaPlayerSetupView: View {
                         return
                     }
                     let request = MediaPlaybackRequest(url: url, title: url.lastPathComponent)
-                    if request.isAudioOnly, let playbackHost {
-                        playbackHost.openAudio(request)
-                    } else if usesGreenfieldPlayer && !request.isAudioOnly {
+                    if request.isAudioOnly {
+                        if let playbackHost {
+                            playbackHost.openAudio(request)
+                        } else {
+                            audioFallbackRequest = request
+                        }
+                    } else {
+                        playbackHost?.stopAudio()
                         PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
                         greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
-                    } else {
-                        if !request.isAudioOnly { playbackHost?.stopAudio() }
-                        playbackRequest = request
                     }
                 } label: {
                     Label("player.play_in_app", systemImage: "play.fill")
@@ -55,12 +56,8 @@ struct DirectMediaPlayerSetupView: View {
         .alert("player.url.invalid", isPresented: $showValidationError) {
             Button("action.ok", role: .cancel) {}
         }
-        .fullScreenCover(item: $playbackRequest, onDismiss: {
-            PlayerOrientationController.setPlayerActive(false)
-        }) { request in
-            NavigationStack {
-                BuiltInMediaPlayerView(request: request)
-            }
+        .fullScreenCover(item: $audioFallbackRequest) { request in
+            StandaloneAudioPlayerView(request: request)
         }
         .greenfieldPlaybackCover(item: $greenfieldPlaybackRequest)
     }

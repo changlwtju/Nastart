@@ -1,6 +1,24 @@
+import AVKit
 import MediaPlayer
 import NetworkMedia
 import SwiftUI
+
+struct PlaybackAirPlayRouteButton: UIViewRepresentable {
+    var prioritizesVideoDevices = false
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor(AppTheme.accent)
+        picker.prioritizesVideoDevices = prioritizesVideoDevices
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.prioritizesVideoDevices = prioritizesVideoDevices
+        uiView.activeTintColor = UIColor(AppTheme.accent)
+    }
+}
 
 @MainActor
 struct PreparedFolderPlayback {
@@ -27,6 +45,7 @@ final class FolderPlaybackSession: ObservableObject, Identifiable {
     @Published private(set) var rowTitles: [UUID: String] = [:]
     @Published private(set) var rowDurations: [UUID: Int] = [:]
     @Published private var rendererCanChange = false
+    @Published var audioPlaybackRate: Double = 1.0
 
     private let prepare: (MediaPlaybackRequest, Bool) async -> PreparedFolderPlayback?
     private let resumeStore: LocalPlaybackResumeStore
@@ -56,6 +75,7 @@ final class FolderPlaybackSession: ObservableObject, Identifiable {
 
     var canEditQueue: Bool { canClearQueue && !isPreparing }
     var canClearQueue: Bool { isRunning && (active == nil || rendererCanChange) }
+    var canChangeModes: Bool { isRunning && !isPreparing && queue.count > 0 }
     var canGoPrevious: Bool { canEditQueue && queue.canGoPrevious }
     var canGoNext: Bool { canEditQueue && queue.canGoNext }
     var currentTitle: String? { queue.current.map { title(for: $0) } }
@@ -207,6 +227,13 @@ final class FolderPlaybackSession: ObservableObject, Identifiable {
         rendererAvailable(itemID: itemID)
     }
 
+    func handleVideoPictureInPictureClosed(itemID: UUID) -> Bool {
+        guard accepts(itemID) else { return false }
+        let pendingAdvance = deferredEnd == itemID
+        rendererAvailable(itemID: itemID)
+        return pendingAdvance && (isPreparing || active?.request.id != itemID)
+    }
+
     func start() {
         guard !isRunning else { return }
         isRunning = true
@@ -343,7 +370,15 @@ final class FolderPlaybackSession: ObservableObject, Identifiable {
     private func startActivePlayback() {
         guard let active else { return }
         if active.request.isAudioOnly {
-            let track = AudioPlaybackTrack(request: active.request, folder: self, resumeStore: resumeStore)
+            let track = AudioPlaybackTrack(
+                request: active.request,
+                folder: self,
+                initialPlaybackRate: audioPlaybackRate,
+                onPlaybackRateChanged: { [weak self] rate in
+                    self?.audioPlaybackRate = rate
+                },
+                resumeStore: resumeStore
+            )
             audioTrack = track
             track.start()
         } else {

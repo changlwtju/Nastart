@@ -79,7 +79,7 @@ struct NowPlayingListView: View {
                         }
                     }
                 }
-                .disabled(playback.isPreparing || playback.queue.count == 0)
+                .disabled(!playback.canChangeModes)
 
                 Section {
                     ForEach(playback.queue.playbackOrder) { item in
@@ -88,6 +88,8 @@ struct NowPlayingListView: View {
                     .onMove { offsets, destination in
                         playback.move(fromOffsets: offsets, toOffset: destination)
                     }
+                    .moveDisabled(!playback.canEditQueue)
+                    .deleteDisabled(!playback.canEditQueue)
                 }
             }
             .navigationTitle("player.queue.title")
