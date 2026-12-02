@@ -44,4 +44,4 @@
 | `iPhone 18 Pro Max` (`00008160-001468D401A0000A`) | `50001` | `PRE_KEYS: 39 -> POST_KEYS: 39` (`diff_keys: []`)，`REMEMBERED_HOST_PRESERVED: True` | 首页与遥测展示正常。 |
 | `常立文的iPad` (`00008120-000865400C920032`) | `7711` | `PRE_KEYS: 29 -> POST_KEYS: 29` (`diff_keys: []`)，`REMEMBERED_HOST_PRESERVED: True` | 首页与遥测展示正常。 |
 | `Appletv` (`00008110-000235903E99801E`) | `6685` | `PRE_KEYS: 19 -> POST_KEYS: 19` (`diff_keys: []`) | 保留当前媒体库入口与设置现场，正常启动。 |
-| `iPhone 13` (`8536819316572190` ECID) | 未连接配对 | 未更新（保持 Wave 2B `00b44ffe…`） | 待设备解锁配对。 |
+| `iPhone 13` (`00008110-001E543122E0401E`, iOS 16.3.1 USB) | `31112` | `PRE_KEYS: 38 -> POST_KEYS: 38` (`diff_keys: []`)，`REMEMBERED_HOST_PRESERVED: True` | USB 通道保数据覆装，PID `31133` 正常启动并截屏验证。 |

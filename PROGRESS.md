@@ -1,6 +1,6 @@
 # 当前进度
 
-2026-12-02 **实况动态海报、`LocalTrailers` 静音预告轮播与 Apple TV 首页精选栏已全端同步上线（`iPhone 18` `6ce9795a…` / `iPad` `6ce9795a…` / `Apple TV` `9109d382…`）**：
+2026-12-02 **实况动态海报、`LocalTrailers` 静音预告轮播与 Apple TV 首页精选栏已全四端同步上线（`iPhone 18` `6ce9795a…` / `iPhone 13` `6ce9795a…` / `iPad` `6ce9795a…` / `Apple TV` `9109d382…`）**：
 - **跨端实况播放层与设置开关**：[MediaDetailPresentation.swift](ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/MediaDetailPresentation.swift) 新增 `MediaLiveTrailerOverlay`（静音 `AVQueuePlayer` + `AVPlayerLooper`，iPhone/iPad 支持点击切换静音，正片拉起与离屏自动停止）并绑定 `appearance.livePosterPreview`；在 [MineView.swift](ios/Nastart/Nastart/Features/Mine/MineView.swift) 与 [TVNASViews.swift](tvos/NastartTV/Sources/TVNASViews.swift) 外观设置提供开关。
 - **双端预告与精选轮播落地**：tvOS [TVViews.swift](tvos/NastartTV/Sources/TVViews.swift) 与 [TVJellyfinClient.swift](tvos/NastartTV/Sources/TVJellyfinClient.swift) 新增 `TVJellyfinSpotlightCarousel`（首页前 5 部精选实况大卡轮播 + 多剧照 + 预告）与详介页 `localTrailerStreamURL`；iOS/iPadOS [LaunchpadView.swift](ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift) 扩展多剧照 `backdropImageTags` 8 秒轮播、详介页 `localTrailerStreamURL`，[EmbyLibraryView.swift](ios/Nastart/Nastart/Features/Launchpad/EmbyLibraryView.swift) 接入动态模糊海报背景。详见 [实况预告交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-LIVE-TRAILER-AND-SPOTLIGHT.md)。
 

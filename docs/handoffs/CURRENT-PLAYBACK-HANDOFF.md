@@ -1,8 +1,8 @@
 # 当前接续：同网络环境三入口大文件播放
 
-2026-12-02 **实况动态海报、`LocalTrailers` 静音预告与 Apple TV 首页精选轮播已更新真机（`iPhone 18 Pro Max` `6ce9795a…`、`iPad (A16)` `6ce9795a…`、`Apple TV 4K` `9109d382…`）**：
+2026-12-02 **实况动态海报、`LocalTrailers` 静音预告与 Apple TV 首页精选轮播已更新全部 4 台真机（`iPhone 18 Pro Max` `6ce9795a…`、`iPhone 13` `6ce9795a…`、`iPad (A16)` `6ce9795a…`、`Apple TV 4K` `9109d382…`）**：
 - 新增跨端 `MediaLiveTrailerOverlay` 与 `appearance.livePosterPreview` 开关，并在 tvOS `TVLibraryView` 顶部落地 `TVJellyfinSpotlightCarousel`；iPhone/iPad/tvOS Jellyfin 详介页统一接入本地预告流（静音防抖自动播放，无预告静默回落多剧照 Ken Burns 轮播），iOS/iPadOS Emby 详介页补充模糊海报背景。详单见 [实况预告交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-LIVE-TRAILER-AND-SPOTLIGHT.md)。
-- 全套回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`83` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；三台在线设备保数据覆装通过，`iPhone 18` `39 -> 39` 且 `REMEMBERED_HOST_PRESERVED: True`，`iPhone 13` 仍未配对。
+- 全套回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`83` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；四台在线设备保数据覆装通过，`iPhone 18`（`39 -> 39`）与 `iPhone 13`（`38 -> 38`）均保持 `REMEMBERED_HOST_PRESERVED: True`。
 
 2026-12-02 **Apple TV 启动台顶部收口、详情页剧照居中全宽与双端动态海报已更新真机（`iPhone 18 Pro Max` `68eebef2…`、`iPad (A16)` `68eebef2…`、`Apple TV 4K` `781d6f15…`）**：
 - 收口 tvOS 启动台顶部为单栏 DSM 摘要+状态胶囊+刷新胶囊；解除 `MediaDetailSummary` 的 `840pt` 宽度上限并在 `MediaDetailHero` 改为垂直居中排版（同步覆盖 `TVEmbyDetailView`/`TVPlexDetailView`）；新增跨端 `MediaMotionBackdrop`（Ken Burns + 流光高光）及 Jellyfin 多背景轮播、`MediaPosterCard` 描边与焦点光泽。详单见 [动态海报与TV精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-HEADER-HERO-AND-MOTION-POSTER.md)。
