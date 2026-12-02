@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **全屏视频「双击暂停/播放 + 横滑快进退」与 DS One「视频/音频/相册」主界面专项对标上线（详单见 [视频手势与主界面对标交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-VIDEO-DOUBLE-TAP-PLAYPAUSE.md)）**：
+- 修复视频全屏双击误触发左右 ±10 秒快进退的问题，改为全屏域双击切换播放/暂停（带居中反馈 HUD），横滑屏幕快进退保留并补强 `±秒数` 实时差值提示；`iPhone 17e` `365/366`（1 跳过，0 失败）通过，`iPad` / `iPhone 18 Pro Max` / `iPhone 13` 保数据覆装启动均成功。
+- 扩写 [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md) 第 3 章覆盖「视频 / 音频 / 相册」主界面设计体系与 Nastart P1/P2 改造映射，待按优先级推进后续媒体主页重构与视觉统一。
+
 2026-12-02 **Apple TV「事项」页聚焦切换与全端同质按钮字体统一上线 `Apple TV 4K`（详单见 [TV 事项聚焦与按钮统一交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-TASKS-FOCUS-AND-BUTTON-UNIFICATION.md)）**：
 - 通过共享 `TVFocusSegmentedBar`、`TVHeaderActionButton`（`TVType.body.weight(.medium)` / `56pt` 胶囊）与 `TVFormActionButton`，解决 `TVTasksView` 切「关注 / 待办 / 历史」需二次按确定、以及「立即检测 / 添加事项」和跨页面同质按钮字号/风格不统一问题；`tvOS 27.2` 模拟器 **87/87（0 失败）**通过，`Apple TV 4K` 保数据覆装（`226e1644…` / `20 -> 20` 键不变 / PID `6728`）完成，待用户在电视端目视与遥控复验。
 

@@ -3733,6 +3733,7 @@ private enum VideoGestureHUD: Equatable {
     case brightness(Double)
     case volume(Double)
     case pictureMode(VideoPictureMode)
+    case playbackState(isPlaying: Bool)
 }
 
 private struct PlaybackTopControlsHeightKey: PreferenceKey {
@@ -4590,12 +4591,19 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
                 if panMode == .seeking, let targetPosition = gestureTargetPosition, session.durationSeconds > 0 {
                     let targetSeconds = session.durationSeconds * targetPosition
-                    VStack(spacing: 4) {
+                    let startSeconds = session.durationSeconds * (gestureStartPosition ?? session.position)
+                    let deltaSeconds = Int((targetSeconds - startSeconds).rounded())
+                    HStack(spacing: 8) {
+                        Image(systemName: deltaSeconds >= 0 ? "forward.fill" : "backward.fill")
+                            .font(.subheadline.weight(.semibold))
                         Text("\(Self.formatPlayerTime(targetSeconds)) / \(session.durationText)")
                             .font(.subheadline.monospacedDigit().weight(.semibold))
+                        Text("(\(deltaSeconds >= 0 ? "+" : "")\(deltaSeconds)s)")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.8))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
                     .allowsHitTesting(false)
@@ -5878,29 +5886,40 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             return
         }
         guard session.errorMessage == nil,
-              canSeek,
-              let zone = VideoPlayerGesturePolicy.doubleTapZone(at: location.x, playerWidth: playerSize.width) else {
+              let action = VideoPlayerGesturePolicy.doubleTapAction(at: location.x, playerWidth: playerSize.width) else {
             return
         }
-        let now = ProcessInfo.processInfo.systemUptime
-        let accumulated = VideoPlayerGesturePolicy.accumulatedDoubleTapDelta(
-            previousDelta: doubleTapDeltaSeconds == 0 ? nil : doubleTapDeltaSeconds,
-            zone: zone,
-            lastTapAt: doubleTapLastAt,
-            now: now
-        )
-        let baseSeconds = (doubleTapLastAt.map { now - $0 <= 0.9 } == true)
-            ? doubleTapPendingTargetSeconds
-            : nil
-        let targetSeconds = jump(by: zone.deltaSeconds, baseSeconds: baseSeconds)
-        doubleTapZone = zone
-        doubleTapDeltaSeconds = accumulated
-        doubleTapLastAt = now
-        doubleTapPendingTargetSeconds = targetSeconds
-        doubleTapHUDRevision += 1
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if controlsVisible {
-            revealControls()
+        switch action {
+        case .togglePlayPause:
+            let willPlay = !session.isPlaying
+            session.togglePlayback()
+            showGestureHUD(.playbackState(isPlaying: willPlay), animated: true)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if controlsVisible {
+                revealControls()
+            }
+        case .seek(let zone):
+            guard canSeek else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let accumulated = VideoPlayerGesturePolicy.accumulatedDoubleTapDelta(
+                previousDelta: doubleTapDeltaSeconds == 0 ? nil : doubleTapDeltaSeconds,
+                zone: zone,
+                lastTapAt: doubleTapLastAt,
+                now: now
+            )
+            let baseSeconds = (doubleTapLastAt.map { now - $0 <= 0.9 } == true)
+                ? doubleTapPendingTargetSeconds
+                : nil
+            let targetSeconds = jump(by: zone.deltaSeconds, baseSeconds: baseSeconds)
+            doubleTapZone = zone
+            doubleTapDeltaSeconds = accumulated
+            doubleTapLastAt = now
+            doubleTapPendingTargetSeconds = targetSeconds
+            doubleTapHUDRevision += 1
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if controlsVisible {
+                revealControls()
+            }
         }
     }
 
@@ -6023,6 +6042,19 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .frame(minWidth: 100, minHeight: 78)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        case .playbackState(let isPlaying):
+            VStack(spacing: 6) {
+                Image(systemName: isPlaying ? "play.fill" : "pause.fill")
+                    .font(.title2.weight(.semibold))
+                Text(LocalizedStringKey(isPlaying ? "player.play" : "player.pause"))
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(minWidth: 96, minHeight: 78)
             .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
             .allowsHitTesting(false)
             .transition(.opacity)

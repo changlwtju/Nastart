@@ -133,7 +133,43 @@ DS One 根 TabBar（底栏 48pt，支持「模块设置」隐藏与拖拽排序�
 
 ---
 
-## 3. 落地优先级优化路线图（Nastart × Claude Design System）
+## 3. 核心媒体主界面专项对标：视频 / 音频 / 相册
+
+### 3.1 「视频」主界面与媒体库导航（`DSEmbyVideoHomeView` / 海报墙）
+
+- **DS One 实测亮点**（证据帧 `18_video_home.png`、`18b_video_home_scroll1.png`、`20_video_library_movies.png`）：
+  1. **零文字噪声开屏**：顶部去掉“已连接 · 用户名”状态栏，仅用 3 个浮动圆角控件（左上 `服务器切换胶囊` 集成“添加服务/刷新首页/媒体管理/关闭海报/账号管理/离线在线列表”；右上 `♡` 收藏与 `🔍` 搜索菜单支持本服/聚合双入口）。
+  2. **8 页全宽 Spotlight + 氛围延伸**：头图支持用户随开关关闭（「关闭海报」），标题使用 TMDB Logo 艺术字；主视觉色板随当前推荐剧照向下渐变贯穿至底部的媒体库货架。
+  3. **多货架节奏与库容掌控**：依次为 `我的媒体`（16:9 横向分类卡 + 直接叠字）→ `继续观看` → `最新电视剧`（左下暗色集数条 `129集`）→ `最新电影`（右上浅黄评分条 `★ 7.5`）→ `最新动漫` → **底部 3 格库容量统计磁贴**（`47 电影 / 61 电视剧 / 2,001 剧集`）。
+  4. **海报墙工具效率**：进入分类（如 `电影`）顶部即挂 `4` 枚平铺筛选胶囊（`电影 / 风格 / 工作室 / 文件夹`）+ 右上 `↑↓` 排序，无需点开二级抽屉。
+- **DS One 短板（Nastart 需规避）**：浮动顶栏缺乏吸顶磨砂背板，向下滚动后（`18b`）顶栏胶囊与 iOS 状态栏直接撞上卡片与海报文字。
+- **对比 Nastart 现状**：
+  - [JellyfinHomeView](../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift#L11453) 已有 Hero 轮播 + 2.5D/片花，但顶部多一条账号横幅且缺「多源聚合搜索」「库容统计条」与「海报墙筛选胶囊」；
+  - [EmbyLibraryView.swift](../../ios/Nastart/Nastart/Features/Launchpad/EmbyLibraryView.swift) 仍为表单 `List` 列表，缺少封面化首页与 `16:9` 媒体库入口卡，建议对齐 Jellyfin 的媒体首页骨架。
+
+### 3.2 「音频」主界面与播放中枢（`DSMusicView`）
+
+- **DS One 实测亮点**（证据帧 `23a_audio_home.png`、`06c_container_list.png`）：
+  1. **流媒体杂志化首屏（而非工具表单）**：顶栏将 `[音源切换]`、`[🔍 搜索歌手/歌曲/专辑]` 与 `[队列/音源入口]` 收在同一行 `44pt` 高度，大拇指或单手点击即可检索全曲库。
+  2. **中央焦点区「推荐专辑」轮播**：主专辑封面 `184×184` 居中放大、左右露出相邻两张专辑（`134×155`），右上配「专辑漫游」（随机/发现图标），下方紧接专辑名与艺人副标题。
+  3. **4 列量化功能磁贴**：`歌曲 (163)` / `歌手 (6)` / `专辑 (22)` / `歌单 (1)` 用 `80×97` 统一圆角白卡展示数量与分类入口，一眼看清曲库规模并取代单调纯文字标签。
+  4. **货架延伸 + 常驻 `PopupBarView`**：向下为横向封面货架「我的歌单（含智能入口“猜你想听”+ 右侧“新建歌单”胶囊）」与「我的专辑（封面右侧露黑胶唱片边缘暗示专辑质感）」；底部保留 `64pt` 迷你播放条（封面/歌名·歌手/队列/播放暂停/下一曲）。
+- **对比 Nastart 现状**：
+  - Nastart 音频引擎（[AudioStationLibraryView.swift](../../ios/Nastart/Nastart/Features/Launchpad/AudioStationLibraryView.swift)、Navidrome、`AudioPlayerView`、双栏歌词、专辑取色背景、MiniPlayer）核心能力非常扎实，但入口主页采用 `List + 顶部分段胶囊` 表单式呈现，把「直通/转码开关」放在页面最顶端，视觉上像设置页而非音乐 App；建议将传输模式/设置收进右上 `···` 菜单，首屏升级为 **「搜索顶栏 + 推荐专辑焦点轮播 + 4 格统计入口卡 + 歌单/最近专辑封面墙」**。
+
+### 3.3 「相册」主界面（Synology Photos 空间浏览）
+
+- **DS One 实测亮点**（证据帧 `24_photos_home.png`）：
+  1. **专属相册空间心智**：顶栏提供 `[个人空间 ⌄]` 空间切换（个人/共享空间）、筛选与相册设置，彻底把看图/看手机备份视频与纯目录管理分开。
+  2. **视觉化分类拼图**：顶部横向 `分类` 卡片（`最近添加 / 人物 / 位置 / 标签`）使用 2×2 缩略拼图直接预览内容；`相册` 分区紧随其后。
+  3. **4 列密集时间轴 + 拇指区视图分段器**：主体按日（`2026-11-29`）倒序 4 列高密度贴合网格展示照片与视频，视频缩略图右上角标注 `时长 + ▶`；底部 TabBar 上方悬浮 `天 / 月 / 年 / 文件夹` 四段白底分段条，单手秒切时间维度与原始文件夹视角。
+- **DS One 短板（Nastart 可做好兜底）**：`人物` 与 `标签` 无索引数据时留大白块，缺少空态占位图标。
+- **对比 Nastart 现状**：
+  - Nastart 目前查看照片或手机备份多媒体需经 `设备 → 文件浏览`（[FileBrowserView](../../ios/Nastart/Nastart/Features/Devices/DevicesView.swift#L722)）的纯行列表，缺少「缩略图网格 + 视频时长角标 + 天/月/文件夹切换」。中期建议为 Synology Photos / `/photo` 媒体目录及 Jellyfin/Emby 相册库增加轻量 **「网格相册视图（Grid Mode）」与 `天 / 月 / 文件夹` 分段栏**，让 NAS 照片浏览从“找文件”升级为“看相册”。
+
+---
+
+## 4. 落地优先级优化路线图（Nastart × Claude Design System）
 
 本表仅整理基于实证发现的改进项与具体代码落点，供确认优先级后逐批推进：
 
@@ -142,8 +178,9 @@ DS One 根 TabBar（底栏 48pt，支持「模块设置」隐藏与拖拽排序�
 | **P0** | **全端 Claude 视觉令牌铁律** | 收紧卡片圆角（统一 `16–20pt`）、单色细线图标或同色暖橙底标、消除多卡片混用圆角与字体大小跳跃；禁止 `390pt` 窄屏三列横向统计溢出裁切 | [AppTheme.swift](../../ios/Nastart/Nastart/Core/Design/AppTheme.swift), [ServiceCardView.swift](../../ios/Nastart/Nastart/Features/Launchpad/ServiceCardView.swift) |
 | **P0** | **详情页交互区降噪与「从头播放」收拢** | iOS & tvOS 影片详情保留唯一主视觉高对比「继续播放 / 播放」胶囊；将「从头播放 / 收藏 / 标已看 / 音字幕」收拢为统一同级图标/轻量次按钮组，叠加氛围色延伸背景并确保白/亮海报 L 形遮罩对比度 | [MediaDetailPresentation.swift](../../ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/MediaDetailPresentation.swift), `TVViews.swift` |
 | **P0** | **「我的」高密度一屏化重组** | 顶部精简状态/主题试用卡，下方以 2 组紧凑列表（`48–50pt` 行高 + 统一单色细线图标）一屏容纳核心入口，对齐「外观 / 播放器 / 同步 / 诊断 / 隐私 / 关于」 | [MineView.swift](../../ios/Nastart/Nastart/Features/Mine/MineView.swift) |
+| **P1** | **「视频 / 音频」主界面沉浸化升级** | Emby 对齐封面化首页（取消纯表单 List）；Jellyfin 去掉顶部账号横幅改简洁顶栏胶囊、补底部库容条与海报墙筛选胶囊；Audio Station / Navidrome 将转码设置收进菜单，首屏升级为「推荐专辑轮播 + 4 格统计磁贴 + 歌单/专辑封面货架」 | [EmbyLibraryView.swift](../../ios/Nastart/Nastart/Features/Launchpad/EmbyLibraryView.swift), [AudioStationLibraryView.swift](../../ios/Nastart/Nastart/Features/Launchpad/AudioStationLibraryView.swift), [LaunchpadView.swift](../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift) |
 | **P1** | **「事项」去嵌套与图标语义统一** | 取消监测项双层边框卡嵌套，改为等高标准分组行；统一「监测项 / 待处理 / 历史」图标与状态色语义 | [TasksView.swift](../../ios/Nastart/Nastart/Features/Tasks/TasksView.swift) |
 | **P1** | **容器 / 系统监控闭环视图增强** | 参考 DS One `Container`（概览+项目+容器+映像）与「剧集季度+选集工具条」，增强 Nastart Docker/服务详情结构化卡片（常规/环境变量/端口卡片化）与剧集选集快捷栏 | [LaunchpadView.swift](../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift), [EmbyLibraryView.swift](../../ios/Nastart/Nastart/Features/Launchpad/EmbyLibraryView.swift) |
-| **P2** | **播放器 HUD 自定义按钮与评分条可选化** | 借鉴 DS One「自定义播放器按钮」微开关面板，允许按需精简横屏 HUD；在 `#if DEBUG` 调试阶段提供主题切换实时对照 | `MineView.swift`, `SharedBuiltInPlayerView.swift` |
+| **P2** | **「相册」4 列时间轴网格与播放器 HUD 自定义** | 对接 Synology Photos 或为图片目录提供「4 列网格 + 天/月/文件夹」视图，并在播放器与外观设置补齐 HUD 自定义开关 | [DevicesView.swift](../../ios/Nastart/Nastart/Features/Devices/DevicesView.swift), `MineView.swift` |
 
 > **结语**：DS One 胜在 **高频场景高度收拢（「我的」单卡十行、`Container` 五标签闭环、视频单主按钮+氛围取色延伸、剧集选集工具条）**，但其致命短板同样明显（同 App 内 `#FFFFFF` 与 `#E2E2E3` 卡片混用、`390pt` 横向监控裁切、亮图缺暗色保护遮罩、返回按钮无护盾撞状态栏、缺少动态海报与 Apple TV 原生深度打磨）。Nastart 若在现有 **Claude 单色暖橙系统 + 三套主题 + 2.5D 动态海报/片花预览 + 全端播放引擎** 的强底座上，吸收 DS One 的卡片密度、信息分层与主次克制，即可在 iPhone / iPad / Apple TV 全端实现清晰代差领先。

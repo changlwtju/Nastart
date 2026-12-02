@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **全屏视频「双击暂停/播放 + 横滑快进退」手势修正与 DS One「视频/音频/相册」主界面对标已完成（iOS/iPadOS 三机 `07f075e0…` 更新上线）**：
+- `VideoPlayerGesturePolicy` 默认将双击统一为播放/暂停切换并附带居中播放态 HUD，横滑快进退胶囊补充方向图标与 `±秒数` 差值显示；`iPhone 17e` 单测 `365/366`（1 既有跳过，0 失败）通过；`iPad`（`29 -> 29`）、`iPhone 18 Pro Max`（`39 -> 39`，域名保留）与 `iPhone 13`（`38 -> 38`）全部保数据覆装启动成功。
+- [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md) 第 3 章已增补视频/音频/相册三大主界面对标及 P1/P2 改进路径，详单见 [视频手势与主界面对标交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-VIDEO-DOUBLE-TAP-PLAYPAUSE.md)。
+
 2026-12-02 **Apple TV「事项」页聚焦切段（无需按确定）与全端同质功能按钮字体统一已更新至 `Apple TV 4K`（`226e1644…` / PID `6728`）**：
 - 新增共享 `TVFocusSegmentedBar` 与 `TVHeaderActionButton` / `TVFormActionButton`，使「关注 / 待办 / 历史」随遥控方向键焦点即时切换且上下返回不跑偏，并将「立即检测 / 添加事项」及各页顶栏/子页同质操作按钮统一至 `TVType.body`（`26pt`）胶囊标准；临时 `tvOS 27.2` 模拟器 **87/87**（含新增 UI 聚焦与胶囊高度回归）通过，`Apple TV 4K` 保数据覆装 `PRE_KEYS: 20 -> POST_KEYS: 20` 零差异并正常拉起，详单见 [TV 事项聚焦与按钮统一交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-TASKS-FOCUS-AND-BUTTON-UNIFICATION.md)。
 

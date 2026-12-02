@@ -1,5 +1,9 @@
 # 当前进度
 
+2026-12-02 **全屏视频手势改为「双击暂停/播放 + 横滑快进退」并补全 DS One「音视频相册」主界面对标（全三台 iOS/iPadOS 真机 `07f075e0…` 已更新）**：
+- 在 [VideoPlayerInteractionPolicy.swift](ios/Nastart/Nastart/Playback/Core/VideoPlayerInteractionPolicy.swift) 与 [LaunchpadView.swift](ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift) 将双击手势默认改为全屏域播放/暂停切换（配居中暂停/播放 HUD 反馈），横滑拖拽承担快进/快退并增加时间差 `+XXs/-XXs` 与方向反馈；[MiniPlayerTests.swift](ios/Nastart/NastartTests/MiniPlayerTests.swift) 补充回归断言，`iPhone 17e`（`-skip-testing:PlaybackNextCoreTests`）**365 通过 / 1 既有跳过 / 0 失败**。
+- 在 [DS One 全量拆解与对标方案](docs/research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md) 第 3 章增补「视频 / 音频 / 相册」三大核心主界面对标分析及 P1/P2 升级路线；`Nastart.app`（`07f075e0…`）已保数据覆装并拉起 `iPad`（`29 -> 29`，PID `7763`）、`iPhone 18 Pro Max`（`39 -> 39`，`REMEMBERED_HOST_PRESERVED: True`，PID `50397`）与 `iPhone 13`（`38 -> 38`，USB 启动成功），详单见 [视频手势与主界面对标交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-VIDEO-DOUBLE-TAP-PLAYPAUSE.md)。
+
 2026-12-02 **Apple TV「事项」页聚焦自动切换（关注 / 待办 / 历史）及全端同质按钮字体尺寸统一已更新至 `Apple TV 4K`（`tvOS 226e1644…`，PID `6728`）**：
 - 在 [TVViews.swift](tvos/NastartTV/Sources/TVViews.swift) 新增 `TVFocusSegmentedBar`、`TVHeaderActionButton`（`TVType.body.weight(.medium)` / `56pt` 胶囊）与 `TVFormActionButton`；修正 [TVNASViews.swift](tvos/NastartTV/Sources/TVNASViews.swift) `TVTasksView` 须按「确定」才能切换「关注 / 待办 / 历史」及「立即检测 / 添加事项」字体过小问题，并同步统一 `TVTaskEditor`/`TVTaskDetail`/启动台/设备/文件/证书/Agent 及 `TVEmbyView`/`TVAudioStationView`/`TVPlexView` 同质按钮字阶与胶囊规格。
 - 临时 `tvOS 27.2` 模拟器跑通 `NastartTVTests` + 新增 [TVLaunchTests.swift](tvos/NastartTV/UITests/TVLaunchTests.swift) `testOfflineTasksFocusSwitchingAndHeaderButtons` 等 **87 项全部通过（0 失败 / 0 跳过）**；真机签名校验及嵌入库检查通过，已在在线 `Apple TV 4K` 保数据覆装（`PRE_KEYS: 20 -> POST_KEYS: 20`, `diff_keys: []`）并拉起至 PID `6728`，详单见 [TV 事项聚焦与按钮统一交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-TV-TASKS-FOCUS-AND-BUTTON-UNIFICATION.md)。

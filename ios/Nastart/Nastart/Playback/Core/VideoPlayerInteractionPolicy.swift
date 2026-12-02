@@ -88,9 +88,25 @@ enum VideoDoubleTapZone: Equatable, Sendable {
     }
 }
 
+enum VideoDoubleTapAction: Equatable, Sendable {
+    case togglePlayPause
+    case seek(VideoDoubleTapZone)
+}
+
 /// Pure hit-zone and drag classification policy for built-in video gestures.
 enum VideoPlayerGesturePolicy {
     static let edgeSystemInset: CGFloat = 24
+
+    static func doubleTapAction(
+        at locationX: CGFloat,
+        playerWidth: CGFloat,
+        seekOnDoubleTap: Bool = false
+    ) -> VideoDoubleTapAction? {
+        guard let zone = doubleTapZone(at: locationX, playerWidth: playerWidth) else {
+            return nil
+        }
+        return seekOnDoubleTap ? .seek(zone) : .togglePlayPause
+    }
 
     static func doubleTapZone(at locationX: CGFloat, playerWidth: CGFloat) -> VideoDoubleTapZone? {
         guard playerWidth.isFinite, playerWidth > 0,

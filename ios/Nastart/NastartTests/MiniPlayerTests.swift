@@ -675,6 +675,17 @@ final class VideoPlayerGestureAndPictureTests: XCTestCase {
         let expiredWindow = VideoPlayerGesturePolicy.accumulatedDoubleTapDelta(
             previousDelta: -10, zone: .rewind, lastTapAt: 10.7, now: 12.0)
         XCTAssertEqual(expiredWindow, -10)
+
+        // Default double-tap toggles play/pause anywhere within valid bounds.
+        XCTAssertEqual(VideoPlayerGesturePolicy.doubleTapAction(at: 40, playerWidth: 390), .togglePlayPause)
+        XCTAssertEqual(VideoPlayerGesturePolicy.doubleTapAction(at: 195, playerWidth: 390), .togglePlayPause)
+        XCTAssertEqual(VideoPlayerGesturePolicy.doubleTapAction(at: 350, playerWidth: 390), .togglePlayPause)
+        XCTAssertNil(VideoPlayerGesturePolicy.doubleTapAction(at: -1, playerWidth: 390))
+        XCTAssertNil(VideoPlayerGesturePolicy.doubleTapAction(at: 100, playerWidth: 0))
+        XCTAssertEqual(
+            VideoPlayerGesturePolicy.doubleTapAction(at: 40, playerWidth: 390, seekOnDoubleTap: true),
+            .seek(.rewind)
+        )
     }
 
     func testPanAxisZonesAndControlBarNonConflict() {
