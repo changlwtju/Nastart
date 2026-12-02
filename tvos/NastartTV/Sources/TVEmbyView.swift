@@ -588,7 +588,7 @@ private struct TVEmbyDetailView: View {
                     previewPaused: playbackSheet != nil
                 ) {
                     if let poster {
-                        Image(uiImage: poster).resizable().scaledToFill().blur(radius: 14)
+                        Image(uiImage: poster).resizable().scaledToFill()
                     } else {
                         Color(white: 0.12)
                     }

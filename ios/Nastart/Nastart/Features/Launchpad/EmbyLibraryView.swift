@@ -294,7 +294,7 @@ private struct EmbyDetailView: View {
                 preview: previewSource,
                 previewPaused: player != nil
             ) {
-                EmbyArtwork(store: store, item: current).blur(radius: 14)
+                EmbyArtwork(store: store, item: current)
             } poster: {
                 EmbyArtwork(store: store, item: current)
             } content: {
@@ -324,6 +324,7 @@ private struct EmbyDetailView: View {
             .frame(maxWidth: 820, alignment: .leading)
             .padding(18)
         }
+        .mediaDetailScrollContainer()
         .nastartPageTheme()
         .navigationTitle(current.Name)
         .task { await reload() }

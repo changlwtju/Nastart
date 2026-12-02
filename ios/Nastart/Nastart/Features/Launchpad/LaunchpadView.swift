@@ -11718,9 +11718,9 @@ private struct JellyfinCyclingBackdrop: View {
             backdropIndex = 0
             guard livePosterPreview, backdropCount > 1 else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                try? await Task.sleep(nanoseconds: 4_500_000_000)
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 1.2)) {
+                withAnimation(.easeInOut(duration: 1.4)) {
                     backdropIndex = (backdropIndex + 1) % backdropCount
                 }
             }
@@ -12342,6 +12342,7 @@ private struct JellyfinMusicAlbumView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            .mediaDetailScrollContainer()
         }
         .background { NastartThemeBackground() }
         .nastartPageTheme()
@@ -12441,6 +12442,7 @@ private struct JellyfinSeriesView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            .mediaDetailScrollContainer()
         }
         .background { NastartThemeBackground() }
         .nastartPageTheme()
@@ -12616,6 +12618,7 @@ private struct JellyfinMediaDetailView: View {
                 }
                 .frame(width: geometry.size.width, alignment: .leading)
             }
+            .mediaDetailScrollContainer()
         }
         .background { NastartThemeBackground() }
         .nastartPageTheme()

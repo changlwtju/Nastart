@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **详情页 Hero 电影级动态海报重构与滑动流畅度修复已更新全四台真机（iOS `652f8019…` / tvOS `7d29bf5f…`）**：
+- `MediaMotionBackdrop` 改用 `.task(id: motionEnabled)` `60ms` settle 后启动硬件仿射 Ken Burns 推拉（进入即动），清除 3 层 `.plusLighter` 扫光、小海报垂直晃动与 Emby/NetworkMedia 动态层 `.blur(...)` 卡顿源；接入 `mediaDetailScrollContainer()` 实现 iOS/iPadOS 详情页下拉弹性延伸缩放 + 上滑 `0.35x` 景深视差，并将实况片花/预告防抖缩至 `300ms`、多剧照轮播节拍提速（iOS `4.5s` / tvOS `5s`）。
+- 回归与真机：`NetworkMedia`（过滤子进程 HTTP 后 `370/6 skip/0 fail`）、`NastartTests`（`366/1 skip/0 fail`）、`NastartTVTests`（`84/84`）+ `NastartTVUITests` 离线 `4/4` 均通过；`iPad`（`29 -> 29`）、`iPhone 18 Pro Max`（`39 -> 39`，域名保留）、`iPhone 13`（`38 -> 38`，PID `31294`）与 `Appletv`（`20 -> 20`）均保数据覆装并拉起，详单见 [Hero 动态海报与视差交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-HERO-MOTION-AND-PARALLAX.md)。
+
 2026-12-02 **全屏视频「双击暂停/播放 + 横滑快进退」手势修正与 DS One「视频/音频/相册」主界面对标已完成（iOS/iPadOS 三机 `07f075e0…` 更新上线）**：
 - `VideoPlayerGesturePolicy` 默认将双击统一为播放/暂停切换并附带居中播放态 HUD，横滑快进退胶囊补充方向图标与 `±秒数` 差值显示；`iPhone 17e` 单测 `365/366`（1 既有跳过，0 失败）通过；`iPad`（`29 -> 29`）、`iPhone 18 Pro Max`（`39 -> 39`，域名保留）与 `iPhone 13`（`38 -> 38`）全部保数据覆装启动成功。
 - [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md) 第 3 章已增补视频/音频/相册三大主界面对标及 P1/P2 改进路径，详单见 [视频手势与主界面对标交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-VIDEO-DOUBLE-TAP-PLAYPAUSE.md)。

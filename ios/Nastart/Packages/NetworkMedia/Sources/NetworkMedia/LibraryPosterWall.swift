@@ -496,9 +496,6 @@ struct NetworkPosterCardStyle: ButtonStyle {
                     // Match the hero's real shape; a fixed 16:9 fit left blank bands in taller heroes.
                     NetworkLocalPoster(library: library, file: file, model: model,
                         aspect: geometry.size.height > 0 ? geometry.size.width / geometry.size.height : 16.0 / 9.0, tmdb: tmdb)
-                        #if os(tvOS)
-                        .blur(radius: 8)
-                        #endif
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }.accessibilityHidden(true)
@@ -639,6 +636,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
                     #endif
                     .frame(width: geometry.size.width, alignment: .leading)
                 }
+                .mediaDetailScrollContainer()
             }.modifier(NetworkPageStyle()).navigationTitle("")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)

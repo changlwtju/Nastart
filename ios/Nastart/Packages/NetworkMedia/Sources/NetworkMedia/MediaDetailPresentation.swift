@@ -101,7 +101,7 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
       stop()
       currentSource = source
       startTask = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: 950_000_000)
+        try? await Task.sleep(nanoseconds: 300_000_000)
         guard !Task.isCancelled, let self, self.currentSource == source else { return }
         let asset = AVURLAsset(url: source.url)
         let item = AVPlayerItem(asset: asset)
@@ -317,13 +317,40 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
 
   /// GPU-composited 2.5D Ken Burns zoom, pan, dual-lobe ambient lighting, and subtle
   /// projector shimmer for hero backdrops across iPhone, iPad, and Apple TV.
+  enum MediaDetailScrollSpace {
+    static let name = "nastart.mediaDetailScroll"
+  }
+
+  private struct MediaDetailScrollParallaxKey: EnvironmentKey {
+    static let defaultValue = false
+  }
+
+  extension EnvironmentValues {
+    public var mediaDetailScrollParallaxEnabled: Bool {
+      get { self[MediaDetailScrollParallaxKey.self] }
+      set { self[MediaDetailScrollParallaxKey.self] = newValue }
+    }
+  }
+
+  extension View {
+    /// Marks an enclosing `ScrollView` as the coordinate space for `MediaDetailHero`
+    /// pull-down stretch and scroll-depth parallax on iOS/iPadOS.
+    public func mediaDetailScrollContainer() -> some View {
+      #if os(iOS)
+        coordinateSpace(name: MediaDetailScrollSpace.name)
+          .environment(\.mediaDetailScrollParallaxEnabled, true)
+      #else
+        self
+      #endif
+    }
+  }
+
   public struct MediaMotionBackdrop<Content: View>: View {
     let subtle: Bool
     let content: Content
     @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drifting = false
-    @State private var glowPhase = false
 
     public init(subtle: Bool = false, @ViewBuilder content: () -> Content) {
       self.subtle = subtle
@@ -334,82 +361,33 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
 
     public var body: some View {
       GeometryReader { proxy in
-        let scale: CGFloat = motionEnabled ? (drifting ? (subtle ? 1.065 : 1.13) : 1.02) : 1.0
-        let shiftX: CGFloat = motionEnabled ? (drifting ? (subtle ? -9 : -18) : (subtle ? 9 : 18)) : 0
-        let shiftY: CGFloat = motionEnabled ? (drifting ? (subtle ? -5 : -10) : (subtle ? 5 : 10)) : 0
-        ZStack {
-          content
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .scaleEffect(scale, anchor: .center)
-            .offset(x: shiftX, y: shiftY)
-            .animation(
-              motionEnabled
-                ? .easeInOut(duration: subtle ? 13 : 14).repeatForever(autoreverses: true)
-                : .default,
-              value: drifting)
-          if motionEnabled {
-            RadialGradient(
-              colors: [
-                Color(red: 0.94, green: 0.50, blue: 0.28).opacity(subtle ? 0.10 : 0.16),
-                .clear
-              ],
-              center: glowPhase ? .topTrailing : .bottomLeading,
-              startRadius: 16,
-              endRadius: max(proxy.size.width, proxy.size.height) * 0.65
-            )
-            .blendMode(.plusLighter)
-            .animation(
-              .easeInOut(duration: 9).repeatForever(autoreverses: true),
-              value: glowPhase)
-            .allowsHitTesting(false)
-
-            RadialGradient(
-              colors: [
-                Color(red: 0.24, green: 0.52, blue: 0.88).opacity(subtle ? 0.08 : 0.14),
-                .clear
-              ],
-              center: glowPhase ? .bottomLeading : .topLeading,
-              startRadius: 12,
-              endRadius: max(proxy.size.width, proxy.size.height) * 0.58
-            )
-            .blendMode(.plusLighter)
-            .animation(
-              .easeInOut(duration: 11).repeatForever(autoreverses: true),
-              value: glowPhase)
-            .allowsHitTesting(false)
-
-            LinearGradient(
-              colors: [.clear, .white.opacity(subtle ? 0.04 : 0.07), .clear],
-              startPoint: glowPhase ? .leading : .top,
-              endPoint: glowPhase ? .bottomTrailing : .trailing
-            )
-            .blendMode(.plusLighter)
-            .animation(
-              .easeInOut(duration: 10).repeatForever(autoreverses: true),
-              value: glowPhase)
-            .allowsHitTesting(false)
-          }
-        }
-        .frame(width: proxy.size.width, height: proxy.size.height)
-        .clipped()
+        let scale: CGFloat = motionEnabled ? (drifting ? (subtle ? 1.08 : 1.15) : (subtle ? 1.02 : 1.04)) : 1.0
+        let shiftX: CGFloat = motionEnabled ? (drifting ? (subtle ? -10 : -18) : (subtle ? 10 : 18)) : 0
+        let shiftY: CGFloat = motionEnabled ? (drifting ? (subtle ? -5 : -9) : (subtle ? 5 : 9)) : 0
+        content
+          .frame(width: proxy.size.width, height: proxy.size.height)
+          .scaleEffect(scale, anchor: .center)
+          .offset(x: shiftX, y: shiftY)
+          .animation(
+            motionEnabled
+              ? .easeInOut(duration: subtle ? 13 : 14).repeatForever(autoreverses: true)
+              : .default,
+            value: drifting)
+          .frame(width: proxy.size.width, height: proxy.size.height)
+          .clipped()
       }
-      .onAppear {
+      .task(id: motionEnabled) {
+        drifting = false
         guard motionEnabled else { return }
-        drifting = true
-        glowPhase = true
-      }
-      .onChange(of: livePosterPreview) { enabled in
-        if enabled && !reduceMotion {
+        // Yield briefly past NavigationStack push transition so repeatForever binds cleanly on initial entry.
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        guard !Task.isCancelled, motionEnabled else { return }
+        withAnimation(.easeInOut(duration: subtle ? 13 : 14).repeatForever(autoreverses: true)) {
           drifting = true
-          glowPhase = true
-        } else {
-          drifting = false
-          glowPhase = false
         }
       }
       .onDisappear {
         drifting = false
-        glowPhase = false
       }
     }
   }
@@ -425,9 +403,7 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
     let previewPaused: Bool
     @State private var isTrailerMuted = true
     @State private var isPlayingLivePreview = false
-    @State private var posterFloat = false
-    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.mediaDetailScrollParallaxEnabled) private var scrollParallaxEnabled
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -448,10 +424,6 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
       self.content = content()
     }
 
-    private var posterParallaxOffset: CGFloat {
-      (!reduceMotion && livePosterPreview) ? (posterFloat ? -3 : 3) : 0
-    }
-
     public var body: some View {
       #if os(tvOS)
         ZStack(alignment: .leading) {
@@ -469,12 +441,6 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
             if showsPoster {
               artwork
                 .frame(width: 200, height: 300)
-                .offset(y: posterParallaxOffset)
-                .animation(
-                  (!reduceMotion && livePosterPreview)
-                    ? .easeInOut(duration: 7).repeatForever(autoreverses: true)
-                    : .default,
-                  value: posterFloat)
             }
             content.frame(maxWidth: .infinity, alignment: .leading)
           }
@@ -496,10 +462,6 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
           RoundedRectangle(cornerRadius: 20, style: .continuous)
             .stroke(.white.opacity(0.14), lineWidth: 1)
         )
-        .onAppear {
-          if !reduceMotion && livePosterPreview { posterFloat = true }
-        }
-        .onDisappear { posterFloat = false }
       #else
         Group {
           if typeSize.isAccessibilitySize {
@@ -512,12 +474,6 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
               if showsPoster {
                 artwork
                   .frame(width: posterWidth, height: posterHeight)
-                  .offset(y: posterParallaxOffset * 0.7)
-                  .animation(
-                    (!reduceMotion && livePosterPreview)
-                      ? .easeInOut(duration: 7).repeatForever(autoreverses: true)
-                      : .default,
-                    value: posterFloat)
               }
               content.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -528,17 +484,39 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .bottom)
         .background {
-          ZStack {
-            MediaMotionBackdrop {
-              backdrop
+          GeometryReader { heroGeo in
+            let baseWidth = heroGeo.size.width
+            let baseHeight = heroGeo.size.height
+            let rawMinY = scrollParallaxEnabled
+              ? heroGeo.frame(in: .named(MediaDetailScrollSpace.name)).minY
+              : 0
+            let pullDown = scrollParallaxEnabled ? min(max(rawMinY, 0), 220) : 0
+            let scrollUp = scrollParallaxEnabled ? min(max(-rawMinY, 0), baseHeight) : 0
+            let pullScale: CGFloat = 1 + min(pullDown / 300, 0.24)
+            let parallaxY: CGFloat = scrollUp * 0.35
+
+            ZStack {
+              Group {
+                MediaMotionBackdrop {
+                  backdrop
+                }
+                MediaLiveTrailerOverlay(
+                  source: preview,
+                  paused: previewPaused,
+                  isMuted: $isTrailerMuted,
+                  isPlayingLive: $isPlayingLivePreview
+                )
+              }
+              .frame(width: baseWidth, height: baseHeight + pullDown)
+              .scaleEffect(pullScale, anchor: .center)
+              .offset(y: parallaxY)
+
+              scrim
+                .frame(width: baseWidth, height: baseHeight + pullDown)
             }
-            MediaLiveTrailerOverlay(
-              source: preview,
-              paused: previewPaused,
-              isMuted: $isTrailerMuted,
-              isPlayingLive: $isPlayingLivePreview
-            )
-            scrim
+            .frame(width: baseWidth, height: baseHeight + pullDown)
+            .clipped()
+            .offset(y: -pullDown / 2)
           }
         }
         .overlay(alignment: .topLeading) {
@@ -562,11 +540,7 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
             .padding(.leading, 14)
           }
         }
-        .foregroundStyle(.white).environment(\.colorScheme, .dark).clipped()
-        .onAppear {
-          if !reduceMotion && livePosterPreview { posterFloat = true }
-        }
-        .onDisappear { posterFloat = false }
+        .foregroundStyle(.white).environment(\.colorScheme, .dark)
       #endif
     }
     private var liveBadgeLabel: some View {

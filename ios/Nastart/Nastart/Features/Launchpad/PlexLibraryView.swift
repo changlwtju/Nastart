@@ -503,6 +503,7 @@ private struct PlexDetailView: View {
             .frame(maxWidth: 820, alignment: .leading)
             .padding(18)
         }
+        .mediaDetailScrollContainer()
         .nastartPageTheme()
         .navigationTitle(current.title)
         .task { await reload() }

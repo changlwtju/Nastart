@@ -1210,7 +1210,7 @@ struct TVBackdrop: View {
             backdropIndex = 0
             guard cyclesBackdrops, item.kind != "Episode", backdropCount > 1 else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeInOut(duration: 1.4)) {
                     backdropIndex = (backdropIndex + 1) % backdropCount

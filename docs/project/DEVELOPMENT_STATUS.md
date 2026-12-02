@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **详情页 Hero 电影级动态海报重构与滑动流畅度修复已在四台真机同步上线（详单见 [Hero 动态海报与视差交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-HERO-MOTION-AND-PARALLAX.md)）**：
+- 修复 `NavigationStack` 入场抑制 `.repeatForever` 动画导致仅在播放退出后才生效的问题（改用 `.task(id: motionEnabled)` `60ms` 后启动），全面剔除 `.plusLighter` 扫光条、左下角小海报上下晃动与动态层 `.blur(...)` 离屏渲染卡顿源，并以 `.mediaDetailScrollContainer()` 在 iOS/iPadOS 详情页接入下拉弹性延伸缩放 + 上滑 `0.35x` 景深视差，实况片段防抖缩至 `300ms`、多剧照轮播提速至 `4.5s`/`5s`。
+- `NetworkMediaTests`（过滤子进程 HTTP 后 `370/6 skip/0 fail`）、`iPhone 17e` `NastartTests`（`366/1 skip/0 fail`）、`tvOS 27.2` `NastartTVTests` `84/84` + 离线 4 项 `NastartTVUITests` 均通过；签名包（iOS `652f8019…` / tvOS `7d29bf5f…`）已在 `常立文的iPad`、`iPhone 18 Pro Max`、`iPhone 13` 与 `Appletv` 全部保数据覆装并拉起，待用户现场观感与跟手度确认。
+
 2026-12-02 **全屏视频「双击暂停/播放 + 横滑快进退」与 DS One「视频/音频/相册」主界面专项对标上线（详单见 [视频手势与主界面对标交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-VIDEO-DOUBLE-TAP-PLAYPAUSE.md)）**：
 - 修复视频全屏双击误触发左右 ±10 秒快进退的问题，改为全屏域双击切换播放/暂停（带居中反馈 HUD），横滑屏幕快进退保留并补强 `±秒数` 实时差值提示；`iPhone 17e` `365/366`（1 跳过，0 失败）通过，`iPad` / `iPhone 18 Pro Max` / `iPhone 13` 保数据覆装启动均成功。
 - 扩写 [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md) 第 3 章覆盖「视频 / 音频 / 相册」主界面设计体系与 Nastart P1/P2 改造映射，待按优先级推进后续媒体主页重构与视觉统一。
