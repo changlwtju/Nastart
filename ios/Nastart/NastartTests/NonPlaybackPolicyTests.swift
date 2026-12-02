@@ -5696,6 +5696,71 @@ final class CloudSyncStatusTests: XCTestCase {
         }
     }
 
+    func testBindSchedulesSyncOnChangesAndBlocksWhenPlusExpires() async throws {
+        let fixture = CloudSyncFixture(observesDataStoreChanges: true)
+        defer { fixture.cleanUp() }
+
+        var plusEntitled = true
+        fixture.store.bind(
+            dataStore: fixture.dataStore,
+            appearanceStore: fixture.appearanceStore,
+            isSyncEntitled: { plusEntitled }
+        )
+
+        fixture.defaults.set("noise", forKey: "unrelated.debug.key")
+        XCTAssertFalse(fixture.store.observePreferencesChange())
+
+        fixture.defaults.set(AppThemeMode.dark.rawValue, forKey: AppThemeMode.storageKey)
+        XCTAssertTrue(fixture.store.observePreferencesChange())
+        try await Task.sleep(nanoseconds: 1_150_000_000)
+        XCTAssertFalse(fixture.database.writes.isEmpty)
+
+        let writesBeforeExpiry = fixture.database.writes.count
+        plusEntitled = false
+        fixture.store.pauseForEntitlementExpiration()
+        XCTAssertTrue(fixture.store.isEnabled)
+        XCTAssertEqual(fixture.store.status, .disabled)
+
+        fixture.defaults.set(AppThemeMode.light.rawValue, forKey: AppThemeMode.storageKey)
+        XCTAssertTrue(fixture.store.observePreferencesChange())
+        await fixture.store.syncNow(dataStore: fixture.dataStore, appearanceStore: fixture.appearanceStore)
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        XCTAssertEqual(fixture.database.writes.count, writesBeforeExpiry)
+        XCTAssertEqual(fixture.store.status, .disabled)
+    }
+
+    func testSyncNowQueuesFollowUpSyncForEditDuringInFlightWrite() async throws {
+        let fixture = CloudSyncFixture(observesDataStoreChanges: true)
+        defer { fixture.cleanUp() }
+
+        fixture.store.bind(
+            dataStore: fixture.dataStore,
+            appearanceStore: fixture.appearanceStore,
+            isSyncEntitled: { true }
+        )
+        var injectedDuringFirstWrite = false
+        fixture.database.beforeStore = { _ in
+            guard !injectedDuringFirstWrite else { return }
+            injectedDuringFirstWrite = true
+            Task { @MainActor in
+                await fixture.store.syncNow(
+                    dataStore: fixture.dataStore,
+                    appearanceStore: fixture.appearanceStore
+                )
+            }
+        }
+        fixture.dataStore.addManualService(
+            name: "Initial",
+            endpoint: URL(string: "https://initial.example.test")!,
+            category: .media,
+            iconText: "I"
+        )
+        await fixture.sync()
+        XCTAssertTrue(injectedDuringFirstWrite)
+        try await Task.sleep(nanoseconds: 1_150_000_000)
+        XCTAssertGreaterThan(fixture.database.reads.count, 3)
+    }
+
     private static func task(_ title: String) -> TaskItem {
         TaskItem(id: UUID(), title: title, subtitle: "", symbol: "bell", isUrgent: false)
     }

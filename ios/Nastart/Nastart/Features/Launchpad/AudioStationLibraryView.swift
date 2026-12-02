@@ -49,7 +49,7 @@ final class AudioStationStore: ObservableObject {
     private nonisolated(unsafe) var cachedURLSession: URLSession?
     private var cachedURLSessionKey: String?
 
-    init(initialServer: URL? = nil, allowsSelfSignedCertificates: Bool = true) {
+    init(initialServer: URL? = nil, allowsSelfSignedCertificates: Bool = false) {
         self.initialServer = initialServer
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
         self.passthrough = AudioStationPassthroughPreferences.load()
@@ -322,7 +322,7 @@ struct AudioStationLibraryView: View {
     @State private var pendingPlayContext: AudioStationPendingSongSelection?
     @State private var showMoreMenu = false
 
-    init(initialServer: URL? = nil, allowsSelfSignedCertificates: Bool = true) {
+    init(initialServer: URL? = nil, allowsSelfSignedCertificates: Bool = false) {
         _store = StateObject(wrappedValue: AudioStationStore(
             initialServer: initialServer,
             allowsSelfSignedCertificates: allowsSelfSignedCertificates

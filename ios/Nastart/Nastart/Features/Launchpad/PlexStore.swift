@@ -201,7 +201,14 @@ final class PlexStore: ObservableObject {
         let targetURL: URL
         if let serverAddress, !serverAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let trimmed = serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalized = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+            let normalized: String
+            if trimmed.contains("://") {
+                normalized = trimmed
+            } else {
+                let hostCandidate = URL(string: "https://\(trimmed)")?.host
+                let scheme = NetworkHostClassifier.isPrivate(hostCandidate) ? "http" : "https"
+                normalized = "\(scheme)://\(trimmed)"
+            }
             guard let url = URL(string: normalized), url.host != nil else {
                 errorMessage = PlexClientError.invalidAddress.localizedDescription
                 return
@@ -415,7 +422,7 @@ final class PlexStore: ObservableObject {
         return MediaPlaybackRequest(
             url: proxyURL,
             title: item.title,
-            allowsSelfSignedCertificates: true,
+            allowsSelfSignedCertificates: pinnedCertificateData != nil || shouldTrustSelfSigned,
             source: .plex,
             contentKind: .video,
             fileExtensionOverride: route.fileExtension,

@@ -14,7 +14,7 @@ struct MediaLibraryView: View {
                     initialServer: effectiveEndpoint,
                     allowsSelfSignedCertificates: effectiveEndpoint.map {
                         ServiceCertificatePolicy.allowsBypass(for: $0, session: connectionStore.dsmSession)
-                    } ?? true
+                    } ?? (connectionStore.dsmSession?.allowsSelfSignedCertificates ?? false)
                 )
             } else if service.isEmby {
                 if let endpoint = effectiveEndpoint {

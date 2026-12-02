@@ -306,6 +306,13 @@ private struct NastartApplicationContent: View {
 #if DEBUG
                     guard playbackLabRequest == nil else { return }
 #endif
+                    cloudSyncStore.bind(
+                        dataStore: appDataStore,
+                        appearanceStore: appearanceStore,
+                        isSyncEntitled: { [weak entitlementStore] in
+                            entitlementStore?.canUse(.iCloudSync) ?? false
+                        }
+                    )
                     guard !didAttemptRestore else { return }
                     didAttemptRestore = true
                     // Render the last known NAS state immediately. The login and
@@ -368,9 +375,19 @@ private struct NastartApplicationContent: View {
                         await appDataStore.reconcileReminders(requestsAuthorization: false)
                     }
                 }
+                .onChange(of: entitlementStore.hasPlus) { hasPlus in
+                    if !hasPlus {
+                        cloudSyncStore.pauseForEntitlementExpiration()
+                    } else if cloudSyncStore.isEnabled {
+                        cloudSyncStore.scheduleSync(
+                            dataStore: appDataStore,
+                            appearanceStore: appearanceStore
+                        )
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
                     .receive(on: RunLoop.main)) { _ in
-                    cloudSyncStore.observePreferencesChange()
+                    _ = cloudSyncStore.observePreferencesChange()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                     cloudSyncStore.invalidateMigrationCheck()

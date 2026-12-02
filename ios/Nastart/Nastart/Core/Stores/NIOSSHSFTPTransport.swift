@@ -461,7 +461,7 @@ private final class SFTPNIOChannelStream: SFTPSubsystemStream, @unchecked Sendab
     private let lock = NSLock()
     private var childChannel: Channel?
     private var chunks: [Data] = []
-    private var waiters: [CheckedContinuation<Data?, Error>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Data?, Error>)] = []
     private var terminatedError: Error?
     private var closed = false
 
@@ -479,10 +479,10 @@ private final class SFTPNIOChannelStream: SFTPSubsystemStream, @unchecked Sendab
     func pushInbound(_ data: Data) {
         guard !data.isEmpty else { return }
         lock.lock()
-        if let waiter = waiters.first {
-            waiters.removeFirst()
+        if !waiters.isEmpty {
+            let waiter = waiters.removeFirst()
             lock.unlock()
-            waiter.resume(returning: data)
+            waiter.continuation.resume(returning: data)
         } else {
             chunks.append(data)
             lock.unlock()
@@ -500,9 +500,9 @@ private final class SFTPNIOChannelStream: SFTPSubsystemStream, @unchecked Sendab
         lock.unlock()
         for waiter in pending {
             if let error {
-                waiter.resume(throwing: error)
+                waiter.continuation.resume(throwing: error)
             } else {
-                waiter.resume(returning: nil)
+                waiter.continuation.resume(returning: nil)
             }
         }
     }
@@ -529,27 +529,47 @@ private final class SFTPNIOChannelStream: SFTPSubsystemStream, @unchecked Sendab
     }
 
     func readChunk() async throws -> Data? {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            if !chunks.isEmpty {
-                let first = chunks.removeFirst()
+        try Task.checkCancellation()
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if !chunks.isEmpty {
+                    let first = chunks.removeFirst()
+                    lock.unlock()
+                    continuation.resume(returning: first)
+                    return
+                }
+                if let terminatedError {
+                    lock.unlock()
+                    continuation.resume(throwing: terminatedError)
+                    return
+                }
+                if closed {
+                    lock.unlock()
+                    continuation.resume(returning: nil)
+                    return
+                }
+                waiters.append((waiterID, continuation))
                 lock.unlock()
-                continuation.resume(returning: first)
-                return
             }
-            if let terminatedError {
-                lock.unlock()
-                continuation.resume(throwing: terminatedError)
-                return
-            }
-            if closed {
-                lock.unlock()
-                continuation.resume(returning: nil)
-                return
-            }
-            waiters.append(continuation)
-            lock.unlock()
+        } onCancel: {
+            cancelWaiter(id: waiterID)
         }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        lock.lock()
+        let index = waiters.firstIndex { $0.id == id }
+        let removed = index.map { waiters.remove(at: $0) }
+        lock.unlock()
+        removed?.continuation.resume(throwing: CancellationError())
+        Task { await self.close() }
     }
 
     func close() async {
@@ -565,7 +585,7 @@ private final class SFTPNIOChannelStream: SFTPSubsystemStream, @unchecked Sendab
         waiters.removeAll()
         lock.unlock()
         for waiter in pending {
-            waiter.resume(returning: nil)
+            waiter.continuation.resume(returning: nil)
         }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .utility).async {

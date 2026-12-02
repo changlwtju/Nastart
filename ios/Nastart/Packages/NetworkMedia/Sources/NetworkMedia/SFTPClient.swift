@@ -358,6 +358,33 @@ enum SFTPPathResolver {
         return display.isEmpty ? "/" : "/" + display
     }
 
+    static func intermediatePOSIXPaths(for relativePath: DAVPath, basePath: String) throws -> [String] {
+        let decodedBaseSegments = basePath
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        let decodedRelative = try relativePath.encodedSegments.map { raw -> String in
+            guard let decoded = raw.removingPercentEncoding,
+                  !decoded.isEmpty,
+                  decoded != ".",
+                  decoded != "..",
+                  !decoded.contains("/"),
+                  !decoded.contains("\\"),
+                  !decoded.contains("\0") else {
+                throw SFTPError.invalidAddress
+            }
+            return decoded
+        }
+        guard !decodedRelative.isEmpty else { return [] }
+        var prefixes: [String] = []
+        var running = decodedBaseSegments
+        // Exclude the leaf itself; callers check all intermediate folders under root.
+        for segment in decodedRelative.dropLast() {
+            running.append(segment)
+            prefixes.append("/" + running.joined(separator: "/"))
+        }
+        return prefixes
+    }
+
     static func remotePOSIXPath(for relativePath: DAVPath, root: DAVPath = try! DAVPath(), basePath: String) throws -> String {
         guard relativePath.isWithin(root) else { throw SFTPError.outsideRoot }
         let decodedBaseSegments = basePath
@@ -389,9 +416,41 @@ actor SFTPV3Session {
     private var buffer = Data()
     private var nextRequestID: UInt32 = 1
     private var closed = false
+    private var operationTail: Task<Void, Never>?
 
     init(stream: any SFTPSubsystemStream) {
         self.stream = stream
+    }
+
+    private func enqueue<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let previous = operationTail
+        let current = Task<Result<T, Error>, Never> {
+            await previous?.value
+            if Task.isCancelled { return .failure(CancellationError()) }
+            do {
+                return .success(try await operation())
+            } catch {
+                return .failure(error)
+            }
+        }
+        operationTail = Task { _ = await current.value }
+        return try await withTaskCancellationHandler {
+            try await current.value.get()
+        } onCancel: {
+            current.cancel()
+        }
+    }
+
+    func verifyNoSymlinkComponents(_ ancestorPaths: [String]) async throws {
+        for ancestor in ancestorPaths {
+            try Task.checkCancellation()
+            let attrs = try await lstat(ancestor)
+            guard !attrs.isSymlink else { throw SFTPError.outsideRoot }
+            if attrs.permissions != nil {
+                guard attrs.isDirectory else { throw SFTPError.notFound }
+            }
+        }
     }
 
     func open() async throws {
@@ -668,6 +727,13 @@ actor SFTPV3Session {
     }
 
     private func performRequest(id: UInt32, packet: Data) async throws -> (UInt8, Data) {
+        try await enqueue {
+            try await self.performRequestSerialized(id: id, packet: packet)
+        }
+    }
+
+    private func performRequestSerialized(id: UInt32, packet: Data) async throws -> (UInt8, Data) {
+        try Task.checkCancellation()
         try await stream.write(packet)
         let (type, body) = try await receivePacket()
         var reader = SFTPPacketReader(body)
@@ -681,6 +747,7 @@ actor SFTPV3Session {
 
     private func receivePacket() async throws -> (UInt8, Data) {
         while buffer.count < 4 {
+            try Task.checkCancellation()
             guard let chunk = try await stream.readChunk(), !chunk.isEmpty else {
                 throw SFTPError.unreachable
             }
@@ -692,6 +759,7 @@ actor SFTPV3Session {
         }
         let total = 4 + length
         while buffer.count < total {
+            try Task.checkCancellation()
             guard let chunk = try await stream.readChunk(), !chunk.isEmpty else {
                 throw SFTPError.unreachable
             }
@@ -731,8 +799,12 @@ public final class SFTPLibrarySource: @unchecked Sendable, ReadOnlyDirectorySour
         }
 
         func list(_ directory: DAVPath) async throws -> [RemoteMediaEntry] {
+            let ancestors = try SFTPPathResolver.intermediatePOSIXPaths(for: directory, basePath: basePath)
             let posixPath = try SFTPPathResolver.remotePOSIXPath(for: directory, basePath: basePath)
-            let rawEntries = try await withSession { try await $0.listDirectory(posixPath) }
+            let rawEntries = try await withSession { session in
+                try await session.verifyNoSymlinkComponents(ancestors)
+                return try await session.listDirectory(posixPath)
+            }
             var mapped: [RemoteMediaEntry] = []
             mapped.reserveCapacity(rawEntries.count)
             for item in rawEntries {
@@ -757,9 +829,11 @@ public final class SFTPLibrarySource: @unchecked Sendable, ReadOnlyDirectorySour
                   (path.name as NSString).pathExtension.lowercased() == "nfo" else {
                 throw SFTPError.outsideRoot
             }
+            let ancestors = try SFTPPathResolver.intermediatePOSIXPaths(for: path, basePath: basePath)
             let posixPath = try SFTPPathResolver.remotePOSIXPath(for: path, root: root, basePath: basePath)
-            return try await withSession {
-                try await $0.readWholeSmallFile(posixPath, expectedVersion: nil, maximumBytes: maximumNFOBytes)
+            return try await withSession { session in
+                try await session.verifyNoSymlinkComponents(ancestors)
+                return try await session.readWholeSmallFile(posixPath, expectedVersion: nil, maximumBytes: maximumNFOBytes)
             }
         }
 
@@ -767,9 +841,11 @@ public final class SFTPLibrarySource: @unchecked Sendable, ReadOnlyDirectorySour
             guard reference.isValid(root: root) else {
                 throw SFTPError.outsideRoot
             }
+            let ancestors = try SFTPPathResolver.intermediatePOSIXPaths(for: reference.path, basePath: basePath)
             let posixPath = try SFTPPathResolver.remotePOSIXPath(for: reference.path, root: root, basePath: basePath)
-            return try await withSession {
-                try await $0.readWholeSmallFile(
+            return try await withSession { session in
+                try await session.verifyNoSymlinkComponents(ancestors)
+                return try await session.readWholeSmallFile(
                     posixPath,
                     expectedVersion: (reference.size, reference.modified),
                     maximumBytes: LocalArtworkReference.maximumBytes
@@ -792,6 +868,9 @@ public final class SFTPLibrarySource: @unchecked Sendable, ReadOnlyDirectorySour
                 await resetSession()
                 let fresh = try await ensureSession()
                 return try await operation(fresh)
+            } catch {
+                await resetSession()
+                throw error
             }
         }
 
@@ -864,22 +943,26 @@ public final class SFTPMediaResource: @unchecked Sendable, NetworkMediaByteReade
     private actor StreamWorker {
         let endpoint: SFTPEndpoint
         let credential: WebDAVCredential?
+        let ancestorPaths: [String]
         let posixPath: String
         let expectedSize: Int64
         let expectedModified: String?
 
         private var session: SFTPV3Session?
         private var handle: Data?
+        private var tail: Task<Void, Never>?
 
         init(
             endpoint: SFTPEndpoint,
             credential: WebDAVCredential?,
+            ancestorPaths: [String],
             posixPath: String,
             expectedSize: Int64,
             expectedModified: String?
         ) {
             self.endpoint = endpoint
             self.credential = credential
+            self.ancestorPaths = ancestorPaths
             self.posixPath = posixPath
             self.expectedSize = expectedSize
             self.expectedModified = expectedModified
@@ -903,32 +986,60 @@ public final class SFTPMediaResource: @unchecked Sendable, NetworkMediaByteReade
             count: Int,
             timing: NetworkMediaReadTimingRecorder?
         ) async throws -> Data {
+            try Task.checkCancellation()
+            let previous = tail
+            let work = Task<Result<Data, Error>, Never> {
+                await previous?.value
+                if Task.isCancelled { return .failure(CancellationError()) }
+                do {
+                    return .success(try await self.performSerializedRead(offset: offset, count: count, timing: timing))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            tail = Task { _ = await work.value }
+            return try await withTaskCancellationHandler {
+                try await work.value.get()
+            } onCancel: {
+                work.cancel()
+            }
+        }
+
+        private func performSerializedRead(
+            offset: Int64,
+            count: Int,
+            timing: NetworkMediaReadTimingRecorder?
+        ) async throws -> Data {
             let queueStart = Date()
             try Task.checkCancellation()
-            let (activeSession, activeHandle) = try await ensureOpenVerifiedHandle()
-            let readStart = Date()
-            let queueWait = max(0, readStart.timeIntervalSince(queueStart))
+            do {
+                let (activeSession, activeHandle) = try await ensureOpenVerifiedHandle()
+                let readStart = Date()
+                let queueWait = max(0, readStart.timeIntervalSince(queueStart))
 
-            var collected = Data()
-            collected.reserveCapacity(count)
-            var currentOffset = offset
-            while collected.count < count {
-                try Task.checkCancellation()
-                let wanted = count - collected.count
-                guard let chunk = try await activeSession.readChunk(
-                    handle: activeHandle,
-                    offset: currentOffset,
-                    length: wanted
-                ), !chunk.isEmpty else {
-                    await teardown()
-                    throw NetworkMediaPlaybackError.staleFile
+                var collected = Data()
+                collected.reserveCapacity(count)
+                var currentOffset = offset
+                while collected.count < count {
+                    try Task.checkCancellation()
+                    let wanted = count - collected.count
+                    guard let chunk = try await activeSession.readChunk(
+                        handle: activeHandle,
+                        offset: currentOffset,
+                        length: wanted
+                    ), !chunk.isEmpty else {
+                        throw NetworkMediaPlaybackError.staleFile
+                    }
+                    let usable = chunk.count > wanted ? chunk.prefix(wanted) : chunk[...]
+                    collected.append(usable)
+                    currentOffset += Int64(usable.count)
                 }
-                let usable = chunk.count > wanted ? chunk.prefix(wanted) : chunk[...]
-                collected.append(usable)
-                currentOffset += Int64(usable.count)
+                timing?.record(queueWait: queueWait, readTime: max(0, Date().timeIntervalSince(readStart)))
+                return collected
+            } catch {
+                await teardown()
+                throw error
             }
-            timing?.record(queueWait: queueWait, readTime: max(0, Date().timeIntervalSince(readStart)))
-            return collected
         }
 
         private func ensureOpenVerifiedHandle() async throws -> (SFTPV3Session, Data) {
@@ -949,6 +1060,11 @@ public final class SFTPMediaResource: @unchecked Sendable, NetworkMediaByteReade
             let created = SFTPV3Session(stream: stream)
             do {
                 try await created.open()
+                do {
+                    try await created.verifyNoSymlinkComponents(ancestorPaths)
+                } catch SFTPError.outsideRoot {
+                    throw NetworkMediaPlaybackError.staleFile
+                }
                 let preAttrs = try await created.lstat(posixPath)
                 guard !preAttrs.isSymlink, !preAttrs.isDirectory else {
                     throw NetworkMediaPlaybackError.staleFile
@@ -962,11 +1078,11 @@ public final class SFTPMediaResource: @unchecked Sendable, NetworkMediaByteReade
                     handle = openedHandle
                     return (created, openedHandle)
                 } catch {
-                    try? await created.closeHandle(openedHandle)
+                    await Task { try? await created.closeHandle(openedHandle) }.value
                     throw error
                 }
             } catch {
-                await created.closeSession()
+                await Task { await created.closeSession() }.value
                 throw error
             }
         }
@@ -986,8 +1102,10 @@ public final class SFTPMediaResource: @unchecked Sendable, NetworkMediaByteReade
             session = nil
             handle = nil
             if let activeSession {
-                if let activeHandle { try? await activeSession.closeHandle(activeHandle) }
-                await activeSession.closeSession()
+                await Task {
+                    if let activeHandle { try? await activeSession.closeHandle(activeHandle) }
+                    await activeSession.closeSession()
+                }.value
             }
         }
     }
@@ -1007,16 +1125,19 @@ public final class SFTPMediaResource: @unchecked Sendable, NetworkMediaByteReade
         guard scope.isSFTP, let host = scope.baseURL.host, !host.isEmpty else {
             throw NetworkMediaPlaybackError.unsupportedSource
         }
+        let basePath = SFTPPathResolver.basePOSIXPath(for: scope)
+        let ancestorPaths = try SFTPPathResolver.intermediatePOSIXPaths(for: file.path, basePath: basePath)
         let posixPath = try SFTPPathResolver.remotePOSIXPath(
             for: file.path,
             root: library.root,
-            basePath: SFTPPathResolver.basePOSIXPath(for: scope)
+            basePath: basePath
         )
         byteCount = bytes
         fileName = file.path.name
         worker = StreamWorker(
             endpoint: SFTPEndpoint(host: host, port: scope.baseURL.port ?? 22),
             credential: credential,
+            ancestorPaths: ancestorPaths,
             posixPath: posixPath,
             expectedSize: bytes,
             expectedModified: file.modified

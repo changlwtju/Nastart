@@ -190,11 +190,184 @@ final class SFTPClientTests: XCTestCase {
         }
         XCTAssertEqual(state.attempts(), 2)
     }
+
+    func testConcurrentFirstReadsShareOneConnectionAndCleanHandlesOnError() async throws {
+        let rootURL = directory.appendingPathComponent("root")
+        let trustedKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestConcurrentKey"
+        let server = LocalSFTPV3Loopback(root: rootURL, maximumReadBytes: 32 * 1024)
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let connectCounter = Counter()
+
+        SFTPTransportRegistry.register(
+            connector: { _, _, _, _ in
+                connectCounter.increment()
+                return server.openStream()
+            },
+            loadTrustedHostKey: { _ in trustedKey },
+            saveTrustedHostKey: { _, _ in }
+        )
+
+        let scope = try WebDAVScope(storageAddress: "sftp://nas.example:2222/")
+        let cred = WebDAVCredential(username: "nas", password: "secret")
+        let (library, videoEntry) = try await {
+            let source = try networkStorageSource(scope: scope, credential: cred)
+            var scanned = NetworkLibrary(name: "SFTP", scope: scope, root: try DAVPath())
+            scanned.files = try await ReadOnlyLibraryScanner.scan(source: source, root: scanned.root)
+            let entry = try XCTUnwrap(scanned.files.first { $0.path.name == "Inception.mkv" })
+            return (scanned, entry)
+        }()
+        // Give deinit Task on SFTPLibrarySource a brief turn to close scan's stream before asserting reader's lifecycle.
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let baselineConnects = connectCounter.get()
+        let baselineHandles = server.totalOpenedFileHandles()
+        let reader = try networkMediaReader(library: library, file: videoEntry, credential: cred)
+
+        let (sliceA, sliceB) = try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            group.addTask {
+                var buf = Data()
+                try await reader.stream(offset: 0, count: 96_000) { buf.append($0) }
+                return (0, buf)
+            }
+            group.addTask {
+                var buf = Data()
+                try await reader.stream(offset: 400_000, count: 96_000) { buf.append($0) }
+                return (1, buf)
+            }
+            var out: [Int: Data] = [:]
+            for try await (idx, bytes) in group {
+                out[idx] = bytes
+            }
+            return (try XCTUnwrap(out[0]), try XCTUnwrap(out[1]))
+        }
+
+        XCTAssertEqual(connectCounter.get() - baselineConnects, 1, "Concurrent first reads must reuse one SSH connection")
+        XCTAssertEqual(server.totalOpenedFileHandles() - baselineHandles, 1, "Concurrent first reads must open one handle without leak")
+        XCTAssertEqual(sliceA, video.subdata(in: 0..<96_000))
+        XCTAssertEqual(sliceB, video.subdata(in: 400_000..<496_000))
+
+        // Trigger stale error so cached handle & stream must close explicitly.
+        let videoPath = directory.appendingPathComponent("root/电影/盗梦空间/Inception.mkv")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: videoPath.path)
+        do {
+            try await reader.stream(offset: 0, count: 64) { _ in }
+            XCTFail("Expected staleFile")
+        } catch let error as NetworkMediaPlaybackError {
+            XCTAssertEqual(error, .staleFile)
+        }
+        XCTAssertEqual(server.activeOpenFileHandleCount(), 0)
+        XCTAssertEqual(server.activeStreamCount(), 0)
+    }
+
+    func testIntermediateSymlinkAncestorUnderRootAndPermissionDeniedRejected() async throws {
+        #if os(macOS)
+        let rootURL = directory.appendingPathComponent("root")
+        let symlinkParent = rootURL.appendingPathComponent("symlink-parent")
+        try FileManager.default.createSymbolicLink(atPath: symlinkParent.path, withDestinationPath: directory.path)
+
+        let trustedKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestSymlinkKey"
+        let server = LocalSFTPV3Loopback(root: rootURL, maximumReadBytes: 16 * 1024)
+        SFTPTransportRegistry.register(
+            connector: { _, _, _, _ in server.openStream() },
+            loadTrustedHostKey: { _ in trustedKey },
+            saveTrustedHostKey: { _, _ in }
+        )
+
+        let scope = try WebDAVScope(storageAddress: "sftp://nas.example:2222/")
+        let cred = WebDAVCredential(username: "nas", password: "secret")
+        let source = try networkStorageSource(scope: scope, credential: cred)
+        let metadataSource = try XCTUnwrap(source as? ReadOnlyMetadataSource)
+
+        do {
+            _ = try await source.list(try DAVPath("symlink-parent"))
+            XCTFail("Expected symlink dir listing to fail")
+        } catch let error as SFTPError {
+            XCTAssertEqual(error, .outsideRoot)
+        }
+
+        do {
+            _ = try await metadataSource.readNFO(try DAVPath("symlink-parent/outside.nfo"), root: try DAVPath())
+            XCTFail("Expected intermediate symlink traversal to fail")
+        } catch let error as SFTPError {
+            XCTAssertEqual(error, .outsideRoot)
+        }
+
+        // Also test PermissionDenied propagation without retry.
+        final class DeniedStream: SFTPSubsystemStream, @unchecked Sendable {
+            private let lock = NSLock()
+            private var closed = false
+            private var inbound = Data()
+            private var responses: [Data] = []
+            private func sync<T>(_ body: () -> T) -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return body()
+            }
+            func write(_ data: Data) async throws {
+                sync {
+                    inbound.append(data)
+                    while inbound.count >= 4 {
+                        let len = Int(SFTPPacketReader.decodeUInt32(from: inbound, offset: 0))
+                        guard inbound.count >= 4 + len else { break }
+                        let pkt = inbound.subdata(in: 4..<(4 + len))
+                        inbound.removeSubrange(0..<(4 + len))
+                        var r = SFTPPacketReader(pkt)
+                        let t = (try? r.readUInt8()) ?? 0
+                        if t == SFTPPacketType.initiate {
+                            responses.append(SFTPPacketWriter.encode(type: SFTPPacketType.version) { $0.writeUInt32(3) })
+                        } else {
+                            let id = (try? r.readUInt32()) ?? 0
+                            responses.append(SFTPPacketWriter.encode(type: SFTPPacketType.status) {
+                                $0.writeUInt32(id)
+                                $0.writeUInt32(SFTPStatusCode.permissionDenied)
+                                $0.writeString("")
+                                $0.writeString("")
+                            })
+                        }
+                    }
+                }
+            }
+            func readChunk() async throws -> Data? {
+                sync {
+                    if !responses.isEmpty { return responses.removeFirst() }
+                    return closed ? nil : Data()
+                }
+            }
+            func close() async { sync { closed = true } }
+        }
+
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock(); private var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return count }
+        }
+        let attempts = Box()
+        SFTPTransportRegistry.register(
+            connector: { _, _, _, _ in attempts.inc(); return DeniedStream() },
+            loadTrustedHostKey: { _ in trustedKey },
+            saveTrustedHostKey: { _, _ in }
+        )
+        do {
+            _ = try await source.list(try DAVPath())
+            XCTFail("Expected permissionDenied")
+        } catch let error as SFTPError {
+            XCTAssertEqual(error, .permissionDenied)
+        }
+        XCTAssertEqual(attempts.get(), 1)
+        #endif
+    }
 }
 
 private final class LocalSFTPV3Loopback: @unchecked Sendable {
     let root: URL
     let maximumReadBytes: Int
+    private let lock = NSLock()
+    private var streams: [Stream] = []
 
     init(root: URL, maximumReadBytes: Int) {
         self.root = root
@@ -202,7 +375,26 @@ private final class LocalSFTPV3Loopback: @unchecked Sendable {
     }
 
     func openStream() -> any SFTPSubsystemStream {
-        Stream(root: root, maximumReadBytes: maximumReadBytes)
+        let stream = Stream(root: root, maximumReadBytes: maximumReadBytes)
+        lock.lock()
+        streams.append(stream)
+        lock.unlock()
+        return stream
+    }
+
+    func totalOpenedFileHandles() -> Int {
+        lock.lock(); let copy = streams; lock.unlock()
+        return copy.reduce(0) { $0 + $1.openedFileHandleTotal() }
+    }
+
+    func activeOpenFileHandleCount() -> Int {
+        lock.lock(); let copy = streams; lock.unlock()
+        return copy.reduce(0) { $0 + $1.activeFileHandleCount() }
+    }
+
+    func activeStreamCount() -> Int {
+        lock.lock(); let copy = streams; lock.unlock()
+        return copy.filter { !$0.isClosedStream() }.count
     }
 
     private final class Stream: SFTPSubsystemStream, @unchecked Sendable {
@@ -214,59 +406,77 @@ private final class LocalSFTPV3Loopback: @unchecked Sendable {
         private var waiters: [CheckedContinuation<Data?, Never>] = []
         private var closed = false
         private var nextHandleID = 1
+        private var totalFileHandlesOpened = 0
         private var openDirs: [Data: (listed: Bool, entries: [SFTPDirectoryEntry])] = [:]
         private var openFiles: [Data: URL] = [:]
+
+        func openedFileHandleTotal() -> Int {
+            lock.lock(); defer { lock.unlock() }; return totalFileHandlesOpened
+        }
+
+        func activeFileHandleCount() -> Int {
+            lock.lock(); defer { lock.unlock() }; return openFiles.count
+        }
+
+        func isClosedStream() -> Bool {
+            lock.lock(); defer { lock.unlock() }; return closed
+        }
 
         init(root: URL, maximumReadBytes: Int) {
             self.root = root
             self.maximumReadBytes = maximumReadBytes
         }
 
-        func write(_ data: Data) async throws {
+        private func sync<T>(_ body: () -> T) -> T {
             lock.lock()
-            inbound.append(data)
-            var responses: [Data] = []
-            while inbound.count >= 4 {
-                let len = Int(SFTPPacketReader.decodeUInt32(from: inbound, offset: 0))
-                guard inbound.count >= 4 + len else { break }
-                let packet = inbound.subdata(in: (inbound.startIndex + 4)..<(inbound.startIndex + 4 + len))
-                inbound.removeSubrange(inbound.startIndex..<(inbound.startIndex + 4 + len))
-                responses.append(processPacket(packet))
+            defer { lock.unlock() }
+            return body()
+        }
+
+        func write(_ data: Data) async throws {
+            sync {
+                inbound.append(data)
+                var responses: [Data] = []
+                while inbound.count >= 4 {
+                    let len = Int(SFTPPacketReader.decodeUInt32(from: inbound, offset: 0))
+                    guard inbound.count >= 4 + len else { break }
+                    let packet = inbound.subdata(in: (inbound.startIndex + 4)..<(inbound.startIndex + 4 + len))
+                    inbound.removeSubrange(inbound.startIndex..<(inbound.startIndex + 4 + len))
+                    responses.append(processPacket(packet))
+                }
+                for frame in responses {
+                    enqueueOutboundLocked(frame)
+                }
             }
-            for frame in responses {
-                enqueueOutboundLocked(frame)
-            }
-            lock.unlock()
         }
 
         func readChunk() async throws -> Data? {
             await withCheckedContinuation { continuation in
-                lock.lock()
-                if !outbound.isEmpty {
-                    let chunk = outbound
-                    outbound = Data()
-                    lock.unlock()
-                    continuation.resume(returning: chunk)
-                    return
+                sync {
+                    if !outbound.isEmpty {
+                        let chunk = outbound
+                        outbound = Data()
+                        continuation.resume(returning: chunk)
+                        return
+                    }
+                    if closed {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    waiters.append(continuation)
                 }
-                if closed {
-                    lock.unlock()
-                    continuation.resume(returning: nil)
-                    return
-                }
-                waiters.append(continuation)
-                lock.unlock()
             }
         }
 
         func close() async {
-            lock.lock()
-            closed = true
-            let pending = waiters
-            waiters.removeAll()
-            openFiles.removeAll()
-            openDirs.removeAll()
-            lock.unlock()
+            let pending: [CheckedContinuation<Data?, Never>] = sync {
+                closed = true
+                let items = waiters
+                waiters.removeAll()
+                openFiles.removeAll()
+                openDirs.removeAll()
+                return items
+            }
             for waiter in pending {
                 waiter.resume(returning: nil)
             }
@@ -354,6 +564,7 @@ private final class LocalSFTPV3Loopback: @unchecked Sendable {
                 }
                 let handle = nextHandle()
                 openFiles[handle] = url
+                totalFileHandlesOpened += 1
                 return SFTPPacketWriter.encode(type: SFTPPacketType.handle) {
                     $0.writeUInt32(id)
                     $0.writeData(handle)
