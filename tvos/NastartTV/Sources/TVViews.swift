@@ -192,8 +192,18 @@ extension EnvironmentValues {
 }
 private struct TVInformationLayout: ViewModifier {
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     func body(content: Content) -> some View {
-        content.environment(\.tvCompactInformation, theme == "commandCenter")
+        content.environment(\.tvCompactInformation, effectiveTheme == "commandCenter")
     }
 }
 extension View {
@@ -221,26 +231,55 @@ private extension View {
     }
 }
 
+enum TVPlusEntitlement {
+    static let debugOverrideKey = "debug.nastart.plusOverride"
+    static let themeStorageKey = "appearance.launchpadTheme"
+
+    static var isActive: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: debugOverrideKey)
+        #else
+        return false
+        #endif
+    }
+
+    static func effectiveTheme(rawTheme: String, hasPlus: Bool = isActive) -> String {
+        guard hasPlus else { return TVLaunchpadTheme.cleanGrid.rawValue }
+        return TVLaunchpadTheme(rawValue: rawTheme)?.rawValue ?? TVLaunchpadTheme.cleanGrid.rawValue
+    }
+}
+
 enum TVLaunchpadTheme: String, CaseIterable, Identifiable {
     case cleanGrid, commandCenter, glassDeck
     var id: String { rawValue }
     var title: String { switch self { case .cleanGrid: return "清流"; case .commandCenter: return "栈列"; case .glassDeck: return "流光" } }
     var summary: String { switch self { case .cleanGrid: return "清晰分组，轻盈卡片"; case .commandCenter: return "紧凑横列，状态一览"; case .glassDeck: return "柔和渐层，通透层次" } }
+    var requiresPlus: Bool { self != .cleanGrid }
 }
 
 /// Uniform full-pill button style for Apple TV top bar actions (Search / More / Back).
 struct TVCapsuleButtonStyle: ButtonStyle {
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(focused ? Color.black : Color.primary.opacity(enabled ? 1 : 0.4))
             .background {
                 if focused {
                     Capsule().fill(TVTheme.accent)
-                } else if theme == "glassDeck" {
+                } else if effectiveTheme == "glassDeck" {
                     Capsule().fill(.regularMaterial)
                 } else {
                     Capsule().fill(TVTheme.surface)
@@ -259,15 +298,25 @@ struct TVCapsuleButtonStyle: ButtonStyle {
 /// Shared graphite/amber hierarchy, with a visible remote focus treatment.
 struct TVTileStyle: ButtonStyle {
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.4))
             .background {
                 if focused { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(TVTheme.surface).overlay(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(TVTheme.accent.opacity(0.22))) }
-                else if theme == "glassDeck" { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(.regularMaterial) }
+                else if effectiveTheme == "glassDeck" { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(.regularMaterial) }
                 else { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(TVTheme.surface) }
             }
             .overlay(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
@@ -1506,6 +1555,8 @@ struct TVPlayerView: View {
     var hdrPreferences: TVHDRPreferences { get }
     var resolvedHDRMode: TVResolvedHDRMode { get }
     var deviceSupportsHDR: Bool { get }
+    var supportsSubtitlePreferences: Bool { get }
+    var supportsHDRPreferences: Bool { get }
     func toggle()
     func toggleMute()
     func seek(delta: Double)
@@ -1522,6 +1573,8 @@ extension TVPlaybackControlling {
     var hdrPreferences: TVHDRPreferences { TVHDRPreferences.load() }
     var resolvedHDRMode: TVResolvedHDRMode { .sdr }
     var deviceSupportsHDR: Bool { AVPlayer.eligibleForHDRPlayback }
+    var supportsSubtitlePreferences: Bool { false }
+    var supportsHDRPreferences: Bool { false }
     func updateSubtitlePreferences(_ next: TVSubtitlePreferences) { next.save() }
     func updateHDRPreferences(_ next: TVHDRPreferences) { next.save() }
 
@@ -1583,7 +1636,7 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                 VStack {
                     HStack(spacing: 20) {
                         Text(title).font(.system(size: 28, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        if controls.resolvedHDRMode.isHDR || controls.hdrPreferences.dynamicRangeMode != .auto {
+                        if controls.supportsHDRPreferences && (controls.resolvedHDRMode.isHDR || controls.hdrPreferences.dynamicRangeMode != .auto) {
                             Text(controls.resolvedHDRMode.badgeText)
                                 .font(.system(size: 20, weight: .semibold))
                                 .foregroundStyle(controls.resolvedHDRMode.isHDR ? AppTheme.accent : Color.white)
@@ -1706,46 +1759,48 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                                 option(track.name, id: offset == 0 && !controls.canDisableSubtitles ? "panel.first" : "subtitle.\(track.id)", selected: controls.selectedSubtitle == track.id) { controls.selectSubtitle(track.id) }
                             }
                         }
-                        Text("字幕样式与同步").font(.system(size: 24)).foregroundStyle(.secondary)
-                        ForEach(TVSubtitleSizePreset.allCases) { preset in
-                            option(
-                                "字号 · \(preset.title)",
-                                id: "sub.size.\(preset.rawValue)",
-                                selected: controls.subtitlePreferences.sizePreset == preset
-                            ) {
+                        if controls.supportsSubtitlePreferences && (!controls.subtitles.isEmpty || controls.canDisableSubtitles) {
+                            Text("字幕样式与同步").font(.system(size: 24)).foregroundStyle(.secondary)
+                            ForEach(TVSubtitleSizePreset.allCases) { preset in
+                                option(
+                                    "字号 · \(preset.title)",
+                                    id: "sub.size.\(preset.rawValue)",
+                                    selected: controls.subtitlePreferences.sizePreset == preset
+                                ) {
+                                    var next = controls.subtitlePreferences
+                                    next.sizePreset = preset
+                                    controls.updateSubtitlePreferences(next)
+                                }
+                            }
+                            ForEach(TVSubtitleVerticalPosition.allCases) { pos in
+                                option(
+                                    "位置 · \(pos.title)",
+                                    id: "sub.pos.\(pos.rawValue)",
+                                    selected: controls.subtitlePreferences.verticalPosition == pos
+                                ) {
+                                    var next = controls.subtitlePreferences
+                                    next.verticalPosition = pos
+                                    controls.updateSubtitlePreferences(next)
+                                }
+                            }
+                            Text("时间微调：\(controls.subtitlePreferences.formattedDelay)")
+                                .font(.system(size: 23))
+                                .foregroundStyle(.secondary)
+                            option("提前 0.5 秒 (-0.5s)", id: "sub.delay.minus") {
                                 var next = controls.subtitlePreferences
-                                next.sizePreset = preset
+                                next.stepDelay(by: -0.5)
                                 controls.updateSubtitlePreferences(next)
                             }
-                        }
-                        ForEach(TVSubtitleVerticalPosition.allCases) { pos in
-                            option(
-                                "位置 · \(pos.title)",
-                                id: "sub.pos.\(pos.rawValue)",
-                                selected: controls.subtitlePreferences.verticalPosition == pos
-                            ) {
+                            option("重置同步 (0.0s)", id: "sub.delay.reset", selected: abs(controls.subtitlePreferences.delaySeconds) < 0.01) {
                                 var next = controls.subtitlePreferences
-                                next.verticalPosition = pos
+                                next.resetDelay()
                                 controls.updateSubtitlePreferences(next)
                             }
-                        }
-                        Text("时间微调：\(controls.subtitlePreferences.formattedDelay)")
-                            .font(.system(size: 23))
-                            .foregroundStyle(.secondary)
-                        option("提前 0.5 秒 (-0.5s)", id: "sub.delay.minus") {
-                            var next = controls.subtitlePreferences
-                            next.stepDelay(by: -0.5)
-                            controls.updateSubtitlePreferences(next)
-                        }
-                        option("重置同步 (0.0s)", id: "sub.delay.reset", selected: abs(controls.subtitlePreferences.delaySeconds) < 0.01) {
-                            var next = controls.subtitlePreferences
-                            next.resetDelay()
-                            controls.updateSubtitlePreferences(next)
-                        }
-                        option("延后 0.5 秒 (+0.5s)", id: "sub.delay.plus") {
-                            var next = controls.subtitlePreferences
-                            next.stepDelay(by: 0.5)
-                            controls.updateSubtitlePreferences(next)
+                            option("延后 0.5 秒 (+0.5s)", id: "sub.delay.plus") {
+                                var next = controls.subtitlePreferences
+                                next.stepDelay(by: 0.5)
+                                controls.updateSubtitlePreferences(next)
+                            }
                         }
                     case .settings:
                         Text("播放速度").font(.system(size: 24)).foregroundStyle(.secondary)
@@ -1756,18 +1811,20 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                         option("适合画面", id: "fit", selected: controls.pictureMode == .fit) { controls.pictureMode = .fit }
                         option("填满屏幕（裁切）", id: "fill", selected: controls.pictureMode == .fill) { controls.pictureMode = .fill }
                         option("拉伸填满", id: "stretch", selected: controls.pictureMode == .stretch) { controls.pictureMode = .stretch }
-                        Text("动态范围与 HDR（\(controls.deviceSupportsHDR ? "设备支持 HDR" : "当前显示为 SDR")）")
-                            .font(.system(size: 23))
-                            .foregroundStyle(.secondary)
-                        ForEach(TVDynamicRangeMode.allCases) { mode in
-                            option(
-                                mode.title,
-                                id: "hdr.\(mode.rawValue)",
-                                selected: controls.hdrPreferences.dynamicRangeMode == mode
-                            ) {
-                                var next = controls.hdrPreferences
-                                next.dynamicRangeMode = mode
-                                controls.updateHDRPreferences(next)
+                        if controls.supportsHDRPreferences {
+                            Text("动态范围与 HDR（\(controls.deviceSupportsHDR ? "设备支持 HDR" : "当前显示为 SDR")）")
+                                .font(.system(size: 23))
+                                .foregroundStyle(.secondary)
+                            ForEach(TVDynamicRangeMode.allCases) { mode in
+                                option(
+                                    mode.title,
+                                    id: "hdr.\(mode.rawValue)",
+                                    selected: controls.hdrPreferences.dynamicRangeMode == mode
+                                ) {
+                                    var next = controls.hdrPreferences
+                                    next.dynamicRangeMode = mode
+                                    controls.updateHDRPreferences(next)
+                                }
                             }
                         }
                         option("从头播放", id: "restart") { controls.restart() }
@@ -1854,12 +1911,22 @@ struct TVAVVideoSurface: UIViewRepresentable {
 struct TVPageBackground: View {
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     var body: some View {
         ZStack {
             TVTheme.background
-            if theme == "glassDeck" {
+            if effectiveTheme == "glassDeck" {
                 LinearGradient(colors: AppTheme.glassColors(dark: scheme == .dark), startPoint: .topLeading, endPoint: .bottomTrailing)
-            } else if theme == "commandCenter" {
+            } else if effectiveTheme == "commandCenter" {
                 LinearGradient(colors: [TVTheme.background, TVTheme.accent.opacity(0.10)], startPoint: .top, endPoint: .bottom)
             }
         }.ignoresSafeArea()
@@ -1872,12 +1939,22 @@ extension View {
 private struct TVCardSurface: ViewModifier {
     let radius: CGFloat
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     @ViewBuilder func body(content: Content) -> some View {
         content.background {
-            if theme == "glassDeck" { RoundedRectangle(cornerRadius: radius).fill(.regularMaterial) }
+            if effectiveTheme == "glassDeck" { RoundedRectangle(cornerRadius: radius).fill(.regularMaterial) }
             else { RoundedRectangle(cornerRadius: radius).fill(TVTheme.surface) }
         }.overlay(RoundedRectangle(cornerRadius: radius)
-            .stroke(theme == "commandCenter" ? TVTheme.accent.opacity(0.20) : TVTheme.separator, lineWidth: 1))
+            .stroke(effectiveTheme == "commandCenter" ? TVTheme.accent.opacity(0.20) : TVTheme.separator, lineWidth: 1))
     }
 }
 extension View {

@@ -160,6 +160,12 @@ private final class TVEmbyStore: ObservableObject {
         return image
     }
 
+    func resumeEntry(for item: EmbyMediaEntry) -> LocalPlaybackResumeStore.Entry? {
+        guard let session else { return nil }
+        let key = TVPlaybackSourceAdapter.embyResumeKey(session: session, itemID: item.id)
+        return LocalPlaybackResumeStore.shared.entry(for: key)
+    }
+
     func adapter(for item: EmbyMediaEntry, resume: Bool, transcodeOnly: Bool = false) -> TVPlaybackSourceAdapter? {
         guard let session, let activeClient else { return nil }
         return .emby(
@@ -551,13 +557,19 @@ private struct TVEmbyFolderView: View {
 private struct TVEmbyDetailView: View {
     @ObservedObject var store: TVEmbyStore
     let initialItem: EmbyMediaEntry
+    @ObservedObject private var resumeStore = LocalPlaybackResumeStore.shared
     @State private var detail: EmbyMediaEntry?
     @State private var poster: UIImage?
     @State private var playbackSheet: TVEmbyPlaybackSheet?
 
     private var item: EmbyMediaEntry { detail ?? initialItem }
     private var hasResume: Bool {
-        Double(EmbyResumePosition.ticks(for: item, localPosition: nil, localUpdatedAt: nil)) > 10_000_000
+        let saved = store.resumeEntry(for: item)
+        return Double(EmbyResumePosition.ticks(
+            for: item,
+            localPosition: saved?.positionSeconds,
+            localUpdatedAt: saved?.updatedAt
+        )) > 10_000_000
     }
 
     var body: some View {

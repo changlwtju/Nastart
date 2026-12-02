@@ -85,6 +85,7 @@ struct TVDSMClient {
     let account: TVNASAccount?
     let session: URLSession
     var transportSession: URLSession { session }
+    static var sharedTransportSession: URLSession { TVDSMTransport.session }
     init(server: URL, session: URLSession = TVDSMTransport.session) {
         self.server = server; self.session = session; account = nil
     }

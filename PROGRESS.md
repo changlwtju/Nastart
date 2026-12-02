@@ -1,5 +1,9 @@
 # 当前进度
 
+2026-12-02 **Phase 2 Wave 3A（`T12`：`A-P1-09` Apple TV tvOS 播放对齐与 Plus 主题门禁）完成 8 文件改动、`NastartTVTests` 全通过及 `Apple TV 4K` 保留数据覆装核验（`iPhone 18` 外出未动）**：
+- 完成音频元数据/LRC/封面自签名 TLS 锚定与 TOFU 校验、`.plex` `"stopped"` / `"Playing/Stopped"` 状态上报与轨道/断点传递、`AVPlayer` 非 KS 路线音轨字幕恢复、`TVEmbyDetailView` 本地断点同步、按播放器能力显隐 HDR/字幕面板，以及 tvOS Plus 主题门禁收口（`TVPlusEntitlement` 未开通回落 `cleanGrid`）。
+- 临时 `tvOS 27.2` 模拟器跑通 `NastartTVTests` **83/83 通过（0 失败）**；签名构建 `NastartTV.app/NastartTV`（SHA-256 `71cf42a0ed84f6c354d300a929b0e7dafe7c9b32edbd7df13a756f843aa82494`）保留数据覆装 `Apple TV 4K`（`00008110-000235903E99801E`），19 项偏好零差异（`diff_keys: []`），4K 启动截图确认 NAS 在线态与主界面完整保留；详见 [Wave 3A 交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-W3A-TVOS-PARITY.md)。下一阶段为 Wave 3B（`T13` UI 细节微调 + `T14` 本地化与清理）。
+
 2026-12-02 **Phase 2 Wave 2B（`T11`：`A-P1-07` + `A-P1-08` iOS/iPadOS 音视频播放器核心与交互收口）完成模拟器测试、`iPad A16` / `iPhone 13` 保留覆装及 WDA 核验（`Apple TV` 未动、`iPhone 18` 外出未动）**：
 - 核心改动（10 处文件）：`AVPlayer` 暂停调速写入 `defaultRate` 与动态 `AVTextStyleRule` 样式绑定、KS/AV 片尾按播放自动从头重播、`pipDidClose` 消化 `deferredEnd` 避免误杀文件夹队列、独立视频与睡眠定时器按 `PlayerNowPlaying` 所有权精准管理、字幕选轨保持面板打开、VLC `currentVideoSubTitleDelay` 延时与设置面板「从头播放」入口、`ServiceWebUIView`/`DirectMediaPlayerSetupView` 统一接入 `greenfieldPlaybackCover`、`DevicesView` 从头播放图标统一、`FolderPlaybackSession` 保留跨曲音频倍速、`NowPlayingListView` 编辑边界补全以及 `PlaybackAirPlayRouteButton`（`AVRoutePickerView`）接入音视频顶栏；`MiniPlayerTests` 新增 3 项回归单测。详细流水见 [Wave 2B 月度交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-W2B-PLAYBACK-ENGINE-PARITY.md)。
 - 最新验证与真机覆装：`iPhone 17e` 模拟器定向 `56/56` 通过（含 `MiniPlayerTests` 16/16、`VideoPlayerGestureAndPictureTests` 6/6）、`PlaybackNextCoreTests` `505` 项（1 既跳过，0 失败）通过；签名包 `Nastart.app`（`00b44ffe…`）保留覆装 **iPad A16**（PID `7487`，`29/29`）与 **iPhone 13**（PID `30711`，`38/38`）并截屏确认，并在 **iPhone 13** 完成 WDA 音频 AirPlay 与倍速/睡眠定时菜单验真；`Apple TV 4K` 无改动沿用 `09f076ad…`。下一步推进 **Wave 3（`T12` Apple TV 播放对等、`T13` UI 尾项、`T14` 文案/多语言/清理）**。

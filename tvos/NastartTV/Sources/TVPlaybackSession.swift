@@ -32,6 +32,9 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
     private(set) var wantsPlayback = false
     private var intentRevision = 0
     var sourceRoute: TVPlaybackRoute? { didSet { updateSourceTracks() } }
+    var preferredAudioTrackID: Int?
+    var preferredSubtitleTrackID: Int?
+    var preferredSubtitlesDisabled = false
     var onSelectSource: ((TVSourceSelection) -> Void)?
     var pendingSourceSelection: TVSourceSelection?
     struct RuntimeSnapshot {
@@ -105,6 +108,19 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
                 subtitleGroup = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
                 audio = audioGroup?.options.enumerated().map { Track(id: $0.offset, name: $0.element.displayName) } ?? []
                 subtitles = subtitleGroup?.options.enumerated().map { Track(id: $0.offset, name: $0.element.displayName) } ?? []
+                if let audioID = preferredAudioTrackID,
+                   let audioGroup,
+                   audioGroup.options.indices.contains(audioID) {
+                    item.select(audioGroup.options[audioID], in: audioGroup)
+                }
+                if let subtitleGroup {
+                    if preferredSubtitlesDisabled {
+                        item.select(nil, in: subtitleGroup)
+                    } else if let subID = preferredSubtitleTrackID,
+                              subtitleGroup.options.indices.contains(subID) {
+                        item.select(subtitleGroup.options[subID], in: subtitleGroup)
+                    }
+                }
             }
             selectedAudio = selectedIndex(item, group: audioGroup)
             selectedSubtitle = selectedIndex(item, group: subtitleGroup)

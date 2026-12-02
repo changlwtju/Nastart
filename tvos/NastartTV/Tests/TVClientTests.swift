@@ -1434,4 +1434,37 @@ final class TVAudioAndPictureAdaptationTests: XCTestCase {
         )
         XCTAssertEqual(matched, ["/video/TestMovie.zh.ass", "/video/TestMovie.en.srt"])
     }
+
+    @MainActor
+    func testTVPlusEntitlementEffectiveThemeGatingAndControlCapabilities() throws {
+        XCTAssertEqual(TVPlusEntitlement.effectiveTheme(rawTheme: "glassDeck", hasPlus: false), "cleanGrid")
+        XCTAssertEqual(TVPlusEntitlement.effectiveTheme(rawTheme: "commandCenter", hasPlus: false), "cleanGrid")
+        XCTAssertEqual(TVPlusEntitlement.effectiveTheme(rawTheme: "glassDeck", hasPlus: true), "glassDeck")
+        XCTAssertEqual(TVPlusEntitlement.effectiveTheme(rawTheme: "commandCenter", hasPlus: true), "commandCenter")
+        XCTAssertEqual(TVPlusEntitlement.effectiveTheme(rawTheme: "unknown", hasPlus: true), "cleanGrid")
+
+        let unified = TVUnifiedPlaybackControls()
+        XCTAssertTrue(unified.supportsSubtitlePreferences)
+        XCTAssertTrue(unified.supportsHDRPreferences)
+
+        let nativeControls = TVPlayerControlsModel()
+        XCTAssertFalse(nativeControls.supportsSubtitlePreferences)
+        XCTAssertFalse(nativeControls.supportsHDRPreferences)
+
+        let embySessionData = Data(#"""
+        {
+          "endpoint": "http://nas.local:8096",
+          "serverID": "srv-1",
+          "userID": "user-1",
+          "username": "alice",
+          "token": "tok",
+          "authorization": "password"
+        }
+        """#.utf8)
+        let embySession = try JSONDecoder().decode(EmbySession.self, from: embySessionData)
+        let keyA = TVPlaybackSourceAdapter.embyResumeKey(session: embySession, itemID: "movie-42")
+        let keyB = TVPlaybackSourceAdapter.embyResumeKey(session: embySession, itemID: "movie-42")
+        XCTAssertEqual(keyA, keyB)
+        XCTAssertTrue(keyA.hasPrefix("emby:"))
+    }
 }

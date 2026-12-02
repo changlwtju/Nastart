@@ -1,11 +1,70 @@
 import AVFoundation
 import Combine
+import CryptoKit
 import ImageIO
 import KSPlayer
 import MediaPlayer
 import NetworkMedia
+import Security
 import SwiftUI
 import UIKit
+
+private final class TVAudioMetadataTrustDelegate: NSObject, URLSessionDelegate {
+    private static let pinLock = NSLock()
+    private static var sessionPins: [String: String] = [:]
+    private let allowedHosts: Set<String>
+
+    init(allowedHosts: Set<String>) {
+        self.allowedHosts = allowedHosts
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              allowedHosts.contains(space.host.lowercased()),
+              let trust = space.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let leafData = SecCertificateCopyData(leaf) as Data
+        var portURLComponents = URLComponents()
+        portURLComponents.scheme = "https"
+        portURLComponents.host = space.host
+        portURLComponents.port = space.port
+        if let probeURL = portURLComponents.url,
+           let anchor = NetworkMediaTLSAnchorRegistry.anchor(for: probeURL) {
+            if leafData == anchor {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+            } else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+            }
+            return
+        }
+        if SecTrustEvaluateWithError(trust, nil) {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        let fingerprint = SHA256.hash(data: leafData).map { String(format: "%02x", $0) }.joined()
+        let key = "\(space.host.lowercased()):\(space.port)"
+        Self.pinLock.lock()
+        let existing = Self.sessionPins[key]
+        if existing == nil {
+            Self.sessionPins[key] = fingerprint
+        }
+        Self.pinLock.unlock()
+        if existing == nil || existing == fingerprint {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+}
 
 /// Presentation mode on Apple TV's 10-foot audio stage.
 enum TVAudioStageMode: String, CaseIterable, Equatable {
@@ -652,6 +711,22 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
         pushNowPlaying()
     }
 
+    private func metadataTransportSession(for item: TVAudioTrackRequest) -> (session: URLSession, ownsLifecycle: Bool) {
+        let shouldCreateSelfSigned = item.allowsSelfSignedCertificates
+            && (tagSession === URLSession.shared || tagSession === TVDSMClient.sharedTransportSession)
+        guard shouldCreateSelfSigned else {
+            return (tagSession, false)
+        }
+        let hosts = Set([item.url.host, item.artworkURL?.host, item.subtitleLyricsURL?.host]
+            .compactMap { $0?.lowercased() }
+            .filter { !$0.isEmpty })
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        let delegate = TVAudioMetadataTrustDelegate(allowedHosts: hosts)
+        return (URLSession(configuration: config, delegate: delegate, delegateQueue: nil), true)
+    }
+
     private func applyInitialMetadataState(for item: TVAudioTrackRequest) {
         let baseTitle = queue.displayTitle(for: item, taggedTitle: nil)
         trackTitle = AudioDisplayText.simplified(baseTitle)
@@ -667,18 +742,25 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
     }
 
     private func resolveMetadataAndLyrics(for item: TVAudioTrackRequest) async {
+        let resolvedSession = metadataTransportSession(for: item)
+        let session = resolvedSession.session
+        defer {
+            if resolvedSession.ownsLifecycle {
+                session.finishTasksAndInvalidate()
+            }
+        }
         async let loadedMetadata = AudioTrackMetadata.read(
             url: item.url,
             fileExtension: item.fileExtension,
-            session: tagSession
+            session: session
         )
         async let sidecarData: Data? = {
             guard let lrcURL = item.subtitleLyricsURL else { return nil }
-            return try? await tagSession.data(from: lrcURL).0
+            return try? await session.data(from: lrcURL).0
         }()
         async let folderArtData: Data? = {
             guard let artworkURL = item.artworkURL else { return nil }
-            guard let (data, response) = try? await tagSession.data(from: artworkURL),
+            guard let (data, response) = try? await session.data(from: artworkURL),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   data.count <= 8 * 1_024 * 1_024 else {
                 return nil

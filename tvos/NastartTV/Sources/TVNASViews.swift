@@ -227,6 +227,23 @@ struct TVAppearanceSettings: View {
     @AppStorage("appearance.showServiceStatus") private var showServiceStatus = true
     @AppStorage("appearance.card.showSubtitle") private var showCardSubtitle = false
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    @State private var showPlusRequiredAlert = false
+
+    private var hasPlus: Bool {
+        #if DEBUG
+        debugPlusOverride
+        #else
+        false
+        #endif
+    }
+
+    private var selectedTheme: String {
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: hasPlus)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
@@ -248,10 +265,24 @@ struct TVAppearanceSettings: View {
                 Text("App 主题").font(TVType.section)
                 TVFixedFeatureGrid(columns: 3) {
                   ForEach(TVLaunchpadTheme.allCases) { option in
-                    Button { theme = option.rawValue } label: {
+                    let isLocked = option.requiresPlus && !hasPlus
+                    Button {
+                        if isLocked {
+                            showPlusRequiredAlert = true
+                        } else {
+                            theme = option.rawValue
+                        }
+                    } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 8) { Text(option.title).font(TVType.body.weight(.semibold)); Text(option.summary).font(TVType.caption).foregroundStyle(.secondary).lineLimit(2) }
-                            Spacer(); if theme == option.rawValue { Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent) }
+                            Spacer()
+                            if selectedTheme == option.rawValue {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
+                            } else if isLocked {
+                                Label("Plus", systemImage: "lock.fill")
+                                    .font(TVType.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                         }.padding(24).frame(maxWidth: .infinity, alignment: .leading).frame(height: TVLayout.cardHeight)
                     }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.theme." + option.rawValue)
                   }
@@ -269,6 +300,21 @@ struct TVAppearanceSettings: View {
                     .font(TVType.caption).foregroundStyle(.secondary)
             }.tvPageInsets()
         }.tvPageTheme().tvNavigationBack()
+        .onAppear {
+            if !hasPlus && theme != TVLaunchpadTheme.cleanGrid.rawValue {
+                theme = TVLaunchpadTheme.cleanGrid.rawValue
+            }
+        }
+        .onChange(of: hasPlus) { active in
+            if !active && theme != TVLaunchpadTheme.cleanGrid.rawValue {
+                theme = TVLaunchpadTheme.cleanGrid.rawValue
+            }
+        }
+        .alert("需要 Nastart Plus", isPresented: $showPlusRequiredAlert) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("「流光」与「栈列」主题需先开通 Nastart Plus（Debug 构建可在「我的 → Nastart Plus」开启调试模式体验）。")
+        }
     }
     private func choice(_ title: String, selected: Bool) -> some View {
         HStack(spacing: 12) {
@@ -2172,7 +2218,16 @@ struct TVDeviceOverview: View {
 struct TVInformationCard: View {
     let rows: [(String, String)]
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
-    private var compact: Bool { theme == "commandCenter" }
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    private var compact: Bool {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride) == "commandCenter"
+        #else
+        false
+        #endif
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 12 : 20) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -2544,6 +2599,7 @@ struct TVPlayerSettingsView: View {
 struct TVPlusView: View {
     #if DEBUG
     @AppStorage("debug.nastart.plusOverride") private var debugPlusOverride = false
+    @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
     #endif
 
     private var membership: NastartPlusMembership {
@@ -2560,6 +2616,9 @@ struct TVPlusView: View {
                 #if DEBUG
                 Button {
                     debugPlusOverride.toggle()
+                    if !debugPlusOverride && theme != TVLaunchpadTheme.cleanGrid.rawValue {
+                        theme = TVLaunchpadTheme.cleanGrid.rawValue
+                    }
                 } label: {
                     HStack(spacing: 20) {
                         Image(systemName: "wrench.and.screwdriver")

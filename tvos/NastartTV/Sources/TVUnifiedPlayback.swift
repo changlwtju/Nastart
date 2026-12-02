@@ -97,6 +97,16 @@ struct TVExternalSubtitleTrack: Hashable {
         })
     }
 
+    static func embyResumeKey(session: EmbySession, itemID: String) -> String {
+        "emby:" + LocalPlaybackResumeStore.key(
+            server: session.endpoint,
+            account: session.userID,
+            path: session.serverID + "/" + itemID,
+            byteLength: nil,
+            modifiedAt: nil
+        )
+    }
+
     static func emby(
         client: EmbyClient,
         session: EmbySession,
@@ -104,13 +114,7 @@ struct TVExternalSubtitleTrack: Hashable {
         resume: Bool,
         transcodeOnly: Bool = false
     ) -> Self {
-        let resumeKey = "emby:" + LocalPlaybackResumeStore.key(
-            server: session.endpoint,
-            account: session.userID,
-            path: session.serverID + "/" + item.id,
-            byteLength: nil,
-            modifiedAt: nil
-        )
+        let resumeKey = embyResumeKey(session: session, itemID: item.id)
         func buildResource(detail: EmbyMediaEntry, start: Double, forceTranscode: Bool) async throws -> Resource {
             let route = try await client.playback(session, itemID: detail.id, transcodeOnly: forceTranscode)
             let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)
@@ -178,6 +182,7 @@ struct TVExternalSubtitleTrack: Hashable {
         func buildResource(item detail: PlexMediaItem, start: Double, forceTranscode: Bool) throws -> Resource {
             let route = try client.playback(session, item: detail, transcodeOnly: forceTranscode)
             let durationMs = detail.durationMs ?? Int((detail.durationSeconds ?? 0) * 1000)
+            let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)
             return Resource(
                 url: route.url,
                 origin: session.endpoint,
@@ -186,10 +191,13 @@ struct TVExternalSubtitleTrack: Hashable {
                 start: start,
                 duration: detail.durationSeconds,
                 resumeKey: resumeKey,
+                savedAudioTrackID: saved?.audioTrackID,
+                savedSubtitleTrackID: saved?.subtitleTrackID,
+                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false,
                 report: { event, seconds, paused in
                     let state: PlexTimelineState
                     switch event {
-                    case "stopped": state = .stopped
+                    case "stopped", "Playing/Stopped": state = .stopped
                     default: state = paused ? .paused : .playing
                     }
                     try? await client.reportTimeline(
@@ -211,8 +219,13 @@ struct TVExternalSubtitleTrack: Hashable {
             title: item.title,
             load: {
                 let full = try await client.metadata(session, ratingKey: item.ratingKey)
-                let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)?.positionSeconds
-                let start = resume ? (saved ?? full.resumeSeconds ?? 0) : 0
+                let saved = LocalPlaybackResumeStore.shared.entry(for: resumeKey)
+                let resolvedSeconds = PlexResumePosition.seconds(
+                    for: full,
+                    localPosition: saved?.positionSeconds,
+                    localUpdatedAt: saved?.updatedAt
+                )
+                let start = resume ? (resolvedSeconds ?? 0) : 0
                 return try buildResource(item: full, start: start, forceTranscode: transcodeOnly)
             },
             compatibility: { seconds in
@@ -449,6 +462,8 @@ struct TVExternalSubtitleTrack: Hashable {
     var canDisableSubtitles: Bool { active.canDisableSubtitles }
     var subtitlePreferences: TVSubtitlePreferences { ks.subtitlePreferences }
     var deviceSupportsHDR: Bool { AVPlayer.eligibleForHDRPlayback }
+    var supportsSubtitlePreferences: Bool { engine == .ksPlayer }
+    var supportsHDRPreferences: Bool { engine == .ksPlayer }
     var pictureMode: VideoPictureMode {
         get { active.pictureMode }
         set { if engine == .ksPlayer { ks.pictureMode = newValue } else { av.pictureMode = newValue } }
@@ -491,6 +506,9 @@ struct TVExternalSubtitleTrack: Hashable {
             let next = AVPlayer(playerItem: AVPlayerItem(url: plan.primaryRoute.url))
             next.defaultRate = plan.intent.playbackRate
             player = next; av.sourceRoute = source.serverRoute
+            av.preferredAudioTrackID = source.savedAudioTrackID
+            av.preferredSubtitleTrackID = source.savedSubtitleTrackID
+            av.preferredSubtitlesDisabled = source.savedSubtitlesDisabled
             av.attach(next, restoring: TVPlayerControlsModel.RuntimeSnapshot(seconds: plan.timeline.startTime,
                 wantsPlayback: false, rate: snapshot?.rate ?? plan.intent.playbackRate,
                 muted: snapshot?.muted ?? false, revision: 0))

@@ -1,5 +1,8 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **Phase 2 Wave 3A（`T12`：`A-P1-09` Apple TV tvOS 播放对齐与 Plus 主题门禁）8 处 tvOS 改动已集成验证并部署至 `Apple TV 4K`（`iPad A16` / `iPhone 13` 维持 `00b44ffe…`，`iPhone 18` 外出未动）**：
+- 已完成音频自签名元数据 TLS 锚定与 TOFU 校验、Plex 停止状态与音轨/字幕断点同步、`TVPlayerControlsModel` 轨道偏好恢复、`TVEmbyDetailView` 本地断点融合、能力门控 HDR/字幕面板，以及 tvOS Plus 主题门禁强制回落；`NastartTVTests` **83/83 通过（0 失败）**，签名 `NastartTV.app/NastartTV`（`71cf42a0…`）保留覆装 `Apple TV 4K` 并通过 19 项偏好一致性及 4K 启动截屏核验；详单见 [Wave 3A 交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W3A-TVOS-PARITY.md)。下一阶段为 Wave 3B（`T13` + `T14`）。
+
 2026-12-02 **Phase 2 Wave 2B（`T11`：`A-P1-07` + `A-P1-08` iOS/iPadOS 音视频播放器核心与交互收口）10 处文件改动已集成验证并部署至 `iPad A16` 与 `iPhone 13`（`Apple TV` 未动、`iPhone 18` 外出未动）**：
 - `iPhone 17e` 模拟器定向 `56/56`（含新增 3 项）与 `PlaybackNextCoreTests` `505` 项（1 既跳过，0 失败）全部通过；签名包 `Nastart.app`（`00b44ffe…`）已保留数据覆装 `iPad A16`（PID `7487`，`29/29`）与 `iPhone 13`（PID `30711`，`38/38`）并完成 `iPhone 13` WDA AirPlay/菜单核验；下一步按 [全盘优化工作计划](MASTER-OPTIMIZATION-WORK-PLAN-2026-12-02.md) 推进 Wave 3（`T12` / `T13` 尾项 / `T14`）。详情见 [Wave 2B 月度交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-W2B-PLAYBACK-ENGINE-PARITY.md)。
 
