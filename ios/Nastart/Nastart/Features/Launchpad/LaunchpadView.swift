@@ -11573,15 +11573,17 @@ private struct JellyfinHeroSlide: View {
     var body: some View {
         GeometryReader { geometry in
         ZStack(alignment: .bottomLeading) {
-            JellyfinPosterImage(
-                url: store.imageURL(
-                    for: item,
-                    width: imageWidth,
-                    landscape: true,
-                    prefersBackdrop: true,
-                    quality: 94
+            MediaMotionBackdrop(subtle: true) {
+                JellyfinPosterImage(
+                    url: store.imageURL(
+                        for: item,
+                        width: imageWidth,
+                        landscape: true,
+                        prefersBackdrop: true,
+                        quality: 94
+                    )
                 )
-            )
+            }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
 

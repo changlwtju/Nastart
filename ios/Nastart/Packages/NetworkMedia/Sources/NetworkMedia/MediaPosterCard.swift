@@ -86,6 +86,17 @@ public struct MediaPosterCard<Artwork: View>: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius)
+                    .stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(0.26), .white.opacity(0.06), .clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.75
+                    )
+            )
     }
     private var caption: some View {
         VStack(alignment: .leading, spacing: captionSpacing) {
@@ -122,11 +133,22 @@ private struct MediaPosterFocusFrame: ViewModifier {
     func body(content: Content) -> some View {
         content.foregroundStyle(.primary).padding(10)
             .background(focused ? accent.opacity(0.20) : .clear, in: RoundedRectangle(cornerRadius: 19))
+            .overlay(
+                RoundedRectangle(cornerRadius: 19)
+                    .fill(
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(focused && !reduceMotion ? 0.14 : 0), .clear],
+                            startPoint: focused ? .topLeading : .bottomLeading,
+                            endPoint: focused ? .bottomTrailing : .topTrailing
+                        )
+                    )
+                    .allowsHitTesting(false)
+            )
             .overlay(RoundedRectangle(cornerRadius: 19).stroke(focused ? accent : .clear, lineWidth: 3))
             .scaleEffect(focused && !reduceMotion ? 1.06 : 1)
             .shadow(color: .black.opacity(focused ? 0.3 : 0), radius: 18, y: 10)
             .opacity(pressed ? 0.8 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: focused)
     }
 }
 

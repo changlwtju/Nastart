@@ -575,20 +575,21 @@ private struct TVEmbyDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                HStack(alignment: .top, spacing: 36) {
-                    Group {
-                        if let poster {
-                            Image(uiImage: poster).resizable().scaledToFill()
-                        } else {
-                            Color.white.opacity(0.08)
-                        }
+                MediaDetailHero(showsPoster: poster != nil) {
+                    if let poster {
+                        Image(uiImage: poster).resizable().scaledToFill().blur(radius: 14)
+                    } else {
+                        Color(white: 0.12)
                     }
-                    .frame(width: 280, height: 400)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-
+                } poster: {
+                    if let poster {
+                        Image(uiImage: poster).resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                } content: {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text(item.Name).font(TVType.title)
+                        MediaDetailHeading(title: item.Name)
                         HStack(spacing: 16) {
                             if let year = item.ProductionYear { Text(String(year)) }
                             if let duration = item.duration, duration > 60 {
@@ -596,11 +597,11 @@ private struct TVEmbyDetailView: View {
                             }
                         }
                         .font(TVType.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.84))
                         if let overview = item.Overview, !overview.isEmpty {
-                            Text(overview).font(TVType.body).foregroundStyle(.secondary)
+                            MediaDetailSummary(overview, lines: 5)
                         }
-                        HStack(spacing: 20) {
+                        MediaDetailActionRow {
                             Button {
                                 if let adapter = store.adapter(for: item, resume: hasResume) {
                                     playbackSheet = TVEmbyPlaybackSheet(adapter: adapter)
@@ -618,7 +619,7 @@ private struct TVEmbyDetailView: View {
                                 } label: {
                                     Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol)
                                 }
-                                .buttonStyle(NastartMediaActionButtonStyle())
+                                .buttonStyle(TVHeroSecondaryButtonStyle())
                             }
                         }
                     }

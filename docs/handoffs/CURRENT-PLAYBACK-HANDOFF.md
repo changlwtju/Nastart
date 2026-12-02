@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **Apple TV 启动台顶部收口、详情页剧照居中全宽与双端动态海报已更新真机（`iPhone 18 Pro Max` `68eebef2…`、`iPad (A16)` `68eebef2…`、`Apple TV 4K` `781d6f15…`）**：
+- 收口 tvOS 启动台顶部为单栏 DSM 摘要+状态胶囊+刷新胶囊；解除 `MediaDetailSummary` 的 `840pt` 宽度上限并在 `MediaDetailHero` 改为垂直居中排版（同步覆盖 `TVEmbyDetailView`/`TVPlexDetailView`）；新增跨端 `MediaMotionBackdrop`（Ken Burns + 流光高光）及 Jellyfin 多背景轮播、`MediaPosterCard` 描边与焦点光泽。详单见 [动态海报与TV精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-HEADER-HERO-AND-MOTION-POSTER.md)。
+- 最终改动后回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`83` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；三机保数据覆装与启动截图均核验（`iPhone 18` `39 -> 39` 且 `REMEMBERED_HOST_PRESERVED: True`），`iPhone 13` 仍未配对。
+
 2026-12-02 **UI 规范统一、Apple TV 精修与三端 `#if DEBUG` Plus 主题一键解锁已部署真机（`iPhone 18 Pro Max` `713f04f2…`、`iPad (A16)` `713f04f2…`、`Apple TV 4K` `d5bb7c19…`，`iPhone 13` 仍未配对在 `00b44ffe…`）**：
 - 本轮完成 Claude 统一令牌（圆角 `20`/徽章 `10`/`.nastartCompactListSpacing()`）、图 1 事项页/图 2 我的页/图 3 Agent 安装页重排、tvOS `.focusSection()` 与 `TVType.*` 规范、图 4 Jellyfin 影片详情页双向 L 形深色遮罩与胶囊按钮对齐、`TVAgentStatusView` 扩展（DSM 遥测 + `_nastart-agent._tcp` + 配对引导），以及三端 `#if DEBUG` 1 键解锁体验全部 3 套主题（详细见 [UI 精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-UI-OVERHAUL-AND-TV-CRAFT.md)）。
 - 最终改动后回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`83` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；三台在线设备保数据更新后截图验证首页与遥测正常，`iPhone 18 Pro Max` `PRE_KEYS: 38 -> POST_KEYS: 38` 且 `REMEMBERED_HOST_PRESERVED: True`。

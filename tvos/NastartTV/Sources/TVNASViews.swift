@@ -1086,19 +1086,18 @@ struct TVNASOverview: View {
         Group {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
-                    HStack(alignment: .bottom) {
-                        TVPageHeading(title: "启动台", subtitle: "设备状态与常用服务，一处掌握")
-                        Spacer()
-                        Button { refresh = UUID() } label: {
-                            Label("刷新", systemImage: "arrow.clockwise").font(TVType.body.weight(.medium)).padding(20)
-                        }.buttonStyle(TVTileStyle()).disabled(loading)
-                    }.focusSection()
-                    if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
-                    summary.padding(theme == "cleanGrid" ? 0 : 28)
+                    summary
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 22)
                         .background {
-                            if theme == "glassDeck" { RoundedRectangle(cornerRadius: TVLayout.radius).fill(.regularMaterial) }
-                            else if theme == "commandCenter" { RoundedRectangle(cornerRadius: TVLayout.radius).fill(TVTheme.surface) }
+                            if theme == "glassDeck" {
+                                RoundedRectangle(cornerRadius: TVLayout.radius).fill(.regularMaterial)
+                            } else {
+                                RoundedRectangle(cornerRadius: TVLayout.radius).fill(TVTheme.surface)
+                            }
                         }
+                        .focusSection()
+                    if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
                     HStack(spacing: TVLayout.gap) {
                         metric("CPU", symbol: "cpu", value: status.cpu)
                         metric("内存", symbol: "memorychip", value: status.memory)
@@ -1238,21 +1237,52 @@ struct TVNASOverview: View {
         }
     }
     private var summary: some View {
-        HStack(spacing: 24) {
-                        TVIconBadge(symbol: "externaldrive.connected.to.line.below.fill")
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(status.name).font(TVType.section)
-                            Text([status.model, status.version].joined(separator: " · ")).font(TVType.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 10) {
-                            Label(loading ? "读取中" : (status.reachable ? "在线" : "连接异常"), systemImage: status.reachable ? "checkmark.circle.fill" : "wifi.exclamationmark")
-                                .foregroundStyle(status.reachable ? .green : TVTheme.accent)
-                            Label("运行 " + status.uptimeText, systemImage: "clock")
-                            Text(loading ? "正在检查状态" : (status.warnings.isEmpty && status.cpu != nil && status.memory != nil && status.storage != nil ? "资源状态已更新" : "部分指标未提供 · 在资源概览查看"))
-                                .foregroundStyle(.secondary)
-                        }.font(TVType.caption)
+        let hasPartial = !loading && (!status.warnings.isEmpty || status.cpu == nil || status.memory == nil || status.storage == nil)
+        return HStack(alignment: .center, spacing: 24) {
+            TVIconBadge(symbol: "externaldrive.connected.to.line.below.fill")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(status.name).font(TVType.title)
+                Text([status.model, status.version].joined(separator: " · "))
+                    .font(TVType.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 16)
+            HStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(loading ? Color.secondary : (status.reachable ? Color.green : TVTheme.accent))
+                        .frame(width: 10, height: 10)
+                    Text(loading ? "读取中" : (status.reachable ? "在线" : "连接异常"))
+                        .font(TVType.caption.weight(.medium))
+                        .foregroundStyle(loading ? .secondary : (status.reachable ? .green : TVTheme.accent))
+                    if status.reachable {
+                        Text("·").foregroundStyle(.secondary)
+                        Label("运行 " + status.uptimeText, systemImage: "clock")
+                            .font(TVType.caption)
+                            .foregroundStyle(.secondary)
                     }
+                    if hasPartial {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(TVType.micro)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 52)
+                .background(.thinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.08), lineWidth: 1))
+
+                Button { refresh = UUID() } label: {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                        .font(TVType.caption.weight(.semibold))
+                        .padding(.horizontal, 22)
+                        .frame(height: 52)
+                }
+                .buttonStyle(TVCapsuleButtonStyle())
+                .disabled(loading)
+                .accessibilityIdentifier("tv.nas.refresh")
+            }
+        }
     }
     private var networkServicesContext: NetworkMediaServicesContext {
         let account = state.nasAccount

@@ -1,6 +1,63 @@
 #if os(iOS) || os(tvOS)
   import SwiftUI
 
+  /// Subtle GPU-composited Ken Burns zoom, pan, and atmospheric shimmer for hero
+  /// backdrops across iPhone, iPad, and Apple TV. Honors accessibilityReduceMotion.
+  public struct MediaMotionBackdrop<Content: View>: View {
+    let subtle: Bool
+    let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drifting = false
+    @State private var shimmerPhase = false
+
+    public init(subtle: Bool = false, @ViewBuilder content: () -> Content) {
+      self.subtle = subtle
+      self.content = content()
+    }
+
+    public var body: some View {
+      GeometryReader { proxy in
+        let scale: CGFloat = reduceMotion ? 1.0 : (drifting ? (subtle ? 1.045 : 1.08) : 1.01)
+        let shiftX: CGFloat = reduceMotion ? 0 : (drifting ? (subtle ? -6 : -12) : (subtle ? 6 : 12))
+        let shiftY: CGFloat = reduceMotion ? 0 : (drifting ? (subtle ? -4 : -7) : (subtle ? 4 : 7))
+        ZStack {
+          content
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .scaleEffect(scale, anchor: .center)
+            .offset(x: shiftX, y: shiftY)
+            .animation(
+              reduceMotion
+                ? nil : .easeInOut(duration: subtle ? 14 : 16).repeatForever(autoreverses: true),
+              value: drifting)
+          if !reduceMotion {
+            RadialGradient(
+              colors: [.white.opacity(subtle ? 0.05 : 0.08), .clear],
+              center: shimmerPhase ? .topTrailing : .bottomLeading,
+              startRadius: 20,
+              endRadius: max(proxy.size.width, proxy.size.height) * 0.72
+            )
+            .blendMode(.plusLighter)
+            .animation(
+              .easeInOut(duration: 11).repeatForever(autoreverses: true),
+              value: shimmerPhase)
+            .allowsHitTesting(false)
+          }
+        }
+        .frame(width: proxy.size.width, height: proxy.size.height)
+        .clipped()
+      }
+      .onAppear {
+        guard !reduceMotion else { return }
+        drifting = true
+        shimmerPhase = true
+      }
+      .onDisappear {
+        drifting = false
+        shimmerPhase = false
+      }
+    }
+  }
+
   /// Shared Jellyfin detail presentation. A source supplies artwork, facts and
   /// actions; unavailable metadata stays absent rather than being invented.
   public struct MediaDetailHero<Backdrop: View, Poster: View, Content: View>: View {
@@ -22,21 +79,25 @@
     }
     public var body: some View {
       #if os(tvOS)
-        ZStack(alignment: .bottomLeading) {
-          GeometryReader { proxy in
-            backdrop.frame(width: proxy.size.width, height: proxy.size.height).clipped()
+        ZStack(alignment: .leading) {
+          MediaMotionBackdrop {
+            backdrop
           }
           scrim
-          HStack(alignment: .bottom, spacing: 36) {
+          HStack(alignment: .center, spacing: 36) {
             if showsPoster { artwork.frame(width: 200, height: 300) }
             content.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(40).foregroundStyle(.white).environment(\.colorScheme, .dark)
+          }
+          .padding(.horizontal, 48)
+          .padding(.vertical, 44)
+          .foregroundStyle(.white)
+          .environment(\.colorScheme, .dark)
         }
-        .frame(minHeight: 580)
+        .frame(minHeight: 540)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
           RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .stroke(.white.opacity(0.12), lineWidth: 1)
+            .stroke(.white.opacity(0.14), lineWidth: 1)
         )
       #else
         Group {
@@ -58,8 +119,8 @@
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .bottom)
         .background {
           ZStack {
-            GeometryReader { proxy in
-              backdrop.frame(width: proxy.size.width, height: proxy.size.height).clipped()
+            MediaMotionBackdrop {
+              backdrop
             }
             scrim
           }
@@ -76,10 +137,10 @@
       #if os(tvOS)
         ZStack {
           LinearGradient(
-            colors: [.black.opacity(0.50), .black.opacity(0.76), .black.opacity(0.96)],
+            colors: [.black.opacity(0.46), .black.opacity(0.68), .black.opacity(0.88)],
             startPoint: .top, endPoint: .bottom)
           LinearGradient(
-            colors: [.black.opacity(0.86), .black.opacity(0.56), .black.opacity(0.16)],
+            colors: [.black.opacity(0.80), .black.opacity(0.56), .black.opacity(0.38)],
             startPoint: .leading, endPoint: .trailing)
         }
       #else
@@ -97,9 +158,12 @@
       .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
       .overlay(
         RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(
-          .white.opacity(0.28), lineWidth: 0.5)
+          LinearGradient(
+            colors: [.white.opacity(0.36), .white.opacity(0.10), .white.opacity(0.20)],
+            startPoint: .topLeading, endPoint: .bottomTrailing),
+          lineWidth: 0.75)
       )
-      .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+      .shadow(color: .black.opacity(0.34), radius: 14, y: 6)
     }
   }
 
@@ -585,7 +649,7 @@
               .font(.system(size: 26, weight: .regular))
               .foregroundStyle(Color(white: 0.92))
               .lineSpacing(6)
-              .frame(maxWidth: 840, alignment: .leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
               .lineLimit(lines)
             #else
               .font(.body).foregroundStyle(.primary).lineSpacing(5)

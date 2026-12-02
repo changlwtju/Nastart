@@ -176,8 +176,8 @@ struct TVJellyfinClient {
             .init(name: "maxWidth", value: String(width)), .init(name: "quality", value: "92"),
             .init(name: "api_key", value: token)])
     }
-    func backdropURL(_ id: String, width: Int = 1920) -> URL {
-        endpoint(["Items", id, "Images", "Backdrop", "0"], query: [
+    func backdropURL(_ id: String, index: Int = 0, width: Int = 1920) -> URL {
+        endpoint(["Items", id, "Images", "Backdrop", String(index)], query: [
             .init(name: "maxWidth", value: String(width)), .init(name: "quality", value: "94"), .init(name: "api_key", value: token)])
     }
     func libraryArtwork(_ id: String) async throws -> TVMediaItem? {

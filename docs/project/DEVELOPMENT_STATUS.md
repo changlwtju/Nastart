@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **Apple TV 启动台顶部收口、影片详情页居中全宽与双端「动态海报展示」已验证更新真机（详情见 [动态海报与TV精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-TV-HEADER-HERO-AND-MOTION-POSTER.md)）**：
+- tvOS `TVNASOverview` 去除重复标题与三行堆叠状态，整合为单行 DSM 摘要+状态胶囊+刷新胶囊；`MediaDetailSummary` 扩至全宽且 `MediaDetailHero` 垂直居中，`TVEmbyDetailView`/`TVPlexDetailView` 同步统一。
+- 在 `NetworkMedia` 实现共享 GPU `MediaMotionBackdrop`（Ken Burns + 柔和流光）与 `MediaPosterCard` 描边/焦点光泽，同时覆盖 iOS/iPadOS 与 tvOS 的影片详情头图、Jellyfin 首页轮播及多背景淡入切换；三台在线真机保数据更新完成并截图核验。
+
 2026-12-02 **UI 规范统一、Apple TV 精修与三端 `#if DEBUG` Plus 一键解锁完成并更新 `iPhone 18 Pro Max` / `iPad (A16)` / `Apple TV 4K`（详情见 [UI 精修交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-UI-OVERHAUL-AND-TV-CRAFT.md)）**：
 - iOS/iPadOS 完成 `AppTheme` 圆角 `20`/图标徽章 `10`/语义色/`.nastartCompactListSpacing()` 收敛，修正图 1 `TasksView`、图 2 `MineView`、图 3 `AgentSetupGuideView` 与 `ServiceCardView`/`DevicesView` 一致性。
 - tvOS 完成图 4 `MediaDetailPresentation` L 形双向遮罩与 `TVHeroSecondaryButtonStyle` 统一胶囊按钮，全子页 `TVType.*` 字号收敛与横向条 `.focusSection()` 补充，以及 `TVAgentStatusView` 遥测/mDNS 发现/二维码配对增强。

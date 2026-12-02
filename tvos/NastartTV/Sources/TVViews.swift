@@ -854,12 +854,12 @@ private struct TVLibraryArtwork: View {
     let client: TVJellyfinClient
     @State private var artwork: TVMediaItem?
     var body: some View {
-        GeometryReader { geometry in
+        MediaMotionBackdrop(subtle: true) {
             AsyncImage(url: artwork.map { client.backdropURL($0.Id, width: 1600) } ?? client.imageURL(library.Id, width: 1600)) { image in
                 image.resizable().scaledToFill()
             } placeholder: { TVTheme.surface }
-                .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-        }.task(id: library.Id) { artwork = try? await client.libraryArtwork(library.Id) }
+        }
+        .task(id: library.Id) { artwork = try? await client.libraryArtwork(library.Id) }
     }
 }
 
@@ -887,20 +887,39 @@ struct TVBackdrop: View {
     let client: TVJellyfinClient
     var blursFallback = true
     var width = 1920
+    var cyclesBackdrops = false
+    @State private var backdropIndex = 0
+    private var backdropCount: Int {
+        min(4, max(1, item.BackdropImageTags?.count ?? 1))
+    }
     var body: some View {
         GeometryReader { geometry in
             Group {
                 if item.kind == "Episode" { TVEpisodeArtwork(item: item, client: client) }
                 else {
-                    AsyncImage(url: client.backdropURL(item.Id, width: width)) { phase in
+                    let currentIndex = backdropIndex % backdropCount
+                    AsyncImage(url: client.backdropURL(item.Id, index: currentIndex, width: width)) { phase in
                         if let image = phase.image { image.resizable().scaledToFill() }
                         else {
                             AsyncImage(url: client.imageURL(item.posterID)) { image in image.resizable().scaledToFill() }
                                 placeholder: { Color(white: 0.12) }.blur(radius: blursFallback ? 8 : 0)
                         }
                     }
+                    .id("\(item.Id)-\(currentIndex)")
+                    .transition(.opacity)
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
+        }
+        .task(id: cyclesBackdrops ? "\(item.Id)-\(backdropCount)" : "") {
+            backdropIndex = 0
+            guard cyclesBackdrops, item.kind != "Episode", backdropCount > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 1.4)) {
+                    backdropIndex = (backdropIndex + 1) % backdropCount
+                }
+            }
         }
     }
 }
@@ -1068,7 +1087,7 @@ struct TVDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 38) {
                 MediaDetailHero {
-                    TVBackdrop(item: item, client: client, width: 2800)
+                    TVBackdrop(item: item, client: client, width: 2800, cyclesBackdrops: true)
                 } poster: {
                     AsyncImage(url: client.imageURL(item.posterID, width: 660)) { image in image.resizable().scaledToFit() }
                         placeholder: { Color.white.opacity(0.06) }
@@ -1530,7 +1549,7 @@ private extension View {
 enum TVOverviewLayout {
     static func shouldCollapse(_ text: String, width: CGFloat) -> Bool {
         guard width > 0, !text.isEmpty else { return false }
-        let font = UIFont.systemFont(ofSize: 23)
+        let font = UIFont.systemFont(ofSize: 26)
         let height = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height
         return height > font.lineHeight * 6.5
