@@ -1,5 +1,9 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-02 **竞品 DS One（v2.4.7）真机全盘 UI/UX 拆解与对标优化计划落盘（详见 [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md)）**：
+- 经 iPhone 13 USB WDA 只读全量遍历 DS One 首页工具链（套件/资源监控/Container 5-Tab/登录门户/任务计划/文件浏览器）、视频（精选轮播/聚合与本服搜索/电影剧集详情/选集工具栏/媒体技术双卡）、音频、相册及「我的」（10 行高密度卡片与全部设置子页），留存 63 帧截图+控件树于私有证据区，并在完成后停止 WDA 守护进程。
+- 已明确可吸收亮点（详情页单主播放按钮+紧凑图标条、氛围背景延展、剧集工具栏、「我的」单卡高密度收纳、`Container` 5-Tab 闭环）与需规避缺陷（混用白/灰底卡、390pt 概览裁切、亮海报文字保护不足、裸浮返回按钮），形成 P0–P2 Nastart UI 精修路线图待下一步实施。
+
 2026-12-02 **详情页 2.5D 双色氛围运镜 + Wi-Fi 12 秒正片精选片段循环同步更新 4 台设备（详单见 [2.5D与Wi-Fi片花交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-25D-MOTION-AND-WIFI-CLIP-PREVIEW.md)）**：
 - `NetworkMedia` 实现更显著的 2.5D 景深运镜/双色光效与 `NWPathMonitor` 守卫的 12 秒 Wi-Fi 高光片段有界循环；Jellyfin 与 Emby（iOS/iPadOS/tvOS）无 `-trailer` 时均可直接播放动态电影片花背景，外观设置新增 `appearance.liveClipPreviewOnWiFi` 开关。
 - `NetworkMedia`（`407`/`6 skip`）、`NastartTVTests`（`84`）、`NastartTVUITests`（`2`）、`NastartTests`（`366`/`1 skip`）全通过，4 台物理机（`iPhone 18 Pro Max`、`iPhone 13`、`iPad A16`、`Apple TV 4K`）均已保数据安装并截图验证通过。

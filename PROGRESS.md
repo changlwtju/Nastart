@@ -1,5 +1,9 @@
 # 当前进度
 
+2026-12-02 **竞品 DS One（v2.4.7）iPhone 13 全量只读 UI/UX 实测拆解与 Nastart 对标优化方案已落盘（`63` 页真机截图+控件树完成采集与分析，WDA 已清理退出）**：
+- 通过 USB WDA 只读遍历 iPhone 13 上 DS One 五大主 Tab（首页/视频/音频/相册/我的）及嵌套闭环工作区（`Container` 5-Tab、`资源监控` 2-Tab、搜索/电影剧集详情/选集工具栏、自定义播放器按钮与外观/模块设置），原始脱敏证据存本机私有证据目录 `DebugEvidence/20261202-dsone-teardown/`。
+- 完整拆解与对标路线图已写入 [DS One 全量拆解与对标方案](docs/research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md)，直指 Nastart 五大痛点的可执行 P0–P2 改造清单（详情页单主胶囊+氛围背景延伸、高密度「我的」、去嵌套「事项」、统一 Claude 令牌及容器/剧集工具增强），待按确认优先级进入代码优化与真机验证。
+
 2026-12-02 **详情页 2.5D 双色氛围运镜 + Wi-Fi 无预告 12 秒正片高光循环预览已在全部 4 台设备上线（`iOS 36bf25a2…` / `tvOS 60dc5ce2…`）**：
 - **分层动态背景落地**：[MediaDetailPresentation.swift](ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/MediaDetailPresentation.swift) 升级 `MediaMotionBackdrop`（`1.02->1.13` 景深平移、暖橙+影院蓝双色氛围呼吸与前景海报 2.5D 视差），并新增 `MediaLiveNetworkPolicy`（`NWPathMonitor` 严守非蜂窝 Wi-Fi/有线约束）与 `LiveTrailerController` `12s` 有界循环（`0.5s` 监测无缝回跳，不拖放全片）。
 - **四端 Jellyfin / Emby 接入与验证**：在 [TVJellyfinClient.swift](tvos/NastartTV/Sources/TVJellyfinClient.swift)、[TVViews.swift](tvos/NastartTV/Sources/TVViews.swift)、[LaunchpadView.swift](ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift)、[EmbyClient.swift](ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/EmbyClient.swift)、[EmbyLibraryView.swift](ios/Nastart/Nastart/Features/Launchpad/EmbyLibraryView.swift)、[TVEmbyView.swift](tvos/NastartTV/Sources/TVEmbyView.swift) 接入无预告自动 `StartTimeTicks`（~18% 处 `720p/4Mbps`）12 秒实况片花，并在外观设置开放开关；全套单测（`407`/`84`/`2`/`366`）与 4 台真机保数据更新截图全部通过，详情见 [2.5D与Wi-Fi片花交接](docs/archive/handoffs/2026-12/GEMINI-2026-12-02-25D-MOTION-AND-WIFI-CLIP-PREVIEW.md)。

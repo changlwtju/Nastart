@@ -1,5 +1,9 @@
 # 当前接续：同网络环境三入口大文件播放
 
+2026-12-02 **竞品 DS One（v2.4.7）iPhone 13 真机 UI/UX 全盘拆解完成，已形成 Nastart P0–P2 优化方案（WDA 守护已安全终止）**：
+- 在 iPhone 13 完成 DS One 全界面与交互拓扑只读采集（63 帧截图与 XML 控件树存于私有证据目录 `DebugEvidence/20261202-dsone-teardown/`），输出对标拆解与优化方案 [DS One 全量拆解与对标方案](../research/DSONE-FULL-UI-UX-TEARDOWN-2026-12.md)。
+- 后续待按方案 P0（统一视觉令牌与 390pt 防裁切、详情页单主播放胶囊+紧凑图标动作条+防靠色遮罩、高密度一屏「我的」）逐批改造并跨 iPhone/iPad/Apple TV 验证。
+
 2026-12-02 **详情页 2.5D 运镜光效 + Wi-Fi 12 秒正片精选片段循环已部署全部 4 台真机（`iPhone 18` / `iPhone 13` / `iPad` `36bf25a2…`、`Apple TV` `60dc5ce2…`）**：
 - 完成全网络保底的显著 2.5D 运镜（`1.02->1.13`）+ 双色氛围光效 + 海报微视差，以及 Wi-Fi / 有线网络下无本地预告时自动取正片 ~18% 进度点 720p/4Mbps 12 秒静音循环片花（Jellyfin & Emby，iOS/iPadOS/tvOS 四端可用，设置中可单独关闭）；详情见 [2.5D与Wi-Fi片花交接](../archive/handoffs/2026-12/GEMINI-2026-12-02-25D-MOTION-AND-WIFI-CLIP-PREVIEW.md)。
 - 最终改动后回归：`NetworkMedia` (`407` pass / `6` skip)、`NastartTVTests` (`84` pass)、`NastartTVUITests` (`2` pass)、`NastartTests` (`366` pass / `1` skip)；4 台真机保数据覆装并截屏正常，三台移动端均确认 `REMEMBERED_HOST_PRESERVED: True`。
