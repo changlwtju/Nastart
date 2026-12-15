@@ -16,18 +16,19 @@
 | 顺序 | 大目标 | 为什么在这个位置 | 状态 |
 | --- | --- | --- | --- |
 | 1 | Cloud 同步（本地部分） | 三端数据打通的地基；底子已有（快照/合并/上传/重试），先做不碰付费服务的部分 | 已验收（第 1–5 件全部通过，拆分见 [Cloud 同步拆分](./CLOUD-SYNC-BREAKDOWN.md)） |
-| 2 | NAS Agent | 远程能力的大头；服务端部署、安全验收、自动证书、正式云/官网、多平台 | 进行中（拆分见 [Agent 拆分](./AGENT-BREAKDOWN.md)） |
-| 3 | Plus 与发布 | 上架那条线：StoreKit 购买/恢复与订阅验证、正式 Release 验证、隐私/依赖许可、TestFlight/App Store；前面几块稳了再收 | 待开始 |
-| 4 | 其他媒体服务 | Emby/Plex/Navidrome/Subsonic/Audio Station：原生授权、媒体库、播放/音乐队列完整能力 | 待开始 |
-| 5 | SFTP + FTP/FTPS 闭环 | SFTP 尚无完整实现；FTP/FTPS 的 App 内完整闭环未复核 | 待开始 |
-| 6 | 事项与通知 | 实际通知送达、授权/取消/过期、自动检测和跨端规则 | 待开始 |
-| 7 | Apple TV 功能对照 | 电视对照 iOS：登录读库、功能对照、焦点/返回、完整音字幕与 HDR 覆盖 | 待开始 |
-| 8 | 播放打磨 | PX-03 自动画质/原画优先/必要回退、PX-04 清晰度切换等；需要慢慢打磨，往后放 | 已暂缓（PX-04 入口已暂缓） |
+| 2 | NAS Agent | 远程能力的大头；服务端部署、安全验收、自动证书、正式云/官网、多平台 | 已验收（第 1–9 件全部通过，拆分见 [Agent 拆分](./AGENT-BREAKDOWN.md)） |
+| 3 | Plus 与发布 | 上架那条线：StoreKit 购买/恢复与订阅验证、正式 Release 验证、隐私/依赖许可、TestFlight/App Store；前面几块稳了再收 | 进行中（第 1 件代码完成、本地测试通过，Sandbox 验收延后；拆分见 [Plus 与发布拆分](./PLUS-RELEASE-BREAKDOWN.md)） |
+| 4 | 其他媒体服务 | Emby/Plex/Navidrome/Subsonic/Audio Station：原生授权、媒体库、播放/音乐队列完整能力 | 已完成代码集成并装机（iOS Emby / 全端 Audio Station、Navidrome、Plex），待真实服务端/实机连调验收；拆分见 [其他媒体服务拆分](./OTHER-MEDIA-BREAKDOWN.md) |
+| 5 | SFTP + FTP/FTPS 闭环 | SFTP 尚无完整实现；FTP/FTPS 的 App 内完整闭环未复核 | 已完成代码集成并装机（Apple TV/iPad/iPhone 18；iPhone 13 USB 阻断待补），待真实 SFTP/FTPS 服务端实机验收 |
+| 6 | 事项与通知 | 实际通知送达、授权/取消/过期、自动检测和跨端规则 | 已完成代码集成并装机（Apple TV/iPad A16/iPhone 13；iPhone 18 Pro Max 离线待补装），待真机通知/巡检验收与付费 CloudKit 容器同步 |
+| 7 | Apple TV 功能对照 | 电视对照 iOS：登录读库、功能对照、焦点/返回、完整音字幕与 HDR 覆盖 | 已完成代码集成并装机（Apple TV/iPad A16/iPhone 13；iPhone 18 外出待补），待实机真片验证 Emby、收藏/已看、旁路外挂字幕、样式延时微调与 HDR/Dolby Vision 输出 |
+| 8 | 播放打磨 | PX-03 自动画质/原画优先/必要回退、PX-04 清晰度切换等；需要慢慢打磨，往后放 | `PX-03` iPhone 13 `33a6a083…` 已真机证实固定 12 Mbps 限速隔离及自动链 `20→12 Mbps→原画` 落地（缓冲释放为 0、19s 健康窗），并已完成手动切档多类字幕保持、KSPlayer AX 节流与 `original→auto`、及 `1 Mbps`／双脉冲测试开关修正与回归，待 Muse 重签覆装复验；PX-04 仍暂缓 |
 
 ## 说明
 
 - **Cloud 同步的生产容器暂缓**：生产 CloudKit 容器需苹果付费开发者计划（$99/年；CloudKit 本身免费）。先做本地部分（同步引擎、数据模型、冲突/删除、电视端、状态 UI、本地模拟测试），容器启用与真机跨设备实测等付费计划到位后再做。
-- **SMB 越根是 blocker，不是大目标**：第 04 节开口项，挡住 SMB 生产接入。应在相关大目标推进时顺手清掉，不单独占一个大目标位置。
+- **开发节奏（2026-11-26 用户确认）：分两阶段，付费相关留到最后**。第一阶段（现在）：只做不需要付费计划的工作——3 号第 2–4 件（隐私清单、第三方许可、Release 构建验证）与 4–8 号大目标中不依赖付费计划的部分。第二阶段（App 即将具备上架条件时）：开通付费开发者计划（$99/年），然后一气呵成——3 号第 1 件 Sandbox 真机验收、生产 CloudKit 容器、3 号第 5 件 TestFlight/App Store 提交，直至商品上架。这样 99 美元的有效期不浪费在开发调试上。付费计划 1 年有效、按年自动续费；会员失效则 App 下架、内购停用。
+- **SMB 越根是 blocker，不是大目标**：第 04 节开口项，挡住 SMB 生产接入。代码层已于 2026-12-09 补齐 `SMBPathPolicy` 逐级中间祖先目录 `SMB2_FILE_OPEN_REPARSE_POINT` 核验、目录项分隔符过滤及重开 `creation_time` 校验，Muse 已跑通临时 Python loopback SMB `7/7`（含 `3,000,000` 字节跨范围比对），真实 `symlink`/`junction` 与生产 NAS 大文件实测仍待补。
 - **第 04 节其余开口项**（密码输入根因、在线资料来源未选定、家庭外 Wi-Fi 与听音、预检五类失败）同样随大目标推进时逐个关闭，不单独立项。
 - **顺序可调**：3 号之后的顺序是建议，用户可随时调整；1、2 号已定（Cloud 同步 → Agent）。
 

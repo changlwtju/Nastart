@@ -3,10 +3,7 @@ import Foundation
 /// Splits a library path into the share and the path inside it. The first segment
 /// of a saved SMB location is always the share.
 private func smbLocation(base: [String], path: DAVPath) throws -> (share: String, path: String)? {
-  let segments = base + path.encodedSegments.map { $0.removingPercentEncoding ?? $0 }
-  guard !segments.contains(where: { $0.contains("\\") || $0.contains(":") || $0.utf8.contains(0) }) else {
-    throw SMBReadError.invalidPath
-  }
+  let segments = try SMBPathPolicy.validatedSegments(base + path.decodedSegments)
   guard let share = segments.first else { return nil }
   return (share, segments.dropFirst().joined(separator: "/"))
 }
@@ -26,23 +23,20 @@ public struct SMBLibrarySource: ReadOnlyMetadataSource, ReadOnlyArtworkSource, S
     base = smbBaseSegments(scope)
   }
 
-  private func worker(_ share: String) -> SMBWorker {
-    SMBWorkerPool.shared.worker(endpoint: endpoint, share: share)
-  }
-
   public func list(_ directory: DAVPath) async throws -> [RemoteMediaEntry] {
     guard let location = try smbLocation(base: base, path: directory) else {
-      let names = try await worker("IPC$").run { try $0.listShares() }
+      let names = try await SMBWorkerPool.shared.run(endpoint: endpoint, share: "IPC$") { try $0.listShares() }
       return names.compactMap { name in
-        guard let path = try? DAVPath(name) else { return nil }
+        guard !name.contains(":"), let path = try? directory.appendingLiteralName(name) else { return nil }
         return RemoteMediaEntry(path: path, isDirectory: true, size: nil, modified: nil, etag: nil)
       }
     }
-    let entries = try await worker(location.share).run { try $0.list(location.path) }
+    let entries = try await SMBWorkerPool.shared.run(endpoint: endpoint, share: location.share) { try $0.list(location.path) }
     return entries.compactMap { entry in
       // A link could lead outside the chosen folder, and a name no library path
       // can represent is left out instead of failing the scan.
-      guard !entry.isLink, let path = try? DAVPath(directory.displayPath + "/" + entry.name), path.parent == directory
+      guard !entry.isLink, !entry.name.contains(":"),
+            let path = try? directory.appendingLiteralName(entry.name)
       else { return nil }
       return RemoteMediaEntry(
         path: path, isDirectory: entry.isDirectory, size: entry.isDirectory ? nil : entry.size,
@@ -54,14 +48,15 @@ public struct SMBLibrarySource: ReadOnlyMetadataSource, ReadOnlyArtworkSource, S
     guard let location = try smbLocation(base: base, path: path), !location.path.isEmpty else {
       throw SMBReadError.invalidPath
     }
-    return try await worker(location.share).run { try $0.readFile(location.path, maximum: maximum) }
+    return try await SMBWorkerPool.shared.run(endpoint: endpoint, share: location.share) { try $0.readFile(location.path, maximum: maximum) }
   }
 
   public func readNFO(_ path: DAVPath, root: DAVPath) async throws -> Data {
     guard path.isWithin(root), path != root, (path.name as NSString).pathExtension.lowercased() == "nfo" else {
       throw NetworkMediaError.outsideRoot
     }
-    return try await read(path, maximum: NFOReader.maxBytes)
+    do { return try await read(path, maximum: NFOReader.maxBytes) }
+    catch SMBReadError.limit { throw NetworkMediaError.responseTooLarge }
   }
 
   public func readArtwork(_ reference: LocalArtworkReference, root: DAVPath) async throws -> Data {

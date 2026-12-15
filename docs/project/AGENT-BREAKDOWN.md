@@ -79,7 +79,7 @@
 - **交接**：`docs/handoffs/MUSE-TO-CODEX-AGENT-PIECE-07-AUTO-CERT-2026-11-24.md`
 - **迁移提醒**：本件之后 Agent 默认 HTTPS，App 里旧的 `http://` 配对会失效，需用 `https://` 重新配对一次（表单输裸地址默认就是 https）并开"跳过 SSL 验证"，App 首次见面 pin 住新证书指纹。
 - **不做**：App 代码改动（App 已支持 https + TOFU pin）；Let's Encrypt / ACME / 公共域名证书；域名管理；正式云/官网。
-- **验收结论（2026-11-24）**：Muse 复跑发布（0.4.0 与 latest 同一摘要 `sha256:9fcf79c3…73d96`，双架构）、干净拉取、`verify_agent_docker.py --pull` 全过：HTTPS `/healthz` 200（0.4.0）、明文被拒、握手指纹与独立 openssl 一致、到期约 10 年（2036-11-21）、diagnostics 里 certificate 检查为 ok、PEM 权限 0600/0644。iPhone 13 用 https:// 重新配对（开"跳过 SSL 验证"），启动台显示"Agent 已连接"，已连接主机与证书 CN 一致。23 项 Python 测试复跑全过。过程问题：SSH 读钥匙串被拒，发布改走 GUI Terminal（与第 3、5、6 件同一限制）；WDA `setValue` 往地址栏追加而非替换，用 `clear` 端点清掉后重填。持久 Agent（`nastart-agent-https` 项目，Mac 192.168.1.82:8787）留在运行状态供 App 连接。验收记录 `docs/archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-07-ACCEPTANCE.md`。
+- **验收结论（2026-11-24）**：Muse 复跑发布（0.4.0 与 latest 同一摘要 `sha256:9fcf79c3…73d96`，双架构）、干净拉取、`verify_agent_docker.py --pull` 全过：HTTPS `/healthz` 200（0.4.0）、明文被拒、握手指纹与独立 openssl 一致、到期约 10 年（2036-11-21）、diagnostics 里 certificate 检查为 ok、PEM 权限 0600/0644。iPhone 13 用 https:// 重新配对（开"跳过 SSL 验证"），启动台显示"Agent 已连接"，已连接主机与证书 CN 一致。23 项 Python 测试复跑全过。过程问题：SSH 读钥匙串被拒，发布改走 GUI Terminal（与第 3、5、6 件同一限制）；WDA `setValue` 往地址栏追加而非替换，用 `clear` 端点清掉后重填。持久 Agent（`nastart-agent-https` 项目，Mac 192.0.2.10:8787）留在运行状态供 App 连接。验收记录 `docs/archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-07-ACCEPTANCE.md`。
 
 ## 第 8 件：SPK 及其他平台安装（已验收，2026-11-25）
 
@@ -87,9 +87,9 @@
 - **前置**：Agent API 稳定后建设（已满足，0.4.0 默认 HTTPS）。
 - **方案**：SPK 内含 Compose 与生命周期脚本，由 Docker Project Worker 管理项目、拉取 0.4.0 镜像和执行容器启停。Agent 在 DSM 永久套件目录保存证书及配对状态。另附通用 Linux systemd 安装。
 - **交接**：`docs/handoffs/MUSE-TO-CODEX-AGENT-PIECE-08-SPK-INSTALL-2026-11-24.md`
-- **当前验收**：DS918+、DSM 7.4.1-90080 Update 1、Container Manager 24.0.2-1706 已手动安装并启动 `0.4.0-0008`，HTTPS 200、版本 0.4.0，最小测试包不在已安装清单。iPhone 13 已配对到 NAS Agent（https://192.168.1.64:8787，主机 63b7d538e462，与证书 CN 一致，指纹 e6fca921…已核），启动台显示「Agent 已连接」，实时指标 CPU 8%、内存 21%、硬盘 3%。 [验收记录](../archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-08-ACCEPTANCE.md)
+- **当前验收**：DS918+、DSM 7.4.1-90080 Update 1、Container Manager 24.0.2-1706 已手动安装并启动 `0.4.0-0008`，HTTPS 200、版本 0.4.0，最小测试包不在已安装清单。iPhone 13 已配对到 NAS Agent（https://192.0.2.10:8787，主机 63b7d538e462，与证书 CN 一致，指纹 e6fca921…已核），启动台显示「Agent 已连接」，实时指标 CPU 8%、内存 21%、硬盘 3%。 [验收记录](../archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-08-ACCEPTANCE.md)
 
-## 第 9 件：正式云/官网（进行中，2026-11-26 拆分）
+## 第 9 件：正式云/官网（已验收，2026-11-26）
 
 - **目标**：正式云与官网。仍保持 LAN only，不引入云中继依赖。
 - **范围依据**：`website/README.md`（官网：App Store 支持页——落地页、隐私政策、支持页、FAQ、更新日志/路线图；首版纯静态）与 `cloud/README.md`（正式云 V1 = iCloud/CloudKit 同步，已在 Cloud 同步大目标完成；不建自定义 Nastart Cloud 后端、不做云中继、云端不存 NAS 凭证等敏感信息明文）。
@@ -98,6 +98,6 @@
   - **9-2 隐私政策页（已验收，2026-11-26）**：`website/privacy.html`，按 App 实际数据实践写（本地优先、无账号、CloudKit 同步可选、NAS 凭证不出设备、不存云端明文）。Muse 复跑通过：`privacy.html` 200、复用 `style.css`（未改动，仍为 9-1 版本）、零外部请求、两宽度（500px 与 1280px）无横向溢出、页眉页脚与落地页一致（子页导航用 `./#` 指回落地页锚点）、正文 9 点齐全、生效日期 2026-11-26、无邮箱地址。
   - **9-3 支持页与 FAQ（已验收，2026-11-26）**：`website/support.html` + `website/faq.html`（安装、配对、常见故障）。Muse 复跑通过：两页均 200、复用 `style.css`（未改动）、加载时仅请求本地 `style.css`（FAQ 内 Docker Hub 链接为纯超链接，不产生加载请求）、两宽度（500px 与 1280px）无横向溢出、页眉页脚一致、支持页三入口链到 FAQ 现有锚点（#installation/#pairing/#playback）、FAQ 10 问齐全且事实准确、无邮箱地址。
   - **9-4 更新日志/路线图页（已验收，2026-11-26）**：`website/changelog.html`（版本记录与路线图）。Muse 复跑通过：页面 200、复用 `style.css`（未改动）、加载时仅请求本地 `style.css`、两宽度（500px 与 1280px）无横向溢出、页眉页脚一致、五页页脚“更新日志”链接全部通（不再 404）、正文更新日志 5 项与路线图 7 项齐全、无具体日期承诺。
-  - **9-5 官网部署**：把静态站部署到选定主机（待用户选：GitHub Pages / Cloudflare Pages / 自有 VPS），配域名与 HTTPS。
+  - **9-5 官网部署（已验收，2026-11-26）**：主机定 GitHub Pages（用户 2026-11-26 确认；仓库须公开，免费 Pages 不支持私有仓库，用户已将仓库改为公开；Cloudflare Pages 退为备选）。工作流 `.github/workflows/deploy-website.yml`（`1469dea4`、`2f83dfb2`）与 `website/CNAME`（`nastart.lagransun.cn`）已推送到 main；用户手动两步已完成：Pages Source 选 GitHub Actions、阿里云域名解析加 CNAME `nastart` → `changlwtju.github.io`、GitHub Custom domain 已填并勾选 Enforce HTTPS。Muse 复跑通过：自定义域名 `https://nastart.lagransun.cn/` 五页和 CSS 全部 200 且与仓库逐字节一致；GitHub 默认地址 `https://changlwtju.github.io/Nastart/` 301 到自定义域名，跟随跳转后全部 200 且逐字节一致；HTTP 入口均 301 到 HTTPS。验收记录 `docs/archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-26-AGENT-PIECE-09-05-ACCEPTANCE.md`。
   - **9-6 云边界确认（已确认，2026-11-26，Muse 负责，不交 Codex）**：核对 `cloud/README.md` 的边界与 App 实际行为一致（CloudKit 同步即 V1 云、无自定义后端、无中继、无明文敏感信息），只做文档确认，不建后端。Muse 已逐条核对代码并确认通过：CloudKit 容器 `iCloud.com.changliwen.nastart` 三条 v2 记录、无 Nastart 自有服务器地址、Agent 无对外调用且官网纯静态、凭证只存 iOS 钥匙串不进 CloudKit。确认记录 `docs/archive/handoffs/2026-11/AGENT-PIECE-09-06-CLOUD-BOUNDARY-CONFIRMATION.md`。
 - **不做**：自定义云后端、云中继、账号/计费系统（均不在 V1 范围）；改 App 或 Agent 代码。

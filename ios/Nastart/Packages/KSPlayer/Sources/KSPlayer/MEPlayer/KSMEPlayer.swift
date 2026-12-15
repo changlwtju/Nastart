@@ -101,6 +101,10 @@ public class KSMEPlayer: NSObject {
     }
 
     private var pendingSeekPreview = false
+    private var currentSeekID: UUID?
+    private var endedGeneration: UInt64?
+    private var audioSwitchSeekID: UUID?
+    private var wasPlayingBeforeSeek = false
 
     public private(set) var playbackState = MediaPlaybackState.idle {
         didSet {
@@ -156,6 +160,7 @@ private extension KSMEPlayer {
         runOnMainThread { [weak self] in
             guard let self else { return }
             let isPaused = !(self.playbackState == .playing && self.loadState == .playable)
+            self.playerItem.setAudioClockRunning(!isPaused)
             if isPaused {
                 self.audioOutput.pause()
                 self.videoOutput?.pause()
@@ -223,15 +228,18 @@ extension KSMEPlayer: MEPlayerDelegate {
         }
     }
 
-    func sourceDidFinished() {
+    func sourceDidFinished(generation: UInt64) {
         runOnMainThread { [weak self] in
-            guard let self else { return }
+            guard let self, self.playbackState != .seeking,
+                  self.playerItem.ownsEnd(generation: generation) else { return }
             if self.options.isLoopPlay {
                 self.loopCount += 1
                 self.delegate?.playBack(player: self, loopCount: self.loopCount)
                 self.audioOutput.play()
                 self.videoOutput?.play()
             } else {
+                guard self.endedGeneration != generation else { return }
+                self.endedGeneration = generation
                 self.playbackState = .finished
             }
         }
@@ -239,6 +247,7 @@ extension KSMEPlayer: MEPlayerDelegate {
 
     func sourceDidChange(loadingState: LoadingState) {
         runOnMainThread { [weak self] in self?.displayPendingSeekPreview() }
+        if let audioSwitchSeekID, !playerItem.hasCommittedAudioSwitch(id: audioSwitchSeekID) { return }
         if loadingState.isEndOfFile {
             playableTime = duration
         } else {
@@ -356,10 +365,40 @@ extension KSMEPlayer: MediaPlayerProtocol {
     }
 
     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, pausedTimestampPreview: false, subtitlePrerollReady: nil, completion: completion)
+    }
+
+    /// A paused TS seek needs a decodable picture as well as a demux acknowledgement.
+    public func seekForPausedPreview(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, pausedTimestampPreview: true, subtitlePrerollReady: nil, completion: completion)
+    }
+
+    public func seekForPlayingAudioSwitch(time: TimeInterval, trackID: Int32, completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, pausedTimestampPreview: false, subtitlePrerollReady: nil,
+             playingAudioTrackID: trackID, completion: completion)
+    }
+
+    /// Read preceding PGS display sets while keeping the requested A/V position.
+    public func seekForPausedBitmapSubtitle(time: TimeInterval, prerollReady: @escaping @MainActor @Sendable () -> Void,
+                                            completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, pausedTimestampPreview: false, subtitlePrerollReady: prerollReady, completion: completion)
+    }
+
+    private func seek(time: TimeInterval, pausedTimestampPreview: Bool,
+                      subtitlePrerollReady: (@MainActor @Sendable () -> Void)?,
+                      playingAudioTrackID: Int32? = nil,
+                      completion: @escaping ((Bool) -> Void)) {
         let time = max(time, 0)
-        let previewsWhilePaused = playbackState != .playing
+        let previewsWhilePaused = playbackState != .playing && subtitlePrerollReady == nil
         pendingSeekPreview = false
+        let requestID = UUID()
+        currentSeekID = requestID
+        audioSwitchSeekID = playingAudioTrackID == nil ? nil : requestID
+        if playbackState != .seeking {
+            wasPlayingBeforeSeek = playbackState == .playing
+        }
         playbackState = .seeking
+        if audioSwitchSeekID != nil { loadState = .loading }
         runOnMainThread { [weak self] in
             self?.bufferingProgress = 0
         }
@@ -369,10 +408,22 @@ extension KSMEPlayer: MediaPlayerProtocol {
         } else {
             seekTime = time
         }
-        playerItem.seek(time: seekTime) { [weak self] result in
+        #if DEBUG
+        let diagnosticGeneration = options.seekDiagnosticGeneration.map(String.init) ?? "-"
+        #endif
+        playerItem.seek(time: seekTime, pausedTimestampPreview: pausedTimestampPreview,
+                        subtitlePrerollReady: subtitlePrerollReady, playingAudioTrackID: playingAudioTrackID,
+                        requestID: requestID) { [weak self] result in
             guard let self else { return }
+            if self.currentSeekID != requestID, playingAudioTrackID != nil || self.audioSwitchSeekID != nil { return }
             if result {
+                #if DEBUG
+                self.options.seekDiagnostic?("audioFlushStarted", ["generation": diagnosticGeneration])
+                #endif
                 self.audioOutput.flush()
+                #if DEBUG
+                self.options.seekDiagnostic?("audioFlushCompleted", ["generation": diagnosticGeneration])
+                #endif
                 runOnMainThread { [weak self] in
                     guard let self else { return }
                     if let controlTimebase = self.videoOutput?.displayLayer.controlTimebase {
@@ -382,6 +433,12 @@ extension KSMEPlayer: MediaPlayerProtocol {
             }
             runOnMainThread { [weak self] in
                 guard let self else { return }
+                if self.currentSeekID == requestID {
+                    self.audioSwitchSeekID = nil
+                    if !result, self.playbackState == .seeking {
+                        self.playbackState = self.wasPlayingBeforeSeek ? .playing : .paused
+                    }
+                }
                 if result, previewsWhilePaused {
                     self.pendingSeekPreview = true
                     self.displayPendingSeekPreview()
@@ -422,6 +479,8 @@ extension KSMEPlayer: MediaPlayerProtocol {
 
     public func shutdown() {
         KSLog("shutdown \(self)")
+        currentSeekID = nil
+        audioSwitchSeekID = nil
         playbackState = .stopped
         loadState = .idle
         isReadyToPlay = false

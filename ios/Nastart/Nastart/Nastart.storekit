@@ -1,0 +1,61 @@
+{
+  "identifier" : "A6B27E81",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {
+    "_locale" : "zh_CN",
+    "_storefront" : "CHN"
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "473C6DB8",
+      "localizations" : [
+        { "locale" : "en_US", "displayName" : "Nastart Plus", "description" : "" },
+        { "locale" : "zh_CN", "displayName" : "Nastart Plus", "description" : "" }
+      ],
+      "name" : "Nastart Plus",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "8.00",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "08C772FC",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "locale" : "en_US", "displayName" : "Nastart Plus Monthly", "description" : "Monthly Nastart Plus subscription" },
+            { "locale" : "zh_CN", "displayName" : "Nastart Plus 月度会员", "description" : "按月续订 Nastart Plus" }
+          ],
+          "productID" : "com.changliwen.nastart.plus.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Nastart Plus Monthly",
+          "subscriptionGroupID" : "473C6DB8",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "58.00",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "B7242D09",
+          "introductoryOffer" : null,
+          "localizations" : [
+            { "locale" : "en_US", "displayName" : "Nastart Plus Yearly", "description" : "Yearly Nastart Plus subscription" },
+            { "locale" : "zh_CN", "displayName" : "Nastart Plus 年度会员", "description" : "按年续订 Nastart Plus" }
+          ],
+          "productID" : "com.changliwen.nastart.plus.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Nastart Plus Yearly",
+          "subscriptionGroupID" : "473C6DB8",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

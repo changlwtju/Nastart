@@ -2,38 +2,58 @@ import SwiftUI
 import UIKit
 import WebKit
 import SafariServices
+import NetworkMedia
 
 struct LaunchpadServiceManagementView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var showResetConfirmation = false
 
     var body: some View {
         List {
+            let manuallyHidden = hiddenServices.filter {
+                LaunchpadDefaultVisibilityPolicy.isManuallyHidden($0, overrides: dataStore.serviceVisibilityOverrides)
+            }
+            let otherHidden = hiddenServices.filter {
+                !LaunchpadDefaultVisibilityPolicy.isManuallyHidden($0, overrides: dataStore.serviceVisibilityOverrides)
+            }
+            serviceSection(
+                titleKey: "launchpad.services.manually_hidden",
+                services: manuallyHidden,
+                marksManuallyHidden: true
+            )
             serviceSection(
                 titleKey: "launchpad.services.visible",
                 services: filteredServices.filter(dataStore.isServiceVisibleOnLaunchpad)
             )
             serviceSection(
                 titleKey: "launchpad.services.hidden",
-                services: filteredServices.filter { !dataStore.isServiceVisibleOnLaunchpad($0) }
+                services: otherHidden
             )
 
             Section {
-                Button("launchpad.services.reset") {
-                    dataStore.resetLaunchpadServiceVisibility()
+                Button("launchpad.services.reset", role: .destructive) {
+                    showResetConfirmation = true
                 }
             } footer: {
                 Text("launchpad.services.footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("launchpad.services.manage")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "launchpad.services.search")
+        .confirmationDialog("launchpad.services.reset.confirm", isPresented: $showResetConfirmation, titleVisibility: .visible) {
+            Button("launchpad.services.reset", role: .destructive) {
+                dataStore.resetLaunchpadServiceVisibility()
+            }
+            Button("action.cancel", role: .cancel) {}
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("action.done") {
+                MediaNavigationActionButton(Text("action.done")) {
                     dismiss()
                 }
             }
@@ -41,7 +61,11 @@ struct LaunchpadServiceManagementView: View {
     }
 
     @ViewBuilder
-    private func serviceSection(titleKey: LocalizedStringKey, services: [LaunchpadService]) -> some View {
+    private func serviceSection(
+        titleKey: LocalizedStringKey,
+        services: [LaunchpadService],
+        marksManuallyHidden: Bool = false
+    ) -> some View {
         if !services.isEmpty {
             Section {
                 ForEach(services) { service in
@@ -57,9 +81,14 @@ struct LaunchpadServiceManagementView: View {
                                     Text(LocalizedStringKey(
                                         LaunchpadDefaultVisibilityPolicy.reason(for: service).titleKey
                                     ))
+                                    if marksManuallyHidden {
+                                        Text("·")
+                                        Text("launchpad.visibility.manually_hidden_badge")
+                                            .foregroundStyle(AppTheme.accent)
+                                    }
                                 }
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                             }
                         }
                     }
@@ -68,6 +97,13 @@ struct LaunchpadServiceManagementView: View {
                 Text(titleKey)
             }.nastartListSection()
         }
+    }
+
+    private var hiddenServices: [LaunchpadService] {
+        LaunchpadDefaultVisibilityPolicy.sortedHiddenServices(
+            filteredServices.filter { !dataStore.isServiceVisibleOnLaunchpad($0) },
+            overrides: dataStore.serviceVisibilityOverrides
+        )
     }
 
     private var filteredServices: [LaunchpadService] {
@@ -106,7 +142,7 @@ struct LaunchpadSearchView: View {
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                         TextField("search.services.placeholder", text: $query)
                             .textInputAutocapitalization(.never)
                     }
@@ -114,7 +150,7 @@ struct LaunchpadSearchView: View {
 
                 Section {
                     if filteredServices.isEmpty {
-                        Text("search.services.empty").foregroundStyle(.secondary)
+                        Text("search.services.empty").foregroundStyle(DeviceInformationStyle.note)
                     }
                     ForEach(filteredServices) { service in
                         NavigationLink {
@@ -127,11 +163,12 @@ struct LaunchpadSearchView: View {
                     Text("search.services")
                 }.nastartListSection()
             }
-            .nastartReadableWidth().nastartPageTheme()
+            .nastartInlineStackedPageList()
             .navigationTitle("search.title")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("action.cancel") {
+                    MediaNavigationActionButton(Text("action.cancel")) {
                         dismiss()
                     }
                 }
@@ -151,7 +188,7 @@ private struct ServiceSearchRow: View {
                     .font(.body.weight(.medium))
                 Text(LocalizedStringKey(service.subtitle))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
         }
         .padding(.vertical, 3)
@@ -171,6 +208,7 @@ struct ServiceDetailView: View {
     @State private var webBrowserPresentation: SystemBrowserPresentation?
     @State private var showEndpointEditor = false
     @State private var showDeleteManualConfirmation = false
+    @State private var copiedFingerprint = false
 
     var body: some View {
         List {
@@ -182,11 +220,11 @@ struct ServiceDetailView: View {
                             HStack(spacing: 8) {
                                 Text(service.name)
                                     .font(.title2.weight(.bold))
-                                StatusDot(status: service.status)
+                                StatusDot(status: dataStore.displayedStatus(for: service))
                             }
                             Text(LocalizedStringKey(serviceDescriptionKey))
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                     }
 
@@ -250,7 +288,7 @@ struct ServiceDetailView: View {
                     Label("service.action.open_service_external", systemImage: "arrow.up.forward.app")
                 }
 
-                if service.isMedia {
+                if service.isMedia || service.isEmby || service.isAudioStation || service.isSubsonic || service.isPlex {
                     NavigationLink {
                         DirectMediaPlayerSetupView(
                             suggestedURL: effectiveEndpoint.flatMap {
@@ -265,11 +303,11 @@ struct ServiceDetailView: View {
                         recordServiceRouteRequest(
                             action: "mediaLibrary",
                             endpoint: effectiveEndpoint,
-                            engine: service.isJellyfin ? "JellyfinLibraryView" : "MediaLibraryView"
+                            engine: service.isJellyfin ? "JellyfinLibraryView" : (service.isSubsonic ? "NavidromeLibraryView" : (service.isPlex ? "PlexLibraryView" : "MediaLibraryView"))
                         )
                         mediaLibraryRouter.open(service)
                     } label: {
-                        Label("service.action.media_library", systemImage: service.name == "Navidrome" ? "music.note.list" : "play.rectangle")
+                        Label("service.action.media_library", systemImage: service.isSubsonic ? "music.note.list" : (service.isPlex ? "play.circle" : "play.rectangle"))
                     }
                 }
             } header: {
@@ -280,7 +318,7 @@ struct ServiceDetailView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("service.detail.endpoint")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                     Text(effectiveEndpoint?.absoluteString
                         ?? NSLocalizedString("service.detail.endpoint_unavailable", comment: ""))
                         .font(.footnote.monospaced())
@@ -289,36 +327,63 @@ struct ServiceDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 4)
-                LabeledContent("service.detail.status") {
-                    Text(LocalizedStringKey(service.status.titleKey))
+                NastartIconValueRow("service.detail.status", symbol: "circle.dashed.inset.filled") {
+                    Text(LocalizedStringKey(dataStore.displayedStatusTitleKey(for: service)))
+                }
+                if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
+                    NastartIconValueRow("launchpad.service.sniffed_title_label", symbol: "globe") {
+                        Text(sniffedTitle)
+                            .lineLimit(2)
+                    }
                 }
                 if let health = dataStore.healthSnapshot(for: service) {
                     if let latency = health.latencyMilliseconds {
-                        LabeledContent("service.detail.latency") {
+                        NastartIconValueRow("service.detail.latency", symbol: "speedometer") {
                             Text("\(latency) ms")
                         }
                     }
-                    LabeledContent("service.detail.last_checked") {
+                    NastartIconValueRow("service.detail.last_checked", symbol: "clock") {
                         Text(health.checkedAt, style: .relative)
                     }
                 }
                 if service.usesLANOnlyEndpoint(for: connectionStore.dsmSession?.baseURL) {
-                    Label("service.endpoint.lan_only", systemImage: "house.and.flag")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        NastartRowIcon(symbol: "house.and.flag", color: .secondary)
+                        Text("service.endpoint.lan_only")
+                            .font(.subheadline)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
                 }
                 Button {
                     showEndpointEditor = true
                 } label: {
-                    Label {
-                        Text(LocalizedStringKey(
-                            endpointOverride == nil
-                                ? "service.action.configure_endpoint"
-                                : "service.action.edit_endpoint"
-                        ))
-                    } icon: {
-                        Image(systemName: "link.badge.plus")
-                    }
+                    NastartIconRowLabel(
+                        endpointOverride == nil
+                            ? "service.action.configure_endpoint"
+                            : "service.action.edit_endpoint",
+                        symbol: "link.badge.plus"
+                    )
+                }
+                Button {
+                    let reason = LaunchpadDefaultVisibilityPolicy.reason(for: service).titleKey
+                    let fingerprint = ServiceWebUIProber.redactedFingerprint(
+                        source: service.source.rawValue,
+                        serviceName: service.name,
+                        imageOrPackage: service.detail,
+                        ports: service.ports,
+                        category: service.category.rawValue,
+                        visibilityReason: reason,
+                        sniffedTitle: service.sniffedWebTitle,
+                        endpoint: effectiveEndpoint,
+                        labels: service.dockerLabels
+                    )
+                    UIPasteboard.general.string = fingerprint
+                    copiedFingerprint = true
+                } label: {
+                    NastartIconRowLabel(
+                        copiedFingerprint ? "service.action.fingerprint_copied" : "service.action.copy_fingerprint",
+                        symbol: copiedFingerprint ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
                 }
             } header: {
                 Text("service.detail.connection")
@@ -329,7 +394,7 @@ struct ServiceDetailView: View {
                     Button(role: .destructive) {
                         showDeleteManualConfirmation = true
                     } label: {
-                        Label("manual.service.delete", systemImage: "trash")
+                        NastartIconRowLabel("manual.service.delete", symbol: "trash", color: .red)
                     }
                 }.nastartListSection()
             }
@@ -339,22 +404,22 @@ struct ServiceDetailView: View {
                     dataStore.setService(service, visibleOnLaunchpad: !isVisibleOnLaunchpad)
                     dismiss()
                 } label: {
-                    Label {
-                        Text(LocalizedStringKey(
-                            isVisibleOnLaunchpad ? "launchpad.service.hide" : "launchpad.service.show"
-                        ))
-                    } icon: {
-                        Image(systemName: isVisibleOnLaunchpad ? "eye.slash" : "eye")
-                    }
+                    NastartIconRowLabel(
+                        isVisibleOnLaunchpad ? "launchpad.service.hide" : "launchpad.service.show",
+                        symbol: isVisibleOnLaunchpad ? "eye.slash" : "eye",
+                        color: isVisibleOnLaunchpad ? .red : AppTheme.accent
+                    )
                 }
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle(service.name)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             endpointOverride = ServiceEndpointOverrides.load(
                 service: service,
-                deviceHost: connectionStore.dsmSession?.baseURL.host
+                session: connectionStore.dsmSession,
+                agentConnection: connectionStore.agentConnection
             )
         }
         .sheet(isPresented: $showEndpointEditor) {
@@ -366,8 +431,10 @@ struct ServiceDetailView: View {
                 ServiceEndpointOverrides.save(
                     url,
                     service: service,
-                    deviceHost: connectionStore.dsmSession?.baseURL.host
+                    session: connectionStore.dsmSession,
+                    agentConnection: connectionStore.agentConnection
                 )
+                Task { await dataStore.refreshServiceHealth() }
             }
         }
         .fullScreenCover(item: $systemBrowserPresentation) { presentation in
@@ -390,8 +457,8 @@ struct ServiceDetailView: View {
                 )
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button { webBrowserPresentation = nil } label: {
-                            Label("web.back", systemImage: "chevron.backward")
+                        MediaNavigationActionButton(Text("web.back"), systemImage: "chevron.backward") {
+                            webBrowserPresentation = nil
                         }
                     }
                 }
@@ -514,32 +581,155 @@ enum ServiceCertificatePolicy {
 }
 
 enum ServiceEndpointOverrides {
-    static func load(service: LaunchpadService, deviceHost: String?) -> URL? {
-        let defaults = UserDefaults.standard
-        let value = defaults.string(forKey: key(service: service, deviceHost: deviceHost))
-            ?? defaults.string(forKey: legacyKey(service: service, deviceHost: deviceHost))
-        return value.flatMap(UserConfiguredServiceURLPolicy.normalizedURL)
-    }
-
-    static func save(_ url: URL?, service: LaunchpadService, deviceHost: String?) {
-        let storageKey = key(service: service, deviceHost: deviceHost)
-        if let url {
-            UserDefaults.standard.set(url.absoluteString, forKey: storageKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: storageKey)
+    static func scope(session: DSMSession?, agentConnection: StoredAgentConnection? = nil) -> String? {
+        if let deviceID = normalizedIdentifier(session?.deviceID) {
+            return "dsm:\(deviceID)"
         }
-        UserDefaults.standard.removeObject(forKey: legacyKey(service: service, deviceHost: deviceHost))
+        if let host = normalizedIdentifier(session?.endpoints.primaryDomain?.host ?? session?.baseURL.host) {
+            return "host:\(host)"
+        }
+        if let agentID = normalizedIdentifier(agentConnection?.agentID) {
+            return "agent:\(agentID)"
+        }
+        return nil
     }
 
-    private static func key(service: LaunchpadService, deviceHost: String?) -> String {
-        let device = (deviceHost ?? "nas").lowercased()
-        return "nastart.service.endpoint.\(device).\(service.id.uuidString.lowercased())"
+    static func legacyHosts(session: DSMSession?, fallbackHost: String? = nil) -> [String] {
+        let raw = [
+            session?.baseURL.host,
+            session?.endpoints.primaryDomain?.host,
+            session?.endpoints.lanAddress?.host,
+            session?.endpoints.publicAddress?.host,
+            fallbackHost
+        ]
+        var seen = Set<String>()
+        return raw.compactMap(normalizedIdentifier).filter { seen.insert($0).inserted }
     }
 
-    private static func legacyKey(service: LaunchpadService, deviceHost: String?) -> String {
-        let device = (deviceHost ?? "nas").lowercased()
-        let serviceName = service.name.lowercased()
-        return "nastart.service.endpoint.\(device).\(serviceName)"
+    static func load(
+        service: LaunchpadService,
+        session: DSMSession?,
+        agentConnection: StoredAgentConnection? = nil,
+        defaults: UserDefaults = .standard
+    ) -> URL? {
+        load(
+            service: service,
+            deviceScope: scope(session: session, agentConnection: agentConnection),
+            legacyHosts: legacyHosts(session: session),
+            defaults: defaults
+        )
+    }
+
+    static func save(
+        _ url: URL?,
+        service: LaunchpadService,
+        session: DSMSession?,
+        agentConnection: StoredAgentConnection? = nil,
+        defaults: UserDefaults = .standard
+    ) {
+        save(
+            url,
+            service: service,
+            deviceScope: scope(session: session, agentConnection: agentConnection),
+            legacyHosts: legacyHosts(session: session),
+            defaults: defaults
+        )
+    }
+
+    static func load(
+        service: LaunchpadService,
+        deviceHost: String?,
+        defaults: UserDefaults = .standard
+    ) -> URL? {
+        let host = normalizedIdentifier(deviceHost)
+        return load(
+            service: service,
+            deviceScope: host.map { "host:\($0)" },
+            legacyHosts: host.map { [$0] } ?? [],
+            defaults: defaults
+        )
+    }
+
+    static func save(
+        _ url: URL?,
+        service: LaunchpadService,
+        deviceHost: String?,
+        defaults: UserDefaults = .standard
+    ) {
+        let host = normalizedIdentifier(deviceHost)
+        save(
+            url,
+            service: service,
+            deviceScope: host.map { "host:\($0)" },
+            legacyHosts: host.map { [$0] } ?? [],
+            defaults: defaults
+        )
+    }
+
+    static func load(
+        service: LaunchpadService,
+        deviceScope: String?,
+        legacyHosts: [String] = [],
+        defaults: UserDefaults = .standard
+    ) -> URL? {
+        guard let scope = normalizedIdentifier(deviceScope) else { return nil }
+        let storageKey = scopedKey(service: service, deviceScope: scope)
+        if let value = defaults.string(forKey: storageKey),
+           let normalized = UserConfiguredServiceURLPolicy.normalizedURL(from: value) {
+            return normalized
+        }
+        for legacyHost in legacyHosts {
+            for candidateKey in [legacyIDKey(service: service, deviceHost: legacyHost),
+                                 legacyNameKey(service: service, deviceHost: legacyHost)] {
+                if let value = defaults.string(forKey: candidateKey),
+                   let normalized = UserConfiguredServiceURLPolicy.normalizedURL(from: value) {
+                    defaults.set(normalized.absoluteString, forKey: storageKey)
+                    defaults.removeObject(forKey: candidateKey)
+                    return normalized
+                }
+            }
+        }
+        return nil
+    }
+
+    static func save(
+        _ url: URL?,
+        service: LaunchpadService,
+        deviceScope: String?,
+        legacyHosts: [String] = [],
+        defaults: UserDefaults = .standard
+    ) {
+        guard let scope = normalizedIdentifier(deviceScope) else { return }
+        let storageKey = scopedKey(service: service, deviceScope: scope)
+        if let url {
+            defaults.set(url.absoluteString, forKey: storageKey)
+        } else {
+            defaults.removeObject(forKey: storageKey)
+        }
+        for legacyHost in legacyHosts {
+            defaults.removeObject(forKey: legacyIDKey(service: service, deviceHost: legacyHost))
+            defaults.removeObject(forKey: legacyNameKey(service: service, deviceHost: legacyHost))
+        }
+    }
+
+    private static func normalizedIdentifier(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func scopedKey(service: LaunchpadService, deviceScope: String) -> String {
+        "nastart.service.endpoint.v2.\(deviceScope).\(service.id.uuidString.lowercased())"
+    }
+
+    private static func legacyIDKey(service: LaunchpadService, deviceHost: String) -> String {
+        "nastart.service.endpoint.\(deviceHost.lowercased()).\(service.id.uuidString.lowercased())"
+    }
+
+    private static func legacyNameKey(service: LaunchpadService, deviceHost: String) -> String {
+        "nastart.service.endpoint.\(deviceHost.lowercased()).\(service.name.lowercased())"
     }
 }
 
@@ -550,6 +740,7 @@ private struct ServiceEndpointEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var showsValidationError = false
+    @State private var showRestoreConfirmation = false
 
     var body: some View {
         NavigationStack {
@@ -561,31 +752,38 @@ private struct ServiceEndpointEditor: View {
                         .keyboardType(.URL)
                 } footer: {
                     Text("service.endpoint.hint")
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }.nastartListSection()
 
                 if overrideURL != nil {
                     Section {
                         Button("service.endpoint.restore_auto", role: .destructive) {
-                            onSave(nil)
-                            dismiss()
+                            showRestoreConfirmation = true
                         }
                     }.nastartListSection()
                 }
             }
-            .nastartReadableWidth().nastartPageTheme()
+            .nastartInlineStackedPageList()
             .navigationTitle("service.endpoint.title")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("service.endpoint.restore_auto.confirm", isPresented: $showRestoreConfirmation, titleVisibility: .visible) {
+                Button("service.endpoint.restore_auto", role: .destructive) {
+                    onSave(nil)
+                    dismiss()
+                }
+                Button("action.cancel", role: .cancel) {}
+            }
             .onAppear {
                 address = (overrideURL ?? suggestedURL)?.absoluteString ?? ""
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("action.cancel") {
+                    MediaNavigationActionButton(Text("action.cancel")) {
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("action.save") {
+                    MediaNavigationActionButton(Text("action.save"), systemImage: "checkmark") {
                         guard let url = normalizedURL else {
                             showsValidationError = true
                             return
@@ -924,6 +1122,7 @@ struct ServiceWebUIView: View {
     let allowsSelfSignedCertificates: Bool
     let dsmSession: DSMSession?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appPlaybackHost) private var playbackHost
     @State private var selectedMode = ServiceWebMode.automatic
     @AppStorage("web.compact_browsing") private var compactBrowsing = true
     @State private var showModeHelp = false
@@ -938,7 +1137,7 @@ struct ServiceWebUIView: View {
     @State private var canGoForward = false
     @State private var sharePayload: ServiceSharePayload?
     @State private var showStreamSetup = false
-    @State private var playbackRequest: MediaPlaybackRequest?
+    @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
     @State private var downloadedFileURL: URL?
 
     init(
@@ -1009,10 +1208,17 @@ struct ServiceWebUIView: View {
                     canGoForward: $canGoForward,
                     compatibilityFallbackRequested: $showCompatibilityBrowser,
                     pendingMediaURL: Binding(
-                        get: { playbackRequest?.url },
+                        get: { greenfieldPlaybackRequest?.intent.directURL },
                         set: { url in
                             guard let url else { return }
-                            playbackRequest = MediaPlaybackRequest(url: url, title: service.name)
+                            let request = MediaPlaybackRequest(url: url, title: service.name)
+                            if request.isAudioOnly, let playbackHost {
+                                playbackHost.openAudio(request)
+                            } else {
+                                if !request.isAudioOnly { playbackHost?.stopAudio() }
+                                PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
+                                greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
+                            }
                         }
                     ),
                     downloadedFileURL: Binding(
@@ -1036,7 +1242,7 @@ struct ServiceWebUIView: View {
                             .font(.headline)
                         Text(loadError)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                             .multilineTextAlignment(.center)
                             .lineLimit(4)
                         Button {
@@ -1059,7 +1265,7 @@ struct ServiceWebUIView: View {
                     .tint(AppTheme.accent)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(service.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1152,7 +1358,7 @@ struct ServiceWebUIView: View {
 
                     Text(currentURL.host ?? service.name)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .lineLimit(1)
 
                     Spacer()
@@ -1187,20 +1393,14 @@ struct ServiceWebUIView: View {
                 )
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button("action.done") {
+                        MediaNavigationActionButton(Text("action.done")) {
                             showStreamSetup = false
                         }
                     }
                 }
             }
         }
-        .fullScreenCover(item: $playbackRequest, onDismiss: {
-            PlayerOrientationController.setPlayerActive(false)
-        }) { request in
-            NavigationStack {
-                BuiltInMediaPlayerView(request: request)
-            }
-        }
+        .greenfieldPlaybackCover(item: $greenfieldPlaybackRequest)
     }
 
     private var resolvedMode: ResolvedWebMode {
@@ -1942,7 +2142,8 @@ private struct WebContainerView: UIViewRepresentable {
                 parent.allowsSelfSignedCertificates,
                 let credential = CertificatePinStore.shared.credential(
                     for: challenge,
-                    expectedHost: parent.url.host
+                    expectedHost: parent.url.host,
+                    context: TLSPinDiagnosticsContext(stage: "serviceWebUI", targetURL: parent.url)
                 )
             else {
                 let shouldReject = parent.allowsSelfSignedCertificates

@@ -1,4 +1,5 @@
 import SwiftUI
+import MediaPlayer
 import NetworkMedia
 import AVKit
 
@@ -10,9 +11,10 @@ enum TVTheme {
         })
     }
     static let accent = AppTheme.accent
-    static let background = adaptive((0.96, 0.96, 0.97), (0.07, 0.075, 0.085))
-    static let surface = adaptive((1, 1, 1), (0.13, 0.14, 0.16))
-    static let focusSurface = adaptive((0.92, 0.93, 0.94), (0.23, 0.24, 0.26))
+    static let background = adaptive((0.976, 0.976, 0.969), (0.071, 0.071, 0.078))
+    static let surface = adaptive((1, 1, 1), (0.110, 0.110, 0.118))
+    static let note = adaptive((0.34, 0.33, 0.31), (0.80, 0.79, 0.77))
+    static let focusSurface = adaptive((0.92, 0.93, 0.94), (0.255, 0.255, 0.255))
     static let glassSurface = adaptive((0.98, 0.98, 1), (0.16, 0.17, 0.20))
     static let glassStart = adaptive((0.94, 0.94, 1), (0.10, 0.10, 0.22))
     static let glassMiddle = adaptive((1.0, 0.86, 0.72), (0.23, 0.13, 0.16))
@@ -39,11 +41,14 @@ enum TVRootTab: String, CaseIterable, Identifiable {
 /// a bound NavigationPath). Keep the bar mounted to avoid stealing restored focus.
 struct TVRootNavigationShell<Root: View>: View {
     @ViewBuilder let root: (TVRootTab) -> Root
+    let onSelect: (TVRootTab) -> Void
     @State private var selectedTab: TVRootTab
     @State private var visitedTabs: Set<TVRootTab>
     @State private var rootTabs = Set(TVRootTab.allCases)
-    init(initialTab: TVRootTab = .launchpad, @ViewBuilder root: @escaping (TVRootTab) -> Root) {
+    init(initialTab: TVRootTab = .launchpad, onSelect: @escaping (TVRootTab) -> Void = { _ in },
+         @ViewBuilder root: @escaping (TVRootTab) -> Root) {
         self.root = root
+        self.onSelect = onSelect
         _selectedTab = State(initialValue: initialTab)
         _visitedTabs = State(initialValue: [initialTab])
     }
@@ -70,8 +75,11 @@ struct TVRootNavigationShell<Root: View>: View {
                     }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.tvPageTheme()
-            .onChange(of: selectedTab) { visitedTabs.insert($0) }
+        }.tvPageTheme(continuousCanvas: true)
+            .onChange(of: selectedTab) { tab in
+                visitedTabs.insert(tab)
+                onSelect(tab)
+            }
     }
 }
 
@@ -109,8 +117,9 @@ private struct TVRootTabStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     let selected: Bool
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.foregroundStyle(focused ? Color.black : (selected ? TVTheme.accent : .primary))
-            .background(focused ? TVTheme.accent : (selected ? TVTheme.accent.opacity(0.16) : .clear), in: Capsule())
+        configuration.label
+            .foregroundStyle(focused ? Color.black : (selected ? AppTheme.invertedForeground : .primary))
+            .background(focused ? TVTheme.accent : (selected ? AppTheme.invertedBackground : .clear), in: Capsule())
             .overlay(Capsule().stroke(focused ? TVTheme.accent : .clear, lineWidth: 3))
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
@@ -149,10 +158,12 @@ extension View {
 }
 
 enum TVType {
-    static let title = Font.system(size: 40, weight: .semibold)
-    static let section = Font.system(size: 32, weight: .semibold)
-    static let body = Font.system(size: 28)
-    static let caption = Font.system(size: 24)
+    static let hero = Font.system(size: 46, weight: .semibold)
+    static let title = Font.system(size: 38, weight: .semibold)
+    static let section = Font.system(size: 30, weight: .semibold)
+    static let body = Font.system(size: 26, weight: .regular)
+    static let caption = Font.system(size: 22, weight: .regular)
+    static let micro = Font.system(size: 18, weight: .medium)
 }
 
 enum TVLayout {
@@ -188,14 +199,139 @@ extension EnvironmentValues {
         set { self[TVCompactInformationKey.self] = newValue }
     }
 }
-private struct TVInformationLayout: ViewModifier {
+struct TVActiveStackedTheme: DynamicProperty {
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    var isActive: Bool {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride) == TVLaunchpadTheme.commandCenter.rawValue
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false) == TVLaunchpadTheme.commandCenter.rawValue
+        #endif
+    }
+}
+
+private struct TVInformationLayout: ViewModifier {
+    private var stacked = TVActiveStackedTheme()
+
     func body(content: Content) -> some View {
-        content.environment(\.tvCompactInformation, theme == "commandCenter")
+        content.environment(\.tvCompactInformation, stacked.isActive)
+    }
+}
+
+private struct TVStackedRootRowKey: EnvironmentKey { static let defaultValue = false }
+
+private extension EnvironmentValues {
+    var tvStackedRootRow: Bool {
+        get { self[TVStackedRootRowKey.self] }
+        set { self[TVStackedRootRowKey.self] = newValue }
+    }
+}
+
+struct TVRootFeatureGroup<Content: View>: View {
+    @Environment(\.tvCompactInformation) private var stacked
+    let columns: Int
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if stacked {
+            VStack(spacing: 2, content: content)
+                .environment(\.tvStackedRootRow, true)
+                .buttonStyle(TVStackedRowStyle())
+                .tvStackedGroupSurface()
+                .focusSection()
+        } else {
+            TVFixedFeatureGrid(columns: columns, content: content)
+        }
+    }
+}
+
+struct TVStackedRowStyle: ButtonStyle {
+    let selected: Bool
+
+    init(selected: Bool = false) { self.selected = selected }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(TVStackedRowFocus(selected: selected))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+private struct TVStackedRowFocus: ViewModifier {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.colorScheme) private var scheme
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(focused ? (scheme == .dark ? Color.black : Color.white) : Color.primary)
+            .background(focused ? Color.primary : Color.primary.opacity(selected ? 0.14 : 0),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+extension View {
+    func tvStackedGroupSurface() -> some View {
+        background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    func tvMediaGroup(card: Bool = false, inset: CGFloat = 22) -> some View {
+        modifier(TVMediaGroup(card: card, inset: inset))
+    }
+
+    @ViewBuilder func tvStackedFocusSection(active: Bool) -> some View {
+        if active { focusSection() } else { self }
+    }
+}
+
+private struct TVMediaGroup: ViewModifier {
+    private var stacked = TVActiveStackedTheme()
+    let card: Bool
+    let inset: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .padding(stacked.isActive || card ? inset : 0)
+            .background {
+                if stacked.isActive {
+                    Color.clear.tvStackedGroupSurface()
+                } else if card {
+                    Color.clear.tvCardSurface()
+                }
+            }
+            .focusSection()
+    }
+}
+
+private struct TVReturnFocus<Value: Hashable>: ViewModifier {
+    let focus: FocusState<Value?>.Binding
+    let initial: Value?
+    @State private var last: Value?
+
+    func body(content: Content) -> some View {
+        content.defaultFocus(focus, last ?? initial)
+            .onChange(of: focus.wrappedValue) { value in
+                if let value { last = value }
+            }
+            .onAppear {
+                if let last { focus.wrappedValue = last }
+            }
+    }
+}
+
+extension View {
+    func tvReturnFocus<Value: Hashable>(_ focus: FocusState<Value?>.Binding, initial: Value? = nil) -> some View {
+        modifier(TVReturnFocus(focus: focus, initial: initial))
     }
 }
 extension View {
     func tvInformationLayout() -> some View { modifier(TVInformationLayout()) }
+    func tvContinuousInformationPage() -> some View {
+        tvPageTheme(continuousCanvas: true).tvInformationLayout()
+    }
 
     /// Keep the remote focus clearance at the edges, without a large blank
     /// header above every information page.
@@ -219,31 +355,291 @@ private extension View {
     }
 }
 
+enum TVPlusEntitlement {
+    static let debugOverrideKey = "debug.nastart.plusOverride"
+    static let themeStorageKey = "appearance.launchpadTheme"
+
+    static var isActive: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: debugOverrideKey)
+        #else
+        return false
+        #endif
+    }
+
+    static func effectiveTheme(rawTheme: String, hasPlus: Bool = isActive) -> String {
+        let resolved = TVLaunchpadTheme(rawValue: rawTheme) ?? .cleanGrid
+        if resolved.requiresPlus && !hasPlus { return TVLaunchpadTheme.cleanGrid.rawValue }
+        return resolved.rawValue
+    }
+}
+
 enum TVLaunchpadTheme: String, CaseIterable, Identifiable {
     case cleanGrid, commandCenter, glassDeck
     var id: String { rawValue }
     var title: String { switch self { case .cleanGrid: return "清流"; case .commandCenter: return "栈列"; case .glassDeck: return "流光" } }
     var summary: String { switch self { case .cleanGrid: return "清晰分组，轻盈卡片"; case .commandCenter: return "紧凑横列，状态一览"; case .glassDeck: return "柔和渐层，通透层次" } }
+    var requiresPlus: Bool { self == .glassDeck }
+}
+
+/// Uniform full-pill button style for Apple TV top bar actions (Search / More / Back).
+struct TVCapsuleButtonStyle: ButtonStyle {
+    var destructive: Bool = false
+    @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        let foreground: Color = if focused {
+            destructive ? .white : .black
+        } else if !enabled {
+            .primary.opacity(0.4)
+        } else {
+            destructive ? .red : .primary
+        }
+        return configuration.label
+            .foregroundStyle(foreground)
+            .background {
+                if focused {
+                    Capsule().fill(destructive ? Color.red : TVTheme.accent)
+                } else if effectiveTheme == "glassDeck" {
+                    Capsule().fill(.regularMaterial)
+                } else {
+                    Capsule().fill(TVTheme.surface)
+                }
+            }
+            .overlay(
+                Capsule().stroke(focused ? (destructive ? Color.red : TVTheme.accent) : TVTheme.separator.opacity(1.6), lineWidth: focused ? 3 : 1.5)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+            .shadow(color: .black.opacity(focused ? 0.3 : 0), radius: 14, y: 8)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+/// Canonical page-header capsule action button so same-nature controls across tvOS share typography and geometry.
+struct TVHeaderActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var role: ButtonRole? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Group {
+                if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(TVType.body.weight(.medium))
+            .padding(.horizontal, 24)
+            .frame(height: 56)
+        }
+        .buttonStyle(TVCapsuleButtonStyle(destructive: role == .destructive))
+    }
+}
+
+/// Canonical form/detail action button so secondary stacked actions share TVType.body typography and focus surface.
+struct TVFormActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var role: ButtonRole? = nil
+    var fullWidth: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Group {
+                if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(TVType.body.weight(.semibold))
+            .foregroundStyle(role == .destructive ? .red : .primary)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 18)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+        }
+        .buttonStyle(TVTileStyle())
+    }
+}
+
+struct TVFocusSegmentItem<Value: Hashable>: Identifiable {
+    let value: Value
+    let title: String
+    let identifier: String
+    var id: Value { value }
+}
+
+/// Segmented selector whose active section follows remote directional focus, eliminating redundant Select presses.
+struct TVFocusSegmentedBar<Value: Hashable>: View {
+    let items: [TVFocusSegmentItem<Value>]
+    @Binding var selection: Value
+    @FocusState private var focusedItem: Value?
+    @Namespace private var focusScope
+
+    var body: some View {
+        HStack(spacing: TVLayout.gap) {
+            ForEach(items) { item in
+                let selected = selection == item.value
+                Button {
+                    selection = item.value
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(item.title)
+                            .font(TVType.body.weight(selected ? .semibold : .regular))
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(TVType.caption.weight(.semibold))
+                                .foregroundStyle(TVTheme.accent)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 18)
+                }
+                .buttonStyle(TVTileStyle())
+                .focused($focusedItem, equals: item.value)
+                .prefersDefaultFocus(selected, in: focusScope)
+                .accessibilityIdentifier(item.identifier)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .focusSection()
+        .focusScope(focusScope)
+        .defaultFocus($focusedItem, selection, priority: .userInitiated)
+        .onChange(of: focusedItem) { next in
+            if let next, selection != next {
+                selection = next
+            }
+        }
+    }
 }
 
 /// Shared graphite/amber hierarchy, with a visible remote focus treatment.
 struct TVTileStyle: ButtonStyle {
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.4))
             .background {
                 if focused { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(TVTheme.surface).overlay(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(TVTheme.accent.opacity(0.22))) }
-                else if theme == "glassDeck" { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(.regularMaterial) }
+                else if effectiveTheme == "glassDeck" { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(.regularMaterial) }
                 else { RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous).fill(TVTheme.surface) }
             }
             .overlay(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
                 .stroke(focused ? TVTheme.accent : TVTheme.separator, lineWidth: focused ? 3 : 1))
             .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
             .shadow(color: .black.opacity(focused ? 0.3 : 0), radius: 18, y: 10)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+struct TVSpotlightPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TVType.body.weight(.semibold))
+            .frame(minHeight: 56)
+            .padding(.horizontal, 28)
+            .foregroundStyle(
+                enabled
+                    ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white)
+                    : Color.secondary
+            )
+            .background(
+                enabled
+                    ? (focused ? Color.white : TVTheme.accent.opacity(0.90))
+                    : Color.gray.opacity(0.25),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(.white.opacity(focused ? 0.95 : 0.24), lineWidth: focused ? 3 : 1)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+            .shadow(color: .black.opacity(focused ? 0.36 : 0.18), radius: 14, y: 6)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+struct TVSpotlightCircleButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TVType.body.weight(.semibold))
+            .frame(width: 56, height: 56)
+            .foregroundStyle(focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white)
+            .background(focused ? Color.white : Color.white.opacity(0.16), in: Circle())
+            .overlay(
+                Circle().stroke(.white.opacity(focused ? 0.95 : 0.26), lineWidth: focused ? 3 : 1)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.07 : 1)
+            .shadow(color: .black.opacity(focused ? 0.32 : 0.14), radius: 10, y: 4)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+struct TVHeroSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TVType.body.weight(.semibold))
+            .frame(minHeight: 56)
+            .padding(.horizontal, 24)
+            .foregroundStyle(
+                enabled
+                    ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color(red: 0.96, green: 0.96, blue: 0.95))
+                    : Color.secondary
+            )
+            .background(
+                enabled
+                    ? (focused ? TVTheme.accent : Color.white.opacity(0.14))
+                    : Color.gray.opacity(0.25),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(focused ? .white : .white.opacity(0.24), lineWidth: focused ? 3 : 1)
+            )
+            .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+            .shadow(color: .black.opacity(focused ? 0.32 : 0.12), radius: 12, y: 6)
             .opacity(configuration.isPressed ? 0.8 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
     }
@@ -259,35 +655,48 @@ struct TVPageHeading: View {
 
 struct TVFeatureTile: View {
     @Environment(\.tvCompactInformation) private var compact
+    @Environment(\.tvStackedRootRow) private var stackedRootRow
     let title: String
     let subtitle: String
     let symbol: String
     var body: some View {
-        HStack(spacing: 24) {
+        if stackedRootRow {
+            HStack(spacing: 20) {
+                Image(systemName: symbol).frame(width: 36)
+                Text(title).font(TVType.body.weight(.medium)).frame(width: 300, alignment: .leading)
+                Text(subtitle).font(TVType.caption).opacity(0.75)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(TVType.micro).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 22).padding(.vertical, 12)
+            .frame(minHeight: 76)
+        } else {
+          HStack(spacing: 24) {
             TVIconBadge(symbol: symbol)
             if compact {
                 Text(title).font(TVType.body.weight(.semibold))
                     .frame(width: 320, alignment: .leading).lineLimit(2)
                 Text(subtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(2)
             } else {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(title).font(TVType.body.weight(.semibold)).lineLimit(1)
-                    Text(subtitle).font(.system(size: 23)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(subtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right").font(.system(size: 17, weight: .semibold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(.secondary)
         }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: compact ? TVLayout.informationRowHeight : TVLayout.cardHeight)
+        }
     }
 }
 
 struct TVIconBadge: View {
     let symbol: String
     var body: some View {
-        Image(systemName: symbol).font(.system(size: 38, weight: .medium))
-            .foregroundStyle(TVTheme.accent).frame(width: 76, height: 76)
-            .background(TVTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
+        Image(systemName: symbol).font(.system(size: 32, weight: .medium))
+            .foregroundStyle(TVTheme.accent).frame(width: 72, height: 72)
+            .background(TVTheme.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -407,10 +816,10 @@ struct TVLoginView: View {
                 }.disabled(server.isEmpty || (loading && quickCode == nil)).accessibilityIdentifier("tv.jf.quick.connect")
             }
         }
-        .padding(38).frame(maxWidth: 880).background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 24))
+        .tvMediaGroup(card: true, inset: 38).frame(maxWidth: 880)
         }
         .font(TVType.body).padding(70).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .tvPageTheme()
+        .tvPageTheme(continuousCanvas: true)
         .tvNavigationBack(enabled: state.nasAccount != nil || state.account != nil)
         .onDisappear { loginTask?.cancel(); quickCode = nil; password = ""; otp = "" }
     }
@@ -418,7 +827,9 @@ struct TVLoginView: View {
 
 struct TVLibraryView: View {
     @EnvironmentObject private var state: TVAppState
+    @Environment(\.dismiss) private var dismiss
     let client: TVJellyfinClient
+    var canGoBack = false
     var reconnect: (() -> Void)? = nil
     @State private var libraries: [TVMediaItem] = []
     @State private var loading = true
@@ -434,17 +845,36 @@ struct TVLibraryView: View {
     var body: some View {
         Group {
             ScrollView {
-                VStack(alignment: .leading, spacing: 35) {
-                    HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 28) {
+                    HStack(alignment: .bottom, spacing: 18) {
                         TVPageHeading(title: "影音媒体库", subtitle: "Jellyfin · 电影、剧集与音乐")
                         Spacer()
-                        NavigationLink { TVMediaGrid(client: client, title: "搜索", parent: nil, searchMode: true) }
-                            label: { Label("搜索媒体", systemImage: "magnifyingglass").font(.system(size: 26, weight: .medium)).padding(20) }
-                            .buttonStyle(TVTileStyle())
-                        MediaLibraryMenu {
-                            Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
-                                .disabled(loading).accessibilityIdentifier("tv.media.refresh")
-                        }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.media.more")
+                        MediaLibraryToolbar {
+                            if canGoBack {
+                                Button {
+                                    dismiss()
+                                } label: {
+                                    Label("返回", systemImage: "chevron.left")
+                                        .font(TVType.body.weight(.medium))
+                                        .padding(.horizontal, 24)
+                                        .frame(height: 56)
+                                }
+                                .buttonStyle(TVCapsuleButtonStyle())
+                            }
+                            NavigationLink { TVMediaGrid(client: client, title: "搜索", parent: nil, searchMode: true) } label: {
+                                Label("搜索媒体", systemImage: "magnifyingglass")
+                                    .font(TVType.body.weight(.medium))
+                                    .padding(.horizontal, 24)
+                                    .frame(height: 56)
+                            }
+                            .buttonStyle(TVCapsuleButtonStyle())
+                            MediaLibraryMenu {
+                                Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
+                                    .disabled(loading).accessibilityIdentifier("tv.media.refresh")
+                            }
+                            .buttonStyle(TVCapsuleButtonStyle())
+                            .accessibilityIdentifier("tv.media.more")
+                        }
                     }.focusSection()
                     if loading { ProgressView("正在加载媒体库") }
                     if let error {
@@ -454,20 +884,27 @@ struct TVLibraryView: View {
                             homeRetryAction
                         }
                     }
+                    if !spotlightItems.isEmpty {
+                        TVJellyfinSpotlightCarousel(client: client, items: spotlightItems)
+                    }
                     Text("我的媒体库").font(TVType.section)
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 32) {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 28) {
                         ForEach(libraries) { library in
                             NavigationLink {
                                 TVMediaGrid(client: client, title: library.Name, parent: library.Id)
                             } label: {
                                 ZStack(alignment: .bottomLeading) {
                                     TVLibraryArtwork(library: library, client: client)
-                                    LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(library.Name).font(.system(size: 37, weight: .semibold))
-                                        Label("浏览媒体库", systemImage: "arrow.right").font(.system(size: 22)).foregroundStyle(.white.opacity(0.7))
-                                    }.foregroundStyle(.white).padding(28)
-                                }.frame(height: 290).clipped().clipShape(RoundedRectangle(cornerRadius: 20))
+                                    LinearGradient(
+                                        colors: [.clear, .black.opacity(0.38), .black.opacity(0.92)],
+                                        startPoint: .center,
+                                        endPoint: .bottom
+                                    )
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(library.Name).font(TVType.section)
+                                        Label("浏览媒体库", systemImage: "arrow.right").font(TVType.caption).foregroundStyle(.white.opacity(0.82))
+                                    }.foregroundStyle(.white).padding(24)
+                                }.frame(height: 220).clipped().clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
                             }.buttonStyle(TVTileStyle())
                         }
                     }.focusSection()
@@ -493,7 +930,7 @@ struct TVLibraryView: View {
                     }
                 }.padding(70)
             }
-            .tvPageTheme()
+            .tvPageTheme(continuousCanvas: true)
             .task(id: reload) {
                 loading = true; error = nil; authorizationRejected = false
                 defer { loading = false }
@@ -530,6 +967,16 @@ struct TVLibraryView: View {
             }
         }
     }
+    private var spotlightItems: [TVMediaItem] {
+        var seen = Set<String>()
+        var merged: [TVMediaItem] = []
+        for item in resuming + recent {
+            guard !item.isFolder, seen.insert(item.Id).inserted else { continue }
+            merged.append(item)
+            if merged.count == 5 { break }
+        }
+        return merged
+    }
     private var homeRetryAction: some View {
         Button {
             if authorizationRejected, let reconnect { reconnect() }
@@ -552,6 +999,7 @@ struct TVMediaGrid: View {
     var searchMode = false
     @State private var search = ""
     @State private var submittedSearch = ""
+    @State private var favoritesOnly = false
     @State private var items: [TVMediaItem] = []
     @State private var loading = true
     @State private var loadingMore = false
@@ -574,10 +1022,23 @@ struct TVMediaGrid: View {
                     TVPageHeading(title: title, subtitle: searchMode ? "查找电影、剧集与音乐" : "选择喜欢的内容，开始播放")
                     Spacer(minLength: 20)
                     MediaLibraryToolbar {
+                        if !searchMode {
+                            Button {
+                                favoritesOnly.toggle()
+                                reload = UUID()
+                            } label: {
+                                Label(favoritesOnly ? "仅看收藏" : "全部内容", systemImage: favoritesOnly ? "heart.fill" : "heart")
+                                    .font(TVType.body.weight(.medium))
+                                    .padding(.horizontal, 24)
+                                    .frame(height: 56)
+                            }
+                            .buttonStyle(TVCapsuleButtonStyle())
+                            .accessibilityIdentifier("tv.media.favorites")
+                        }
                         MediaLibraryMenu {
                             Button("刷新", systemImage: "arrow.clockwise") { reload = UUID() }
                                 .disabled(loading || loadingMore).accessibilityIdentifier("tv.media.refresh")
-                        }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.media.more")
+                        }.buttonStyle(TVCapsuleButtonStyle()).accessibilityIdentifier("tv.media.more")
                     }
                 }.focusSection()
                 if searchMode {
@@ -638,7 +1099,7 @@ struct TVMediaGrid: View {
                 }
             }.frame(width: layout.contentWidth, alignment: .leading).padding(.vertical, 70).frame(maxWidth: .infinity)
         }
-        .tvPageTheme().tvNavigationBack()
+        .tvPageTheme(continuousCanvas: true).tvNavigationBack()
         .task(id: reload) {
             guard loadedGeneration != reload else { return }
             pageTask?.cancel(); pageTask = nil; loadingMore = false
@@ -647,7 +1108,7 @@ struct TVMediaGrid: View {
             defer { loading = false }
             guard !searchMode || !submittedSearch.isEmpty else { return }
             do {
-                let page = try await client.items(parent: parent, search: submittedSearch)
+                let page = try await client.items(parent: parent, search: submittedSearch, favoritesOnly: favoritesOnly)
                 try Task.checkCancellation()
                 items = page; nextOffset = page.count; hasMore = page.count == 60; loadedGeneration = reload
             } catch { if !Task.isCancelled { self.error = (error as? TVClientError)?.localizedDescription ?? "加载失败，请检查网络。" } }
@@ -682,11 +1143,11 @@ struct TVMediaGrid: View {
     private func loadNextPage() {
         guard hasMore, !loading, !loadingMore, error == nil else { return }
         loadingMore = true
-        let generation = reload, query = submittedSearch, offset = nextOffset
+        let generation = reload, query = submittedSearch, onlyFavorites = favoritesOnly, offset = nextOffset
         pageTask = Task {
             defer { if reload == generation { loadingMore = false } }
             do {
-                let page = try await client.items(parent: parent, search: query, start: offset)
+                let page = try await client.items(parent: parent, search: query, favoritesOnly: onlyFavorites, start: offset)
                 try Task.checkCancellation()
                 guard reload == generation else { return }
                 let ids = Set(items.map(\.Id))
@@ -698,17 +1159,180 @@ struct TVMediaGrid: View {
     }
 }
 
+private struct TVJellyfinSpotlightCarousel: View {
+    let client: TVJellyfinClient
+    let items: [TVMediaItem]
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @AppStorage("appearance.liveClipPreviewOnWiFi") private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
+    @State private var selection = 0
+    @State private var previewSource: MediaLivePreviewSource?
+    @State private var isPlayingLiveTrailer = false
+    @FocusState private var isSpotlightFocused: Bool
+
+    private var activeItem: TVMediaItem {
+        let index = max(0, min(selection, items.count - 1))
+        return items[index]
+    }
+
+    var body: some View {
+        let item = activeItem
+        ZStack(alignment: .leading) {
+            MediaMotionBackdrop {
+                TVBackdrop(item: item, client: client, width: 2400, cyclesBackdrops: true)
+                    .id(item.Id)
+                    .transition(.opacity)
+            }
+            MediaLiveTrailerOverlay(
+                source: previewSource,
+                paused: false,
+                isMuted: .constant(true),
+                isPlayingLive: $isPlayingLiveTrailer
+            )
+            LinearGradient(
+                colors: [.black.opacity(0.18), .black.opacity(0.56), .black.opacity(0.90)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            LinearGradient(
+                colors: [.black.opacity(0.86), .black.opacity(0.54), .black.opacity(0.20)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Text(item.resumeSeconds > 0 ? "继续观看" : "精选推荐")
+                        .font(TVType.micro.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(TVTheme.accent.opacity(0.90), in: Capsule())
+                    if isPlayingLiveTrailer {
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.orange).frame(width: 7, height: 7)
+                            Text(previewSource?.kind == .highlightClip ? "实况片花" : "实况预告")
+                        }
+                        .font(TVType.micro.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.45), in: Capsule())
+                    }
+                }
+
+                Text(item.Name)
+                    .font(TVType.hero)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+
+                MediaDetailFacts(.init(
+                    rating: item.CommunityRating,
+                    officialRating: item.OfficialRating,
+                    duration: item.duration,
+                    video: item.videoDescription,
+                    audio: item.audioDescription,
+                    date: item.ProductionYear.map(String.init),
+                    genres: Array((item.Genres ?? []).prefix(3))
+                ))
+                .foregroundStyle(.white.opacity(0.86))
+
+                if let overview = MediaDetailSummary.normalized(item.Overview) {
+                    Text(overview)
+                        .font(TVType.body)
+                        .foregroundStyle(Color(white: 0.90))
+                        .lineLimit(2)
+                        .lineSpacing(4)
+                        .frame(maxWidth: 920, alignment: .leading)
+                }
+
+                HStack(spacing: 16) {
+                    NavigationLink {
+                        TVDetailView(client: client, initialItem: item)
+                    } label: {
+                        Label(
+                            item.resumeSeconds > 0 ? "继续观看" : "立即查看",
+                            systemImage: item.resumeSeconds > 0 ? "play.fill" : "chevron.forward.circle"
+                        )
+                    }
+                    .buttonStyle(TVSpotlightPrimaryButtonStyle())
+                    .focused($isSpotlightFocused)
+                    .accessibilityIdentifier("tv.media.spotlight.open")
+
+                    if items.count > 1 {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.45)) {
+                                selection = (selection + 1) % items.count
+                            }
+                        } label: {
+                            Image(systemName: "chevron.forward")
+                        }
+                        .buttonStyle(TVSpotlightCircleButtonStyle())
+                        .focused($isSpotlightFocused)
+                        .accessibilityLabel("下一部（\(selection + 1)/\(items.count)）")
+                        .accessibilityIdentifier("tv.media.spotlight.next")
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 52)
+            .padding(.vertical, 40)
+        }
+        .frame(height: 450)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                .stroke(.white.opacity(0.14), lineWidth: 1)
+        )
+        .overlay(alignment: .bottomTrailing) {
+            if items.count > 1 {
+                HStack(spacing: 8) {
+                    ForEach(items.indices, id: \.self) { index in
+                        Capsule()
+                            .fill(.white.opacity(index == selection ? 0.95 : 0.38))
+                            .frame(width: index == selection ? 22 : 8, height: 8)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.black.opacity(0.36), in: Capsule())
+                .padding(22)
+                .allowsHitTesting(false)
+            }
+        }
+        .focusSection()
+        .task(id: "\(item.Id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)") {
+            previewSource = nil
+            isPlayingLiveTrailer = false
+            guard livePosterPreview else { return }
+            let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+            previewSource = await client.livePreviewSource(for: item, allowClip: allowClip)
+        }
+        .task(id: "\(items.map(\.Id).joined())-\(isSpotlightFocused)") {
+            guard items.count > 1, !isSpotlightFocused else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, !isSpotlightFocused else { return }
+                withAnimation(.easeInOut(duration: 0.5)) {
+                    selection = (selection + 1) % items.count
+                }
+            }
+        }
+    }
+}
+
 private struct TVLibraryArtwork: View {
     let library: TVMediaItem
     let client: TVJellyfinClient
     @State private var artwork: TVMediaItem?
     var body: some View {
-        GeometryReader { geometry in
+        MediaMotionBackdrop(subtle: true) {
             AsyncImage(url: artwork.map { client.backdropURL($0.Id, width: 1600) } ?? client.imageURL(library.Id, width: 1600)) { image in
                 image.resizable().scaledToFill()
             } placeholder: { TVTheme.surface }
-                .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-        }.task(id: library.Id) { artwork = try? await client.libraryArtwork(library.Id) }
+        }
+        .task(id: library.Id) { artwork = try? await client.libraryArtwork(library.Id) }
     }
 }
 
@@ -736,20 +1360,39 @@ struct TVBackdrop: View {
     let client: TVJellyfinClient
     var blursFallback = true
     var width = 1920
+    var cyclesBackdrops = false
+    @State private var backdropIndex = 0
+    private var backdropCount: Int {
+        min(4, max(1, item.BackdropImageTags?.count ?? 1))
+    }
     var body: some View {
         GeometryReader { geometry in
             Group {
                 if item.kind == "Episode" { TVEpisodeArtwork(item: item, client: client) }
                 else {
-                    AsyncImage(url: client.backdropURL(item.Id, width: width)) { phase in
+                    let currentIndex = backdropIndex % backdropCount
+                    AsyncImage(url: client.backdropURL(item.Id, index: currentIndex, width: width)) { phase in
                         if let image = phase.image { image.resizable().scaledToFill() }
                         else {
                             AsyncImage(url: client.imageURL(item.posterID)) { image in image.resizable().scaledToFill() }
                                 placeholder: { Color(white: 0.12) }.blur(radius: blursFallback ? 8 : 0)
                         }
                     }
+                    .id("\(item.Id)-\(currentIndex)")
+                    .transition(.opacity)
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
+        }
+        .task(id: cyclesBackdrops ? "\(item.Id)-\(backdropCount)" : "") {
+            backdropIndex = 0
+            guard cyclesBackdrops, item.kind != "Episode", backdropCount > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 1.4)) {
+                    backdropIndex = (backdropIndex + 1) % backdropCount
+                }
+            }
         }
     }
 }
@@ -817,9 +1460,18 @@ struct TVMediaShelf: View {
                                     Text(item.Name).font(TVType.body.weight(.medium)).lineLimit(1)
                                 } else { TVMediaCard(item: item, client: client) }
                                 if progress, let duration = item.RunTimeTicks, duration > 0 {
-                                    ProgressView(value: min(1, max(0, item.resumeSeconds / (Double(duration) / 10_000_000))))
-                                        .tint(TVTheme.accent).frame(height: 4)
-                                    Text("已观看 \(Int(item.resumeSeconds / 60)) 分钟").font(TVType.caption).foregroundStyle(.secondary)
+                                    let ratio = min(1, max(0, item.resumeSeconds / (Double(duration) / 10_000_000)))
+                                    GeometryReader { barGeo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(Color.primary.opacity(0.22))
+                                            Capsule().fill(TVTheme.accent)
+                                                .frame(width: max(6, barGeo.size.width * ratio))
+                                        }
+                                    }
+                                    .frame(height: 6)
+                                    Text("已观看 \(Int(item.resumeSeconds / 60)) 分钟")
+                                        .font(TVType.caption)
+                                        .foregroundStyle(.primary.opacity(0.76))
                                 }
                             }.frame(width: progress ? 360 : 300)
                         }.buttonStyle(TVPosterStyle())
@@ -862,12 +1514,21 @@ struct TVDetailView: View {
     @State private var expandedOverview = false
     @State private var overviewWidth: CGFloat = 0
     @State private var reload = UUID()
+    @State private var seriesEpisodes: [TVMediaItem] = []
     @State private var playback: TVPlayIntent?
+    @State private var previewSource: MediaLivePreviewSource?
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @AppStorage("appearance.liveClipPreviewOnWiFi") private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
+    @State private var favoriteOverride: Bool?
+    @State private var playedOverride: Bool?
+    @State private var savingUserData = false
     @FocusState private var focusedDetail: String?
     @State private var requestedDetailFocus: String?
     @State private var lastActionFocus = "tv.play"
     @State private var lastPersonFocus: String?
     @State private var lastRelatedFocus: String?
+    @State private var scrollHeroOnActionRequest = false
     private var people: [TVPerson] { Array((item.People ?? []).prefix(20)) }
     private var personFocusIDs: [String] { people.map { "tv.detail.person." + $0.id } }
     private var similarFocusIDs: [String] { similar.map { "tv.detail.similar." + $0.Id } }
@@ -876,8 +1537,11 @@ struct TVDetailView: View {
            let lastPersonFocus, personFocusIDs.contains(lastPersonFocus) { return lastPersonFocus }
         return personFocusIDs.first
     }
+    private var isFavoriteState: Bool { favoriteOverride ?? item.isFavorite }
+    private var isPlayedState: Bool { playedOverride ?? item.isPlayed }
     private var actionFocusIDs: [String] {
         ["tv.play"] + (item.resumeSeconds > 0 ? ["tv.play.restart"] : [])
+            + ["tv.detail.favorite", "tv.detail.played"]
             + (foldsOverview ? ["tv.detail.overview"] : []) + (error == nil ? [] : ["tv.detail.retry"])
     }
     private var item: TVMediaItem { detail ?? initialItem }
@@ -898,52 +1562,113 @@ struct TVDetailView: View {
         return TVOverviewLayout.shouldCollapse(text, width: overviewWidth)
     }
     var body: some View {
+        let logoURL = client.logoURL(for: item)
+        let playTitle = item.resumeSeconds > 0
+            ? "从 \(Self.resumeClock(item.resumeSeconds)) 继续播放"
+            : "立即播放"
+        let heroPills = [item.OfficialRating, item.videoDescription, item.audioDescription]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+
         ScrollViewReader { vertical in
         ScrollView {
-            VStack(alignment: .leading, spacing: 38) {
-                MediaDetailHero {
-                    TVBackdrop(item: item, client: client, width: 2800)
-                } poster: {
-                    AsyncImage(url: client.imageURL(item.posterID, width: 660)) { image in image.resizable().scaledToFit() }
-                        placeholder: { Color.white.opacity(0.06) }
+            VStack(alignment: .leading, spacing: 32) {
+                MediaCinemaDetailHero(
+                    ambientColor: Color(red: 0.04, green: 0.05, blue: 0.07),
+                    preview: previewSource,
+                    previewPaused: playback != nil
+                ) {
+                    TVBackdrop(item: item, client: client, width: 2800, cyclesBackdrops: true)
+                } logo: {
+                    if let logoURL {
+                        AsyncImage(url: logoURL) { phase in
+                            MediaEditorialImageTitle(title: item.Name, centered: false, image: phase.image)
+                        }
+                    } else {
+                        MediaEditorialTitleBlock(title: item.Name, centered: false)
+                    }
                 } content: {
-                        VStack(alignment: .leading, spacing: 18) {
-                        MediaDetailHeading(title: item.Name)
-                        MediaDetailFacts(.init(rating: item.CommunityRating, officialRating: item.OfficialRating,
-                            duration: item.duration, video: item.videoDescription, audio: item.audioDescription,
-                            date: item.ProductionYear.map(String.init), genres: item.Genres ?? []))
-                            .foregroundStyle(.white.opacity(0.88))
-                        if let tagline = item.Taglines?.first, !tagline.isEmpty { Text(tagline).font(TVType.caption).foregroundStyle(.white.opacity(0.8)) }
-                        MediaDetailSummary(item.Overview ?? "", lines: foldsOverview && !expandedOverview ? 4 : nil)
+                    VStack(alignment: .leading, spacing: 18) {
+                        MediaEditorialSpecStrip(
+                            rating: item.CommunityRating,
+                            yearOrDate: item.ProductionYear.map(String.init),
+                            duration: item.duration,
+                            genres: Array((item.Genres ?? []).prefix(4)),
+                            pills: heroPills,
+                            centered: false
+                        )
+                        if let tagline = item.Taglines?.first, !tagline.isEmpty {
+                            Text(tagline).font(TVType.caption).foregroundStyle(.white.opacity(0.84))
+                        }
+                        if let overview = MediaDetailSummary.normalized(item.Overview) {
+                            MediaFrostedOverviewCard {
+                                MediaDetailSummary(overview, lines: foldsOverview && !expandedOverview ? 4 : nil)
+                            }
                             .background(GeometryReader { geometry in
                                 Color.clear.onAppear { overviewWidth = geometry.size.width }
                                     .onChange(of: geometry.size.width) { overviewWidth = $0 }
                             })
-                        MediaDetailActionRow {
-                            Button { playback = TVPlayIntent(item: item, resume: item.resumeSeconds > 0) }
-                                label: { Label(item.resumeSeconds > 0 ? "继续播放" : "播放", systemImage: "play.fill").font(TVType.body) }
-                                .accessibilityIdentifier("tv.play")
-                                .buttonStyle(NastartMediaActionButtonStyle())
-                                .focused($focusedDetail, equals: "tv.play")
-                                .tvDetailFocusFrame("tv.play")
-                                .onMoveCommand { moveDetailFocus(from: "tv.play", direction: $0) }
-                            if item.resumeSeconds > 0 {
-                                Button { playback = TVPlayIntent(item: item, resume: false) }
-                                    label: { Label("从头播放", systemImage: PlaybackControlDesign.restartSymbol).font(TVType.body) }
-                                    .buttonStyle(NastartMediaActionButtonStyle())
-                                    .accessibilityIdentifier("tv.play.restart")
-                                    .focused($focusedDetail, equals: "tv.play.restart")
-                                    .tvDetailFocusFrame("tv.play.restart")
-                                    .onMoveCommand { moveDetailFocus(from: "tv.play.restart", direction: $0) }
+                        }
+
+                        HStack(spacing: 16) {
+                            Button { playback = TVPlayIntent(item: item, resume: item.resumeSeconds > 0, queueItems: seriesEpisodes) } label: {
+                                MediaCinemaPlayLabel(Text(playTitle))
                             }
+                            .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: TVTheme.accent))
+                            .accessibilityIdentifier("tv.play")
+                            .focused($focusedDetail, equals: "tv.play")
+                            .tvDetailFocusFrame("tv.play")
+                            .onMoveCommand { moveDetailFocus(from: "tv.play", direction: $0) }
+
+                            if item.resumeSeconds > 0 {
+                                Button { playback = TVPlayIntent(item: item, resume: false, queueItems: seriesEpisodes) } label: {
+                                    Image(systemName: PlaybackControlDesign.restartSymbol)
+                                }
+                                .buttonStyle(MediaCinemaCircleIconStyle())
+                                .accessibilityLabel(Text("从头播放"))
+                                .accessibilityIdentifier("tv.play.restart")
+                                .focused($focusedDetail, equals: "tv.play.restart")
+                                .tvDetailFocusFrame("tv.play.restart")
+                                .onMoveCommand { moveDetailFocus(from: "tv.play.restart", direction: $0) }
+                            }
+                            Button { toggleFavorite() } label: {
+                                Image(systemName: isFavoriteState ? "heart.fill" : "heart")
+                                    .foregroundStyle(isFavoriteState ? TVTheme.accent : .white)
+                            }
+                            .buttonStyle(MediaCinemaCircleIconStyle())
+                            .disabled(savingUserData)
+                            .accessibilityLabel(Text(isFavoriteState ? "已收藏" : "收藏"))
+                            .accessibilityAddTraits(isFavoriteState ? .isSelected : [])
+                            .accessibilityIdentifier("tv.detail.favorite")
+                            .focused($focusedDetail, equals: "tv.detail.favorite")
+                            .tvDetailFocusFrame("tv.detail.favorite")
+                            .onMoveCommand { moveDetailFocus(from: "tv.detail.favorite", direction: $0) }
+
+                            Button { togglePlayed() } label: {
+                                Image(systemName: isPlayedState ? "checkmark.circle.fill" : "checkmark")
+                            }
+                            .buttonStyle(MediaCinemaCircleIconStyle())
+                            .disabled(savingUserData)
+                            .accessibilityLabel(Text(isPlayedState ? "已看完" : "标为已看"))
+                            .accessibilityAddTraits(isPlayedState ? .isSelected : [])
+                            .accessibilityIdentifier("tv.detail.played")
+                            .focused($focusedDetail, equals: "tv.detail.played")
+                            .tvDetailFocusFrame("tv.detail.played")
+                            .onMoveCommand { moveDetailFocus(from: "tv.detail.played", direction: $0) }
+
                             if foldsOverview {
-                                Button(expandedOverview ? "收起简介" : "展开简介") { expandedOverview.toggle() }.font(TVType.body)
-                                    .accessibilityIdentifier("tv.detail.overview")
-                                    .focused($focusedDetail, equals: "tv.detail.overview")
-                                    .tvDetailFocusFrame("tv.detail.overview")
-                                    .onMoveCommand { moveDetailFocus(from: "tv.detail.overview", direction: $0) }
+                                Button { expandedOverview.toggle() } label: {
+                                    Image(systemName: expandedOverview ? "chevron.up" : "text.alignleft")
+                                }
+                                .buttonStyle(MediaCinemaCircleIconStyle())
+                                .accessibilityLabel(Text(expandedOverview ? "收起简介" : "展开简介"))
+                                .accessibilityIdentifier("tv.detail.overview")
+                                .focused($focusedDetail, equals: "tv.detail.overview")
+                                .tvDetailFocusFrame("tv.detail.overview")
+                                .onMoveCommand { moveDetailFocus(from: "tv.detail.overview", direction: $0) }
                             }
                         }
+
                         if let error {
                             MediaLibraryNotice(title: Text("详情暂未更新"), message: Text(error),
                                 accent: TVTheme.accent, messageIdentifier: "tv.detail.error") {
@@ -953,12 +1678,11 @@ struct TVDetailView: View {
                                 .onMoveCommand { moveDetailFocus(from: "tv.detail.retry", direction: $0) }
                             }.environment(\.colorScheme, .dark)
                         }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                    // The poster occupies the leading column, but actions begin
-                    // to its right. Let the whole hero bridge that spatial gap.
-                    .focusSection().id("tv.detail.hero")
-                    .defaultFocus($focusedDetail, focusMap.preferredAction(lastActionFocus), priority: .userInitiated)
+                .focusSection().id("tv.detail.hero")
+                .defaultFocus($focusedDetail, focusMap.preferredAction(lastActionFocus), priority: .userInitiated)
+
                 MediaDetailInformation(studios: (item.Studios ?? []).map(\.Name)) {
                     if !people.isEmpty {
                         MediaDetailSection(title: Text("演职人员")) {
@@ -990,7 +1714,7 @@ struct TVDetailView: View {
                                         }
                                     }
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading).focusSection().id("tv.detail.cast")
+                        }.frame(maxWidth: .infinity, alignment: .leading).tvMediaGroup().id("tv.detail.cast")
                             .defaultFocus($focusedDetail, personEntryFocus, priority: .userInitiated)
                     } else if let availability = MediaCreditsAvailability.resolve(hasPeople: false,
                         metadata: detailRead.phase(for: initialItem.Id), credits: .ready) {
@@ -1025,8 +1749,19 @@ struct TVDetailView: View {
                             .onMoveCommand { moveDetailFocus(from: fileFocusID, direction: $0) }
                     }
                 }
-            }.padding(70)
-        }.tvPageTheme().tvNavigationBack()
+                .padding(.horizontal, 84)
+                .padding(.bottom, 68)
+            }
+        }
+        .background { Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea() }
+        .ignoresSafeArea(.container, edges: [.top, .horizontal])
+        .tvNavigationBack()
+        .task(id: "\(initialItem.Id)-\(livePosterPreview)-\(liveClipPreviewOnWiFi)-\(networkPolicy.allowsClipPreview)-\(detail?.RunTimeTicks ?? 0)") {
+            previewSource = nil
+            guard livePosterPreview else { return }
+            let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
+            previewSource = await client.livePreviewSource(for: item, allowClip: allowClip)
+        }
         .onChange(of: requestedDetailFocus) { target in
             guard let target else { return }
             // Reveal the destination region only as needed, never centre a row.
@@ -1047,6 +1782,8 @@ struct TVDetailView: View {
                 }
             }
             else if actionFocusIDs.contains(target) {
+                guard scrollHeroOnActionRequest else { return }
+                scrollHeroOnActionRequest = false
                 vertical.scrollTo("tv.detail.hero")
                 DispatchQueue.main.async {
                     guard requestedDetailFocus == target, actionFocusIDs.contains(target) else { return }
@@ -1095,6 +1832,15 @@ struct TVDetailView: View {
             do { let result = try await client.similar(initialItem.Id); try Task.checkCancellation(); similar = result.filter { $0.Id != initialItem.Id } }
             catch { if !Task.isCancelled { similarError = true } }
         }
+        .task(id: item.SeriesId ?? initialItem.Id) {
+            guard item.kind == "Episode", let seriesID = item.SeriesId, !seriesID.isEmpty else {
+                seriesEpisodes = []
+                return
+            }
+            if let loaded = try? await client.episodes(seriesID: seriesID), !Task.isCancelled {
+                seriesEpisodes = loaded.filter { !$0.isFolder && !$0.isAudio }
+            }
+        }
         .fullScreenCover(item: $playback) { intent in
             TVPlayerView(client: client, intent: intent) { playback = nil }
         }
@@ -1115,8 +1861,14 @@ struct TVDetailView: View {
     private func recoverRelatedRetryFocus() {
         let target = focusMap.fallbackAfterRetry(lastAction: lastActionFocus,
             lastPerson: lastPersonFocus, lastRelated: lastRelatedFocus)
+        scrollHeroOnActionRequest = target.map { actionFocusIDs.contains($0) } ?? false
         requestedDetailFocus = target; focusedDetail = target
     }
+    private static func resumeClock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
+    }
+
     private func moveDetailFocus(from source: String, direction: MoveCommandDirection) {
         let move: MediaDetailFocusMap.Direction
         switch direction {
@@ -1131,8 +1883,31 @@ struct TVDetailView: View {
         else if similarFocusIDs.contains(source) { lastRelatedFocus = source }
         if let target = focusMap.target(from: source, direction: move, lastAction: lastActionFocus,
             lastPerson: lastPersonFocus, lastRelated: lastRelatedFocus) {
+            scrollHeroOnActionRequest = !actionFocusIDs.contains(source) && actionFocusIDs.contains(target)
             focusedDetail = target
             requestedDetailFocus = target
+        }
+    }
+    private func toggleFavorite() {
+        guard !savingUserData else { return }
+        let next = !isFavoriteState
+        savingUserData = true
+        favoriteOverride = next
+        Task {
+            defer { savingUserData = false }
+            do { try await client.setFavorite(item.Id, isFavorite: next) }
+            catch { favoriteOverride = !next }
+        }
+    }
+    private func togglePlayed() {
+        guard !savingUserData else { return }
+        let next = !isPlayedState
+        savingUserData = true
+        playedOverride = next
+        Task {
+            defer { savingUserData = false }
+            do { try await client.setPlayed(item.Id, isPlayed: next) }
+            catch { playedOverride = !next }
         }
     }
 }
@@ -1323,7 +2098,7 @@ private extension View {
 enum TVOverviewLayout {
     static func shouldCollapse(_ text: String, width: CGFloat) -> Bool {
         guard width > 0, !text.isEmpty else { return false }
-        let font = UIFont.systemFont(ofSize: 23)
+        let font = UIFont.systemFont(ofSize: 26)
         let height = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height
         return height > font.lineHeight * 6.5
@@ -1350,13 +2125,65 @@ private struct TVPersonCard: View {
     }
 }
 
-struct TVPlayIntent: Identifiable { let id = UUID(); let item: TVMediaItem; let resume: Bool }
+struct TVPlayIntent: Identifiable {
+    let id = UUID()
+    let item: TVMediaItem
+    let resume: Bool
+    var queueItems: [TVMediaItem] = []
+}
 struct TVPlayerView: View {
     let client: TVJellyfinClient
     let intent: TVPlayIntent
     let onClose: () -> Void
     var body: some View {
-        TVUnifiedPlaybackView(source: .jellyfin(client: client, item: intent.item, resume: intent.resume), close: onClose)
+        let queue = TVJellyfinVideoQueueBuilder.build(
+            client: client,
+            selected: intent.item,
+            resumeSelected: intent.resume,
+            episodes: intent.queueItems
+        )
+        if queue.items.count > 1 {
+            TVUnifiedPlaybackView(items: queue.items, startingIndex: queue.startingIndex, close: onClose)
+        } else {
+            TVUnifiedPlaybackView(source: .jellyfin(client: client, item: intent.item, resume: intent.resume), close: onClose)
+        }
+    }
+}
+
+enum TVJellyfinVideoQueueBuilder {
+    @MainActor
+    static func build(
+        client: TVJellyfinClient,
+        selected: TVMediaItem,
+        resumeSelected: Bool,
+        episodes: [TVMediaItem]
+    ) -> (items: [TVVideoPlaybackQueueItem], startingIndex: Int) {
+        let playable = episodes.filter { !$0.isFolder && !$0.isAudio }
+        guard playable.count > 1, let startIndex = playable.firstIndex(where: { $0.Id == selected.Id }) else {
+            return ([TVVideoPlaybackQueueItem(
+                stableID: selected.Id,
+                title: selected.Name,
+                subtitle: selected.SeriesName,
+                adapter: .jellyfin(client: client, item: selected, resume: resumeSelected)
+            )], 0)
+        }
+        let items = playable.map { entry in
+            let episodePrefix = [entry.ParentIndexNumber.map { "S\($0)" }, entry.IndexNumber.map { "E\($0)" }]
+                .compactMap { $0 }
+                .joined()
+            let queueSubtitle = [episodePrefix.isEmpty ? nil : episodePrefix, entry.SeriesName]
+                .compactMap { $0 }
+                .joined(separator: " · ")
+            return TVVideoPlaybackQueueItem(
+                stableID: entry.Id,
+                title: entry.Name,
+                subtitle: queueSubtitle.isEmpty ? nil : queueSubtitle,
+                seasonNumber: entry.ParentIndexNumber,
+                episodeNumber: entry.IndexNumber,
+                adapter: .jellyfin(client: client, item: entry, resume: entry.Id == selected.Id ? resumeSelected : true)
+            )
+        }
+        return (items, startIndex)
     }
 }
 
@@ -1373,15 +2200,65 @@ struct TVPlayerView: View {
     var subtitles: [TVPlayerControlsModel.Track] { get }
     var selectedAudio: Int { get }
     var selectedSubtitle: Int { get }
+    var chapters: [PlaybackChapter] { get }
     var canDisableSubtitles: Bool { get }
     var fillsScreen: Bool { get set }
+    var pictureMode: VideoPictureMode { get set }
+    var subtitlePreferences: TVSubtitlePreferences { get }
+    var hdrPreferences: TVHDRPreferences { get }
+    var resolvedHDRMode: TVResolvedHDRMode { get }
+    var deviceSupportsHDR: Bool { get }
+    var supportsSubtitlePreferences: Bool { get }
+    var supportsHDRPreferences: Bool { get }
+    var queueRows: [TVVideoQueueRow] { get }
+    var hasVideoQueue: Bool { get }
+    var canGoPreviousItem: Bool { get }
+    var canGoNextItem: Bool { get }
+    var repeatMode: RepeatMode { get }
+    var shuffleEnabled: Bool { get }
     func toggle()
     func toggleMute()
     func seek(delta: Double)
+    func seek(toSeconds seconds: Double)
     func restart()
     func setRate(_ rate: Float)
     func selectAudio(_ index: Int)
     func selectSubtitle(_ index: Int)
+    func updateSubtitlePreferences(_ next: TVSubtitlePreferences)
+    func updateHDRPreferences(_ next: TVHDRPreferences)
+    func previousItem()
+    func nextItem()
+    func selectQueueItem(id: UUID)
+    func cycleRepeatMode()
+    func toggleShuffle()
+}
+
+extension TVPlaybackControlling {
+    var subtitlePreferences: TVSubtitlePreferences { TVSubtitlePreferences.load() }
+    var hdrPreferences: TVHDRPreferences { TVHDRPreferences.load() }
+    var resolvedHDRMode: TVResolvedHDRMode { .sdr }
+    var deviceSupportsHDR: Bool { AVPlayer.eligibleForHDRPlayback }
+    var supportsSubtitlePreferences: Bool { false }
+    var supportsHDRPreferences: Bool { false }
+    var chapters: [PlaybackChapter] { [] }
+    var queueRows: [TVVideoQueueRow] { [] }
+    var hasVideoQueue: Bool { queueRows.count > 1 }
+    var canGoPreviousItem: Bool { false }
+    var canGoNextItem: Bool { false }
+    var repeatMode: RepeatMode { .off }
+    var shuffleEnabled: Bool { false }
+    func updateSubtitlePreferences(_ next: TVSubtitlePreferences) { next.save() }
+    func updateHDRPreferences(_ next: TVHDRPreferences) { next.save() }
+    func seek(toSeconds seconds: Double) { seek(delta: seconds - self.seconds) }
+    func previousItem() {}
+    func nextItem() {}
+    func selectQueueItem(id: UUID) {}
+    func cycleRepeatMode() {}
+    func toggleShuffle() {}
+
+    func pauseForSleepTimer() {
+        if playing { toggle() }
+    }
 }
 
 struct TVNativePlayer: View {
@@ -1395,8 +2272,8 @@ struct TVNativePlayer: View {
         _controls = StateObject(wrappedValue: controls ?? TVPlayerControlsModel())
     }
     var body: some View {
-        TVPlaybackPresentation(title: title, info: info, controls: controls, finish: finish) { fillsScreen in
-            TVAVVideoSurface(player: player, fillsScreen: fillsScreen)
+        TVPlaybackPresentation(title: title, info: info, controls: controls, finish: finish) { pictureMode in
+            TVAVVideoSurface(player: player, pictureMode: pictureMode)
         }
         .onAppear { controls.attach(player) }
         .onChange(of: player) { controls.attach($0) }
@@ -1411,21 +2288,26 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
     let info: String
     let finish: () -> Void
     @ObservedObject var controls: Controls
-    let surface: (Bool) -> Surface
+    let surface: (VideoPictureMode) -> Surface
     init(title: String, info: String, controls: Controls, finish: @escaping () -> Void,
-         @ViewBuilder surface: @escaping (Bool) -> Surface) {
+         @ViewBuilder surface: @escaping (VideoPictureMode) -> Surface) {
         self.title = title; self.info = info; self.controls = controls
         self.finish = finish; self.surface = surface
     }
     @State private var visible = true
     @State private var panel: Panel?
+    @State private var panelOrigin: String?
+    private var stacked = TVActiveStackedTheme()
     @State private var revision = 0
+    @State private var sleepOwner = UUID()
+    @State private var selectedQueueSeason: Int?
+    @State private var showsAllQueueSeasons = false
     @FocusState private var focused: String?
-    private enum Panel: String { case audio = "音轨", subtitles = "字幕", settings = "更多设置" }
+    private enum Panel: String { case audio = "音轨", subtitles = "字幕", chapters = "章节", queue = "播放列表", settings = "更多设置" }
 
     var body: some View {
         ZStack {
-            surface(controls.fillsScreen).ignoresSafeArea()
+            surface(controls.pictureMode).ignoresSafeArea()
                 .accessibilityIdentifier("tv.player.surface")
             Color.clear.contentShape(Rectangle()).focusable(!visible)
                 .focused($focused, equals: "video")
@@ -1435,7 +2317,16 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
             if visible {
                 VStack {
                     HStack(spacing: 20) {
-                        Text(title).font(.system(size: 28, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity)
+                        Text(title).font(.system(size: 28, weight: .semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        if controls.supportsHDRPreferences && (controls.resolvedHDRMode.isHDR || controls.hdrPreferences.dynamicRangeMode != .auto) {
+                            Text(controls.resolvedHDRMode.badgeText)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(controls.resolvedHDRMode.isHDR ? AppTheme.accent : Color.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(.black.opacity(0.65), in: Capsule())
+                        }
+                        TVSleepTimerHeaderBadge()
                     }.padding(.horizontal, 60).padding(.top, 30)
                         .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
                     Spacer()
@@ -1456,12 +2347,22 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                                 if direction == .right { controls.seek(delta: Double(PlaybackControlDesign.seekStep)); revision += 1 }
                             }
                         HStack(spacing: 24) {
+                            if controls.hasVideoQueue {
+                                command("上一项", "backward.end.fill", id: "prev") { controls.previousItem() }
+                            }
                             command("后退15秒", PlaybackControlDesign.backwardSymbol, id: "backward") { controls.seek(delta: -Double(PlaybackControlDesign.seekStep)) }
                             command(controls.playing ? "暂停" : "播放", controls.playing ? "pause.fill" : "play.fill", id: "play") { controls.toggle() }
                             command("前进15秒", PlaybackControlDesign.forwardSymbol, id: "forward") { controls.seek(delta: Double(PlaybackControlDesign.seekStep)) }
+                            if controls.hasVideoQueue {
+                                command("下一项", "forward.end.fill", id: "next") { controls.nextItem() }
+                                    .disabled(!controls.canGoNextItem)
+                            }
                             Spacer()
                             command("音轨", "waveform", id: "audio") { open(.audio) }
                             command("字幕", controls.selectedSubtitle >= 0 ? "captions.bubble.fill" : "captions.bubble", id: "subtitles") { open(.subtitles) }
+                            if controls.hasVideoQueue {
+                                command("播放列表", "list.bullet", id: "queue") { open(.queue) }
+                            }
                             command("更多设置", "gearshape", id: "more") { open(.settings) }
                         }
                     }.padding(.horizontal, 60).padding(.bottom, 28)
@@ -1471,9 +2372,24 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
         }
         .foregroundStyle(.white).environment(\.colorScheme, .dark)
         .onExitCommand(perform: exit)
-        .onAppear { focused = "play" }
-        .onPlayPauseCommand { controls.toggle(); reveal() }
-
+        .onAppear {
+            focused = "play"
+            PlaybackSleepTimer.shared.registerPauseHandler(owner: sleepOwner) {
+                controls.pauseForSleepTimer()
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+        }
+        .onDisappear {
+            PlaybackSleepTimer.shared.clearPauseHandler(owner: sleepOwner)
+        }
+        .onPlayPauseCommand {
+            #if DEBUG
+            TVTransportDiagnostics.record(visible ? "playPauseCommand.visible" : "playPauseCommand.hidden",
+                panel: panel?.rawValue, focus: focused)
+            #endif
+            controls.toggle()
+            reveal()
+        }
         .onChange(of: focused) { _ in
             revision += 1
             #if DEBUG
@@ -1491,11 +2407,16 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
         #if DEBUG
         TVTransportDiagnostics.record("back", panel: panel?.rawValue, focus: focused)
         #endif
-        if panel != nil { panel = nil; focused = "play"; revision += 1 }
-        else { finish() }
+        if panel != nil {
+            panel = nil
+            focused = panelOrigin ?? "play"
+            panelOrigin = nil
+            revision += 1
+        } else { finish() }
     }
     private func reveal() { visible = true; focused = "play"; revision += 1 }
     private func open(_ value: Panel) {
+        if panel == nil { panelOrigin = focused }
         panel = value; revision += 1; focused = "panel.first"
         #if DEBUG
         TVTransportDiagnostics.record("panel.open", panel: value.rawValue, focus: focused)
@@ -1511,9 +2432,12 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
     }
     private func option(_ label: String, id: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button { action(); revision += 1 } label: {
-            HStack { Text(label).font(.system(size: 26)); Spacer(); if selected { Image(systemName: "checkmark").foregroundStyle(AppTheme.accent) } }
+            HStack { Text(label).font(TVType.body); Spacer(); if selected { Image(systemName: "checkmark").foregroundStyle(AppTheme.accent) } }
                 .padding(16).frame(maxWidth: .infinity)
-        }.buttonStyle(TVTileStyle()).focused($focused, equals: id).accessibilityIdentifier("tv.player.option." + id).accessibilityValue(selected ? "已选择" : "未选择")
+        }.modifier(TVPlaybackPanelOptionStyle(stacked: stacked.isActive, selected: selected))
+            .focused($focused, equals: id).accessibilityIdentifier("tv.player.option." + id)
+            .accessibilityValue(selected ? "已选择" : "未选择")
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .tvDetailFocusFrame("tv.player.option." + id)
             .onExitCommand(perform: exit)
     }
@@ -1522,17 +2446,17 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
             Spacer()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(panel.rawValue).font(.system(size: 30, weight: .semibold))
+                    Text(panel.rawValue).font(TVType.section)
                     switch panel {
                     case .audio:
-                        if controls.audio.isEmpty { Text("当前媒体流未提供可切换的音轨。").font(.system(size: 25)).focusable().focused($focused, equals: "panel.first") }
+                        if controls.audio.isEmpty { Text("当前媒体流未提供可切换的音轨。").font(TVType.body).focusable().focused($focused, equals: "panel.first") }
                         ForEach(Array(controls.audio.enumerated()), id: \.element.id) { offset, track in
                             option(track.name, id: offset == 0 ? "panel.first" : "audio.\(track.id)", selected: controls.selectedAudio == track.id) { controls.selectAudio(track.id) }
                         }
                         option(controls.muted ? "取消静音" : "静音", id: "mute", selected: controls.muted) { controls.toggleMute() }
                     case .subtitles:
                         if controls.subtitles.isEmpty && !controls.canDisableSubtitles {
-                            Text("当前媒体流没有独立字幕轨。已烧录进画面的字幕无法在此关闭或改位置。").font(.system(size: 25)).focusable().focused($focused, equals: "panel.first")
+                            Text("当前媒体流没有独立字幕轨。已烧录进画面的字幕无法在此关闭或改位置。").font(TVType.body).focusable().focused($focused, equals: "panel.first")
                         } else {
                             if controls.canDisableSubtitles {
                                 option("关闭字幕", id: "panel.first", selected: controls.selectedSubtitle == -1) { controls.selectSubtitle(-1) }
@@ -1541,25 +2465,210 @@ struct TVPlaybackPresentation<Controls: TVPlaybackControlling, Surface: View>: V
                                 option(track.name, id: offset == 0 && !controls.canDisableSubtitles ? "panel.first" : "subtitle.\(track.id)", selected: controls.selectedSubtitle == track.id) { controls.selectSubtitle(track.id) }
                             }
                         }
-                    case .settings:
-                        Text("播放速度").font(.system(size: 24)).foregroundStyle(.secondary)
-                        ForEach(Array(PlaybackControlDesign.rates.enumerated()), id: \.offset) { offset, rate in
-                            option(String(format: "%gx", rate), id: offset == 0 ? "panel.first" : "rate.\(offset)", selected: abs(controls.rate-rate) < 0.01) { controls.setRate(rate) }
+                        if controls.supportsSubtitlePreferences && (!controls.subtitles.isEmpty || controls.canDisableSubtitles) {
+                            Text("字幕样式与同步").font(TVType.caption).foregroundStyle(.secondary)
+                            ForEach(TVSubtitleSizePreset.allCases) { preset in
+                                option(
+                                    "字号 · \(preset.title)",
+                                    id: "sub.size.\(preset.rawValue)",
+                                    selected: controls.subtitlePreferences.sizePreset == preset
+                                ) {
+                                    var next = controls.subtitlePreferences
+                                    next.sizePreset = preset
+                                    controls.updateSubtitlePreferences(next)
+                                }
+                            }
+                            ForEach(TVSubtitleVerticalPosition.allCases) { pos in
+                                option(
+                                    "位置 · \(pos.title)",
+                                    id: "sub.pos.\(pos.rawValue)",
+                                    selected: controls.subtitlePreferences.verticalPosition == pos
+                                ) {
+                                    var next = controls.subtitlePreferences
+                                    next.verticalPosition = pos
+                                    controls.updateSubtitlePreferences(next)
+                                }
+                            }
+                            Text("时间微调：\(controls.subtitlePreferences.formattedDelay)")
+                                .font(.system(size: 23))
+                                .foregroundStyle(.secondary)
+                            option("提前 0.5 秒 (-0.5s)", id: "sub.delay.minus") {
+                                var next = controls.subtitlePreferences
+                                next.stepDelay(by: -0.5)
+                                controls.updateSubtitlePreferences(next)
+                            }
+                            option("重置同步 (0.0s)", id: "sub.delay.reset", selected: abs(controls.subtitlePreferences.delaySeconds) < 0.01) {
+                                var next = controls.subtitlePreferences
+                                next.resetDelay()
+                                controls.updateSubtitlePreferences(next)
+                            }
+                            option("延后 0.5 秒 (+0.5s)", id: "sub.delay.plus") {
+                                var next = controls.subtitlePreferences
+                                next.stepDelay(by: 0.5)
+                                controls.updateSubtitlePreferences(next)
+                            }
                         }
-                        Text("画面比例").font(.system(size: 24)).foregroundStyle(.secondary)
-                        option("适合画面", id: "fit", selected: !controls.fillsScreen) { controls.fillsScreen = false }
-                        option("填满屏幕（裁切）", id: "fill", selected: controls.fillsScreen) { controls.fillsScreen = true }
+                    case .chapters:
+                        let activeChapter = PlaybackChapterCatalogPolicy.activeChapter(
+                            in: controls.chapters,
+                            at: controls.seconds
+                        )
+                        ForEach(Array(controls.chapters.enumerated()), id: \.element.id) { offset, chapter in
+                            let label = "\(chapter.formattedStartTime) · \(chapter.displayTitle)"
+                            option(
+                                label,
+                                id: offset == 0 ? "panel.first" : "chapter.\(offset)",
+                                selected: chapter.id == activeChapter?.id
+                            ) {
+                                controls.seek(toSeconds: chapter.startSeconds)
+                                self.panel = nil
+                                focused = "play"
+                            }
+                        }
+                    case .queue:
+                        option(repeatTitle, id: "panel.first", selected: controls.repeatMode != .off) {
+                            controls.cycleRepeatMode()
+                        }
+                        option(controls.shuffleEnabled ? "随机播放 · 已开启" : "随机播放 · 关闭",
+                               id: "queue.shuffle",
+                               selected: controls.shuffleEnabled) {
+                            controls.toggleShuffle()
+                        }
+                        let seasonSections = PlaybackEpisodeCatalogPolicy.seasons(
+                            from: controls.queueRows.map {
+                                PlaybackEpisodeOption(
+                                    id: $0.id.uuidString,
+                                    seasonNumber: $0.seasonNumber,
+                                    episodeNumber: $0.episodeNumber,
+                                    title: $0.title,
+                                    subtitle: $0.subtitle,
+                                    isCurrent: $0.isCurrent
+                                )
+                            }
+                        )
+                        if seasonSections.count > 1 {
+                            let activeSeason = selectedQueueSeason
+                                ?? controls.queueRows.first(where: \.isCurrent)?.seasonNumber
+                                ?? seasonSections.first?.seasonNumber
+                            Text("按季筛选").font(TVType.caption).foregroundStyle(.secondary)
+                            option("全部剧集（\(controls.queueRows.count)）", id: "queue.season.all", selected: showsAllQueueSeasons) {
+                                showsAllQueueSeasons = true
+                            }
+                            ForEach(seasonSections) { section in
+                                let isSelected = !showsAllQueueSeasons && section.seasonNumber == activeSeason
+                                option("\(section.title)（\(section.episodes.count)）", id: "queue.season.\(section.id)", selected: isSelected) {
+                                    showsAllQueueSeasons = false
+                                    selectedQueueSeason = section.seasonNumber
+                                }
+                            }
+                        }
+                        let visibleRows: [(offset: Int, element: TVVideoQueueRow)] = {
+                            let indexed = Array(controls.queueRows.enumerated())
+                            guard seasonSections.count > 1, !showsAllQueueSeasons else { return indexed }
+                            let activeSeason = selectedQueueSeason
+                                ?? controls.queueRows.first(where: \.isCurrent)?.seasonNumber
+                                ?? seasonSections.first?.seasonNumber
+                            return indexed.filter { $0.element.seasonNumber == activeSeason }
+                        }()
+                        Text("共 \(visibleRows.count) 项")
+                            .font(TVType.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(visibleRows, id: \.element.id) { offset, row in
+                            let rowLabel = row.subtitle.map { "\(row.title) · \($0)" } ?? row.title
+                            option(rowLabel, id: "queue.item.\(offset)", selected: row.isCurrent) {
+                                controls.selectQueueItem(id: row.id)
+                                self.panel = nil
+                                focused = "play"
+                            }
+                        }
+                    case .settings:
+                        if controls.hasVideoQueue {
+                            Text("连续播放与列表").font(TVType.caption).foregroundStyle(.secondary)
+                            option("上一项", id: "panel.first") { controls.previousItem() }
+                            if controls.canGoNextItem {
+                                option("下一项", id: "queue.next") { controls.nextItem() }
+                            }
+                            option("打开播放列表（\(controls.queueRows.count) 项）", id: "queue.open") {
+                                open(.queue)
+                            }
+                            option(repeatTitle, id: "queue.repeat", selected: controls.repeatMode != .off) {
+                                controls.cycleRepeatMode()
+                            }
+                            option(controls.shuffleEnabled ? "随机播放 · 已开启" : "随机播放 · 关闭",
+                                   id: "queue.shuffle",
+                                   selected: controls.shuffleEnabled) {
+                                controls.toggleShuffle()
+                            }
+                        }
+                        if !controls.chapters.isEmpty {
+                            Text("章节导航").font(TVType.caption).foregroundStyle(.secondary)
+                            option(
+                                "章节（\(controls.chapters.count)）",
+                                id: controls.hasVideoQueue ? "chapters.open" : "panel.first"
+                            ) {
+                                open(.chapters)
+                            }
+                        }
+                        Text("播放速度").font(TVType.caption).foregroundStyle(.secondary)
+                        ForEach(Array(PlaybackControlDesign.rates.enumerated()), id: \.offset) { offset, rate in
+                            let isSettingsFirst = !controls.hasVideoQueue && controls.chapters.isEmpty
+                            option(String(format: "%gx", rate), id: isSettingsFirst && offset == 0 ? "panel.first" : "rate.\(offset)", selected: abs(controls.rate-rate) < 0.01) { controls.setRate(rate) }
+                        }
+                        Text("画面比例").font(TVType.caption).foregroundStyle(.secondary)
+                        option("适合画面", id: "fit", selected: controls.pictureMode == .fit) { controls.pictureMode = .fit }
+                        option("填满屏幕（裁切）", id: "fill", selected: controls.pictureMode == .fill) { controls.pictureMode = .fill }
+                        option("拉伸填满", id: "stretch", selected: controls.pictureMode == .stretch) { controls.pictureMode = .stretch }
+                        if controls.supportsHDRPreferences {
+                            Text("动态范围与 HDR（\(controls.deviceSupportsHDR ? "设备支持 HDR" : "当前显示为 SDR")）")
+                                .font(TVType.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(TVDynamicRangeMode.allCases) { mode in
+                                option(
+                                    mode.title,
+                                    id: "hdr.\(mode.rawValue)",
+                                    selected: controls.hdrPreferences.dynamicRangeMode == mode
+                                ) {
+                                    var next = controls.hdrPreferences
+                                    next.dynamicRangeMode = mode
+                                    controls.updateHDRPreferences(next)
+                                }
+                            }
+                        }
                         option("从头播放", id: "restart") { controls.restart() }
-                        Text(info).font(.system(size: 24)).foregroundStyle(.secondary).focusable()
+                        TVSleepTimerPanelSection(focused: $focused) {
+                            revision += 1
+                        }
+                        Text(info).font(TVType.caption).foregroundStyle(.secondary).focusable()
                         option("结束播放", id: "finish", action: finish)
                     }
-                }.padding(24)
-            }.frame(width: 490, height: 380).background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius))
+                }.tvMediaGroup(inset: 14).padding(stacked.isActive ? 10 : 24)
+            }.frame(width: stacked.isActive ? 560 : 490, height: 380)
+                .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius))
         }.padding(.horizontal, 60).padding(.bottom, 25)
+    }
+    private var repeatTitle: String {
+        switch controls.repeatMode {
+        case .off: return "循环模式 · 关闭"
+        case .all: return "循环模式 · 列表循环"
+        case .one: return "循环模式 · 单集循环"
+        }
     }
     private func clock(_ seconds: Double) -> String {
         let n = Int(seconds.isFinite ? max(0, seconds) : 0)
         return n >= 3600 ? String(format: "%d:%02d:%02d", n/3600, (n/60)%60, n%60) : String(format: "%d:%02d", n/60, n%60)
+    }
+}
+
+private struct TVPlaybackPanelOptionStyle: ViewModifier {
+    let stacked: Bool
+    let selected: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if stacked {
+            content.buttonStyle(TVStackedRowStyle(selected: selected))
+        } else {
+            content.buttonStyle(TVTileStyle())
+        }
     }
 }
 
@@ -1606,7 +2715,15 @@ private struct TVPlaybackTimeline: View {
 /// legible output stays tied to the video rectangle when app panels open.
 struct TVAVVideoSurface: UIViewRepresentable {
     let player: AVPlayer
-    let fillsScreen: Bool
+    let pictureMode: VideoPictureMode
+    init(player: AVPlayer, fillsScreen: Bool) {
+        self.player = player
+        self.pictureMode = fillsScreen ? .fill : .fit
+    }
+    init(player: AVPlayer, pictureMode: VideoPictureMode) {
+        self.player = player
+        self.pictureMode = pictureMode
+    }
     final class VideoView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var videoLayer: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -1614,40 +2731,127 @@ struct TVAVVideoSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> VideoView { let v = VideoView(); v.backgroundColor = .black; v.isUserInteractionEnabled = false; return v }
     func updateUIView(_ view: VideoView, context: Context) {
         if view.videoLayer.player !== player { view.videoLayer.player = player }
-        view.videoLayer.videoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
+        view.videoLayer.videoGravity = pictureMode.avVideoGravity
     }
     static func dismantleUIView(_ view: VideoView, coordinator: ()) { view.videoLayer.player = nil }
 }
 
 struct TVPageBackground: View {
+    var continuousCanvas = false
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     var body: some View {
         ZStack {
             TVTheme.background
-            if theme == "glassDeck" {
+            if effectiveTheme == "glassDeck" {
                 LinearGradient(colors: AppTheme.glassColors(dark: scheme == .dark), startPoint: .topLeading, endPoint: .bottomTrailing)
-            } else if theme == "commandCenter" {
+            } else if effectiveTheme == "commandCenter" && !continuousCanvas {
                 LinearGradient(colors: [TVTheme.background, TVTheme.accent.opacity(0.10)], startPoint: .top, endPoint: .bottom)
             }
         }.ignoresSafeArea()
     }
 }
 extension View {
-    func tvPageTheme() -> some View { background { TVPageBackground() } }
+    func tvPageTheme(continuousCanvas: Bool = false) -> some View {
+        background { TVPageBackground(continuousCanvas: continuousCanvas) }
+    }
 }
 
 private struct TVCardSurface: ViewModifier {
     let radius: CGFloat
+    let neutralBorder: Bool
     @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+    private var effectiveTheme: String {
+        #if DEBUG
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: debugPlusOverride)
+        #else
+        TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: false)
+        #endif
+    }
     @ViewBuilder func body(content: Content) -> some View {
         content.background {
-            if theme == "glassDeck" { RoundedRectangle(cornerRadius: radius).fill(.regularMaterial) }
+            if effectiveTheme == "glassDeck" { RoundedRectangle(cornerRadius: radius).fill(.regularMaterial) }
             else { RoundedRectangle(cornerRadius: radius).fill(TVTheme.surface) }
         }.overlay(RoundedRectangle(cornerRadius: radius)
-            .stroke(theme == "commandCenter" ? TVTheme.accent.opacity(0.20) : TVTheme.separator, lineWidth: 1))
+            .stroke(effectiveTheme == "commandCenter" && !neutralBorder ? TVTheme.accent.opacity(0.20) : TVTheme.separator, lineWidth: 1))
     }
 }
 extension View {
-    func tvCardSurface(radius: CGFloat = TVLayout.radius) -> some View { modifier(TVCardSurface(radius: radius)) }
+    func tvCardSurface(radius: CGFloat = TVLayout.radius, neutralBorder: Bool = false) -> some View {
+        modifier(TVCardSurface(radius: radius, neutralBorder: neutralBorder))
+    }
+}
+
+private struct TVSleepTimerHeaderBadge: View {
+    @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
+
+    var body: some View {
+        if let badge = sleepTimer.compactBadgeText {
+            HStack(spacing: 8) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                Text("定时 · \(badge)")
+                    .font(.system(size: 22, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(AppTheme.accent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.65), in: Capsule())
+        }
+    }
+}
+
+private struct TVSleepTimerPanelSection: View {
+    @FocusState.Binding var focused: String?
+    let onSelect: () -> Void
+    @ObservedObject private var sleepTimer = PlaybackSleepTimer.shared
+
+    var body: some View {
+        Text("睡眠定时").font(TVType.caption).foregroundStyle(.secondary)
+        option("关闭", id: "sleep.off", selected: sleepTimer.mode == .off) {
+            sleepTimer.select(.off)
+        }
+        option("播完当前后停止", id: "sleep.after", selected: sleepTimer.mode == .afterCurrentItem) {
+            sleepTimer.select(.afterCurrentItem)
+        }
+        ForEach(SleepTimerMode.presetMinutes, id: \.self) { minutes in
+            option("\(minutes) 分钟后停止", id: "sleep.\(minutes)", selected: sleepTimer.mode == .minutes(minutes)) {
+                sleepTimer.select(.minutes(minutes))
+            }
+        }
+    }
+
+    private func option(_ label: String, id: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            onSelect()
+        } label: {
+            HStack {
+                Text(label).font(TVType.body)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(TVTileStyle())
+        .focused($focused, equals: id)
+        .accessibilityIdentifier("tv.player.option." + id)
+        .accessibilityValue(selected ? "已选择" : "未选择")
+    }
 }

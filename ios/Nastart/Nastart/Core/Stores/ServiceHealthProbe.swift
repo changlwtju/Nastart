@@ -110,7 +110,10 @@ extension LaunchpadService {
             endpoint: endpoint,
             alternateEndpoint: alternateEndpoint,
             source: source,
-            isLaunchpadVisible: isLaunchpadVisible
+            isLaunchpadVisible: isLaunchpadVisible,
+            sniffedWebTitle: sniffedWebTitle,
+            isWebUISniffed: isWebUISniffed,
+            dockerLabels: dockerLabels
         )
     }
 }

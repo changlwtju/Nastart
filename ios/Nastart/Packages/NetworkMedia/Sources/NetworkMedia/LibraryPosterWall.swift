@@ -6,16 +6,20 @@ import UIKit
 @MainActor struct NetworkLibraryPosterWall: View {
     let library: NetworkLibrary
     @ObservedObject var model: NetworkLibrariesModel
+    let updateConnection: (NetworkStorageConnection) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.networkAppearance) private var appearance
     @Environment(\.dynamicTypeSize) private var typeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var widthClass
+    @State private var preferredContentSizeCategory = UIApplication.shared.preferredContentSizeCategory
+    @State private var lastOpenedPosterID: String?
     #else
     @AppStorage(MediaPosterGridLayout.televisionDensityPreference) private var posterDensity = MediaPosterGridLayout.defaultTelevisionDensity
     @State private var showingSearch = false
     @FocusState private var searchFocused: Bool
     @FocusState private var focusedPoster: String?
+    @State private var lastOpenedPosterID: String?
     #endif
     @State private var search = ""
     @State private var editingFolder = false
@@ -31,11 +35,21 @@ import UIKit
         if let correction = library.correction(for: file), correction.applies(to: file) { return correction.values.title }
         return file.metadata?.title ?? MediaFilenameParser.identify(file.path).title
     }
+    private var effectiveAccessibilitySize: Bool {
+        if let override = appearance.offlineDynamicTypeSize {
+            return override.isAccessibilitySize
+        }
+        #if os(iOS)
+        return typeSize.isAccessibilitySize || preferredContentSizeCategory.isAccessibilityCategory
+        #else
+        return typeSize.isAccessibilitySize
+        #endif
+    }
     private func layout(_ width: CGFloat) -> MediaPosterGridLayout {
         #if os(tvOS)
-        return .television(viewportWidth: width, density: posterDensity, accessibility: typeSize.isAccessibilitySize)
+        return .television(viewportWidth: width, density: posterDensity, accessibility: effectiveAccessibilitySize)
         #else
-        return .mobile(viewportWidth: width, compact: widthClass == .compact, accessibility: typeSize.isAccessibilitySize)
+        return .mobile(viewportWidth: width, compact: widthClass == .compact, accessibility: effectiveAccessibilitySize)
         #endif
     }
     private var posterTitleFont: Font {
@@ -66,6 +80,37 @@ import UIKit
         layout.itemWidth
         #endif
     }
+    @ViewBuilder private func wallPage<Content: View>(width: CGFloat, @ViewBuilder _ content: @escaping () -> Content) -> some View {
+        #if os(tvOS)
+        // Poster focus can scroll the grid without moving the status or its actions off screen.
+        VStack(spacing: 22) {
+            header(compact: width < 1100 || typeSize.isAccessibilitySize)
+                .frame(width: width, alignment: .leading)
+                .padding(.top, posterPageInset)
+                .focusSection()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22, content: content)
+                    .frame(width: width, alignment: .leading)
+                    .padding(.bottom, posterPageInset).frame(maxWidth: .infinity)
+            }
+        }
+        #else
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    if showsStatus { header(compact: true) }
+                    content()
+                }.frame(width: width, alignment: .leading).padding(.vertical, posterPageInset).frame(maxWidth: .infinity)
+            }
+            .onChange(of: selectedSeries?.id) { current in
+                if current == nil { restorePosterScrollAnchor(using: proxy) }
+            }
+            .onChange(of: selected?.id) { current in
+                if current == nil { restorePosterScrollAnchor(using: proxy) }
+            }
+        }
+        #endif
+    }
     var body: some View {
         let library = model.libraries.first { $0.id == self.library.id } ?? self.library
         let catalog = model.catalogs[library.id] ?? []
@@ -74,83 +119,108 @@ import UIKit
         let items = selection.matches
         GeometryReader { geometry in
             let layout = layout(geometry.size.width)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
+            wallPage(width: layout.contentWidth) {
+                #if os(tvOS)
+                if showingSearch {
+                    TextField("片名、剧名或文件名", text: $search).modifier(NetworkInputStyle())
+                        .focused($searchFocused).onSubmit { searchFocused = false; showingSearch = false }
+                        .accessibilityIdentifier("network.library.search")
+                        .focusSection()
+                }
+                #endif
+                categories(catalog, selection: selection)
                     #if os(tvOS)
-                    header(compact: layout.contentWidth < 1100 || typeSize.isAccessibilitySize)
-                    #else
-                    if showsStatus {
-                        header(compact: true)
-                    }
+                    .focusSection()
                     #endif
-                    #if os(tvOS)
-                    if showingSearch {
-                        TextField("片名、剧名或文件名", text: $search).modifier(NetworkInputStyle())
-                            .focused($searchFocused).onSubmit { searchFocused = false; showingSearch = false }
-                            .accessibilityIdentifier("network.library.search")
-                    }
-                    #endif
-                    categories(catalog, selection: selection)
-                    if selection.emptyState != .none {
-                        NetworkLibraryWallEmptyState(state: selection.emptyState, clearSearch: clearSearch)
-                    } else {
-                        MediaPosterGrid(layout: layout) {
-                            ForEach(selection.visibleItems) { item in
-                                let file = item.movie?.representative ?? item.files.first { $0.metadata?.artwork != nil } ?? item.files[0]
-                                Button { if let series = item.series { selectedSeries = series } else { selected = file } } label: {
-                                    MediaPosterCard(
-                                        title: item.movie?.kind == .video || item.movie?.kind == .supplement ? title(file) : item.title,
-                                        subtitle: item.series.map { networkL("\($0.seasons.count) 季 · \($0.files.count) 个视频文件") } ?? (item.movie?.kind == .bluRay ? networkL("蓝光原盘 · \(item.files.count) 个文件") : item.movie?.kind == .segments ? networkL("分段影片 · \(item.files.count) 个文件") : file.metadata?.year.map(String.init) ?? (file.metadata?.origin == .nfo ? networkL("已有资料") : networkL("待确认"))),
-                                        accent: appearance.accent) {
-                                        NetworkLocalPoster(library: library, file: file, model: model, series: item.series?.info, seriesMode: item.series != nil,
-                                            tmdb: item.series?.tmdbLookup ?? item.movie.flatMap { library.tmdbLookup(group: $0) })
-                                    }.frame(width: posterWidth(layout), alignment: .topLeading)
-                                }.buttonStyle(NetworkPosterCardStyle(poster: true)).accessibilityIdentifier(item.series == nil ? "network.file.open" : "network.series.open")
-                                #if os(tvOS)
-                                .focused($focusedPoster, equals: item.id)
-                                #endif
-                            }
-                        }.accessibilityIdentifier("network.library.posterWall").accessibilityValue("\(layout.columns) 列")
-                    }
-                    if items.contains(where: { $0.movie?.kind == .supplement }) {
-                        Button { supplementsExpanded.toggle() } label: {
-                            Label(supplementsExpanded ? "收起附加视频" : "显示附加视频（\(items.filter { $0.movie?.kind == .supplement }.count)）", systemImage: supplementsExpanded ? "chevron.up" : "chevron.down")
-                        }.accessibilityIdentifier("network.library.supplements")
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        Button { managementExpanded.toggle() } label: {
-                            HStack {
-                                Text("来源与管理")
-                                Spacer()
-                                Image(systemName: managementExpanded ? "chevron.up" : "chevron.down")
-                            }.padding(12).contentShape(Rectangle())
-                        }.buttonStyle(NetworkPosterCardStyle()).accessibilityValue(managementExpanded ? "已展开" : "已折叠")
-                        .accessibilityIdentifier("network.library.management")
-                        if managementExpanded {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("\(catalog.filter { $0.movie?.kind != .supplement }.count) 部作品 · \(library.files.count) 个文件")
-                                .font(NetworkType.caption).foregroundStyle(.secondary)
-                            Text("\(Set(library.files.compactMap { $0.metadata?.nfoPath }).count) 份 NFO · \(Set(library.files.compactMap { $0.metadata?.artwork?.path }).count) 张已有图片")
-                                .font(NetworkType.caption).foregroundStyle(.secondary)
-                            Text(library.folderPath).foregroundStyle(.secondary)
-                            if let date = library.lastCompletedScan { Text("上次整理：\(date.formatted())").font(NetworkType.caption) }
-                            Text("已有资料与图片只读导入，索引和图片缓存保存在本机。")
-                                .font(NetworkType.caption).foregroundStyle(.secondary)
-                            editFolderAction
-                            tmdbAction
-                            Button(role: .destructive) { confirmingRemoval = true } label: { Text("移除此媒体库（仅本机）") }
-                                .accessibilityIdentifier("network.library.remove")
-                                .modifier(NetworkLibraryRemovalConfirmation(isPresented: $confirmingRemoval, name: library.name) {
-                                    Task { await model.remove(library); if !model.libraries.contains(where: { $0.id == library.id }) { dismiss() } }
-                                })
-                        }.padding(.top, 14)
+                if selection.emptyState != .none {
+                    NetworkLibraryWallEmptyState(state: selection.emptyState, clearSearch: clearSearch)
+                        #if os(tvOS)
+                        .focusSection()
+                        #endif
+                } else {
+                    MediaPosterGrid(layout: layout) {
+                        ForEach(selection.visibleItems) { item in
+                            let file = item.movie?.representative ?? item.files.first { $0.metadata?.artwork != nil } ?? item.files[0]
+                            Button {
+                                lastOpenedPosterID = item.id
+                                if let series = item.series { selectedSeries = series } else { selected = file }
+                            } label: {
+                                MediaPosterCard(
+                                    title: item.movie?.kind == .video || item.movie?.kind == .supplement ? title(file) : item.title,
+                                    subtitle: item.series.map { networkL("\($0.seasons.count) 季 · \($0.files.count) 个视频文件") } ?? (item.movie?.kind == .bluRay ? networkL("蓝光原盘 · \(item.files.count) 个文件") : item.movie?.kind == .segments ? networkL("分段影片 · \(item.files.count) 个文件") : file.metadata?.year.map(String.init) ?? (file.metadata?.origin == .nfo ? networkL("已有资料") : networkL("待确认"))),
+                                    accent: appearance.accent) {
+                                    NetworkLocalPoster(library: library, file: file, model: model, series: item.series?.info, seriesMode: item.series != nil,
+                                        tmdb: item.series?.tmdbLookup ?? item.movie.flatMap { library.tmdbLookup(group: $0) })
+                                }.frame(width: posterWidth(layout), alignment: .topLeading)
+                            }.buttonStyle(NetworkPosterCardStyle(poster: true)).accessibilityIdentifier(item.series == nil ? "network.file.open" : "network.series.open")
+                            #if os(tvOS)
+                            .focused($focusedPoster, equals: item.id)
+                            #else
+                            .id(item.id)
+                            #endif
                         }
-                    }.padding(18).background { appearance.surface }.clipShape(RoundedRectangle(cornerRadius: 18))
-                }.frame(width: layout.contentWidth, alignment: .leading).padding(.vertical, posterPageInset).frame(maxWidth: .infinity)
+                    }.accessibilityIdentifier("network.library.posterWall").accessibilityValue("\(layout.columns) 列")
+                    #if os(tvOS)
+                    .focusSection()
+                    #endif
+                }
+                if items.contains(where: { $0.movie?.kind == .supplement }) {
+                    Button { supplementsExpanded.toggle() } label: {
+                        Label(supplementsExpanded ? "收起附加视频" : "显示附加视频（\(items.filter { $0.movie?.kind == .supplement }.count)）", systemImage: supplementsExpanded ? "chevron.up" : "chevron.down")
+                    }.accessibilityIdentifier("network.library.supplements")
+                    #if os(tvOS)
+                    .buttonStyle(NetworkTVCompactStyle())
+                    .focusSection()
+                    #endif
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { managementExpanded.toggle() } label: {
+                        HStack {
+                            Text("来源与管理")
+                            Spacer()
+                            Image(systemName: managementExpanded ? "chevron.up" : "chevron.down")
+                        }.padding(12).contentShape(Rectangle())
+                    }.buttonStyle(NetworkPosterCardStyle()).accessibilityValue(managementExpanded ? "已展开" : "已折叠")
+                    .accessibilityIdentifier("network.library.management")
+                    if managementExpanded {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("\(catalog.filter { $0.movie?.kind != .supplement }.count) 部作品 · \(library.files.count) 个文件")
+                            .font(NetworkType.caption).foregroundStyle(.secondary)
+                        Text("\(Set(library.files.compactMap { $0.metadata?.nfoPath }).count) 份 NFO · \(Set(library.files.compactMap { $0.metadata?.artwork?.path }).count) 张已有图片")
+                            .font(NetworkType.caption).foregroundStyle(.secondary)
+                        Text(library.folderPath).foregroundStyle(.secondary)
+                        if let date = library.lastCompletedScan { Text("上次整理：\(date.formatted())").font(NetworkType.caption) }
+                        Text("已有资料与图片只读导入，索引和图片缓存保存在本机。")
+                            .font(NetworkType.caption).foregroundStyle(.secondary)
+                        editFolderAction
+                        tmdbAction
+                        Button(role: .destructive) { confirmingRemoval = true } label: { Text("移除此媒体库（仅本机）") }
+                            .accessibilityIdentifier("network.library.remove")
+                            .modifier(NetworkLibraryRemovalConfirmation(isPresented: $confirmingRemoval, name: library.name,
+                                retainsConnection: library.connectionID != nil) {
+                                Task { await model.remove(library); if !model.libraries.contains(where: { $0.id == library.id }) { dismiss() } }
+                            })
+                    }.padding(.top, 14)
+                    }
+                }.padding(18).background { appearance.surface }.clipShape(RoundedRectangle(cornerRadius: 18))
+                #if os(tvOS)
+                .focusSection()
+                #endif
             }
         }
         .modifier(NetworkPageStyle())
-        #if os(iOS)
+        #if os(tvOS)
+        .navigationTitle("")
+        .fullScreenCover(isPresented: $editingTMDB) {
+            NetworkTMDBSettingsView(model: model).environment(\.networkAppearance, appearance)
+                .onExitCommand { editingTMDB = false }
+        }
+        .fullScreenCover(isPresented: $editingFolder) {
+            NetworkLibraryFolderEditor(library: library, model: model) { dismiss() }
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { editingFolder = false }
+        }
+        #else
         .navigationTitle(library.name).navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "片名、剧名或文件名")
         .toolbar {
@@ -162,28 +232,38 @@ import UIKit
                 }.accessibilityIdentifier("network.library.more")
             }
         }
-        #else
-        .navigationTitle("")
-        #endif
         .sheet(isPresented: $editingTMDB) {
             NetworkTMDBSettingsView(model: model).environment(\.networkAppearance, appearance)
         }
-        .onAppear { retainCategory(selection.activeCategory) }
-        .onChange(of: selection.activeCategory, perform: retainCategory)
         .sheet(isPresented: $editingFolder) {
             NetworkLibraryFolderEditor(library: library, model: model) { dismiss() }
                 .environment(\.networkAppearance, appearance)
         }
+        #endif
+        .onAppear {
+            retainCategory(selection.activeCategory)
+            #if os(iOS)
+            preferredContentSizeCategory = UIApplication.shared.preferredContentSizeCategory
+            #endif
+        }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIContentSizeCategory.didChangeNotification)) { _ in
+            preferredContentSizeCategory = UIApplication.shared.preferredContentSizeCategory
+        }
+        #endif
+        .onChange(of: selection.activeCategory, perform: retainCategory)
         .navigationDestination(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
             if let file = selected {
                 NetworkLocalMediaDetail(library: library, file: file, group: catalog.compactMap(\.movie).first { $0.files.contains(where: { $0.path == file.path }) }, model: model)
                     .environment(\.networkAppearance, appearance)
+                    .modifier(OfflineDynamicTypeModifier(size: appearance.offlineDynamicTypeSize))
             }
         }
         .navigationDestination(isPresented: Binding(get: { selectedSeries != nil }, set: { if !$0 { selectedSeries = nil } })) {
             if let series = selectedSeries {
                 NetworkSeriesPage(library: library, series: series, model: model)
                     .environment(\.networkAppearance, appearance)
+                    .modifier(OfflineDynamicTypeModifier(size: appearance.offlineDynamicTypeSize))
             }
         }
         .onDisappear { localReadRetry = nil }
@@ -197,7 +277,10 @@ import UIKit
         }
         .task(id: library.id) {
             #if os(tvOS)
-            if focusedPoster == nil, let first = items.first(where: { $0.movie?.kind != .supplement }) {
+            if let lastOpenedPosterID {
+                await Task.yield()
+                focusedPoster = lastOpenedPosterID
+            } else if focusedPoster == nil, let first = items.first(where: { $0.movie?.kind != .supplement }) {
                 await Task.yield()
                 focusedPoster = first.id
             }
@@ -208,6 +291,14 @@ import UIKit
                 model.scan(library)
             }
         }
+        #if os(tvOS)
+        .onChange(of: selectedSeries?.id) { current in
+            if current == nil { restorePosterFocusIfNeeded() }
+        }
+        .onChange(of: selected?.id) { current in
+            if current == nil { restorePosterFocusIfNeeded() }
+        }
+        #endif
     }
     private var posterPageInset: CGFloat {
         #if os(tvOS)
@@ -216,6 +307,26 @@ import UIKit
         18
         #endif
     }
+
+    #if os(tvOS)
+    private func restorePosterFocusIfNeeded() {
+        guard let target = lastOpenedPosterID else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard selectedSeries == nil, selected == nil else { return }
+            focusedPoster = target
+        }
+    }
+    #else
+    private func restorePosterScrollAnchor(using proxy: ScrollViewProxy) {
+        guard let target = lastOpenedPosterID else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard selectedSeries == nil, selected == nil else { return }
+            proxy.scrollTo(target, anchor: .center)
+        }
+    }
+    #endif
     private func categories(_ items: [MediaCatalogItem], selection: MediaWallSelection) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
@@ -233,11 +344,15 @@ import UIKit
                         .accessibilityIdentifier("network.category." + kind.rawValue)
                         .accessibilityValue(selection.activeCategory == kind ? "已选择" : "未选择")
                 }
-            }.padding(3)
+            }.padding(.horizontal, 8).padding(.vertical, 8)
         }
     }
     private var showsStatus: Bool {
-        model.scanning == library.id || model.error != nil || model.localRead.phase != .ready
+        model.scanning == library.id || wallError != nil || model.localRead.phase != .ready
+    }
+    private var wallError: String? {
+        if model.scanning != library.id, let failure = model.scanFailure(for: library.id) { return failure.message }
+        return model.error
     }
     private func retainCategory(_ resolved: MediaCategory?) {
         guard category != resolved else { return }
@@ -264,11 +379,12 @@ import UIKit
             }
             #endif
             if showsStatus {
+                let connection = model.webDAVCredentialRecovery(for: library)
                 NetworkLibraryWallStatus(scanID: model.scanning == library.id ? model.scanning : nil,
                     discovered: model.discovered, canCancel: model.canCancelScan,
-                    error: model.error, cancel: model.cancel,
+                    error: wallError, cancel: model.cancel,
                     localReadPhase: model.localRead.phase, localReadMessage: model.localRead.failureMessage,
-                    retryRead: retryLocalRead)
+                    retryRead: retryLocalRead, updateCredentials: connection.map { connection in { updateConnection(connection) } })
             }
         }
     }
@@ -281,18 +397,38 @@ import UIKit
             Button {
                 showingSearch = true
                 Task { await Task.yield(); searchFocused = true }
-            } label: { Label(search.isEmpty ? "搜索" : "搜索中", systemImage: "magnifyingglass") }
+            } label: {
+                Label(search.isEmpty ? "搜索" : "搜索中", systemImage: "magnifyingglass")
+                    .font(.system(size: 26, weight: .medium))
+                    .padding(.horizontal, 24)
+                    .frame(height: 58)
+            }
+                .buttonStyle(MediaLibraryCapsuleStyle(accent: appearance.accent))
                 .accessibilityIdentifier("network.library.search.open")
             if !search.isEmpty {
-                Button(action: clearSearch) { Label("清除搜索", systemImage: "xmark.circle") }
+                Button(action: clearSearch) {
+                    Label("清除搜索", systemImage: "xmark.circle")
+                        .font(.system(size: 26, weight: .medium))
+                        .padding(.horizontal, 24)
+                        .frame(height: 58)
+                }
+                    .buttonStyle(MediaLibraryCapsuleStyle(accent: appearance.accent))
                     .accessibilityIdentifier("network.library.search.clear")
             }
-            #endif
+            MediaLibraryMenu {
+                scanAction
+                editFolderAction
+                tmdbAction
+            }
+            .buttonStyle(MediaLibraryCapsuleStyle(accent: appearance.accent))
+            .accessibilityIdentifier("network.library.more")
+            #else
             MediaLibraryMenu {
                 scanAction
                 editFolderAction
                 tmdbAction
             }.accessibilityIdentifier("network.library.more")
+            #endif
         }
     }
     private var tmdbAction: some View {
@@ -398,6 +534,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
     var seriesMode = false
     var aspect: CGFloat = 2.0 / 3.0
     var tmdb: TMDBLookup? = nil
+    var onImage: ((CGImage) -> Void)? = nil
     @Environment(\.networkAppearance) private var appearance
     @State private var image: UIImage?
     @State private var imageIdentity: String?
@@ -408,7 +545,10 @@ struct NetworkPosterCardStyle: ButtonStyle {
         return tmdb
     }
     /// A series without its own poster shows its earliest episode's image rather than nothing.
-    private var reference: LocalArtworkReference? { seriesMode ? (series?.artwork ?? file.metadata?.artwork) : file.metadata?.artwork }
+    private var reference: LocalArtworkReference? {
+        (seriesMode ? series?.artwork : nil) ?? file.metadata?.artwork ?? file.metadata?.seasonArtwork
+    }
+    private var traceID: String { LocalArtworkTrace.identity(library: library.id, path: file.path) }
     private var identity: String {
         if let tmdbCandidate { return "tmdb|" + tmdbCandidate.identity }
         return reference.flatMap { try? LocalArtworkCache.key(library: library, reference: $0) } ?? library.id.uuidString + file.id
@@ -425,6 +565,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
                 LinearGradient(colors: [appearance.accent.opacity(0.22), Color.primary.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 if let image = displayedImage {
                     Image(uiImage: image).resizable().scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                        .onAppear { LocalArtworkTrace.record(traceID, role: "poster", stage: "presentation", result: "view-mounted") }
                 } else {
                     VStack(spacing: 12) {
                         Image(systemName: seriesMode || file.metadata?.kind == .episode ? "tv" : "film").font(.largeTitle)
@@ -433,54 +574,98 @@ struct NetworkPosterCardStyle: ButtonStyle {
                 }
             }
         }.aspectRatio(aspect, contentMode: .fit).accessibilityLabel(displayedImage == nil ? (failed ? "封面暂不可用" : "暂无封面") : "已有海报")
-        .task(id: identity) {
+        .task(id: [identity, library.lastCompletedScan?.timeIntervalSince1970.description ?? "",
+                   model.artworkAccessRevision[library.id]?.uuidString ?? ""].joined(separator: "|")) {
             let requested = identity
             if imageIdentity != requested { image = nil; imageIdentity = requested }
             if reference?.hasVersionHint == true || tmdbCandidate != nil, let cached = displayedImage {
-                image = cached; failed = false; return
+                image = cached; failed = false
+                LocalArtworkTrace.record(traceID, role: "poster", stage: "cache", result: "memory-hit")
+                if let cgImage = cached.cgImage { onImage?(cgImage) }
+                return
             }
             failed = false
             var remote: Data?
             if let tmdbCandidate {
                 remote = await model.tmdbImage(await model.tmdbMatch(tmdbCandidate)?.posterPath, size: .poster)
             }
-            guard remote != nil || reference != nil else { return }
-            do {
+            guard remote != nil || reference != nil else {
+                LocalArtworkTrace.record(traceID, role: "poster", stage: "match",
+                    result: tmdbCandidate == nil ? "no-local-match" : "no-usable-tmdb-poster")
+                return
+            }
+            let source = remote != nil ? "tmdb" : seriesMode && series?.artwork != nil ? "series" :
+                file.metadata?.artwork != nil ? "file" : "season"
+            let asset = remote == nil ? reference.map { LocalArtworkTrace.identity(library: library.id, path: $0.path) } : nil
+            LocalArtworkTrace.record(traceID, role: "poster", stage: "match",
+                result: source + (asset.map { "|asset-" + $0 } ?? ""))
+            func loadData() async throws -> Data {
                 try Task.checkCancellation()
-                let data: Data
-                if let remote { data = remote }
-                else if seriesMode, let series, series.artwork != nil { data = try await model.artwork(library: library, series: series) }
-                else { data = try await model.artwork(library: library, file: file) }
-                let result = await Task.detached(priority: .utility) { () -> CGImage? in
-                    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 768, kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-                }.value
-                try Task.checkCancellation()
-                if let result {
-                    // A local stand-in must not occupy the TMDB identity, or TMDB would never be asked again.
-                    if remote != nil || (tmdbCandidate == nil && reference?.hasVersionHint == true) { DecodedArtworkCache.shared.insert(result, for: requested) }
-                    image = UIImage(cgImage: result)
+                if let remote { return remote }
+                if seriesMode, let series, series.artwork != nil {
+                    return try await model.artwork(library: library, series: series)
                 }
-            } catch is CancellationError { }
-            catch { failed = true }
+                if file.metadata?.artwork == nil {
+                    return try await model.seasonArtwork(library: library, file: file)
+                }
+                return try await model.artwork(library: library, file: file)
+            }
+            for attempt in 0..<2 {
+                do {
+                    let data = try await loadData()
+                    let result = await Task.detached(priority: .utility) { () -> CGImage? in
+                        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+                        return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceThumbnailMaxPixelSize: 768, kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+                    }.value
+                    try Task.checkCancellation()
+                    if let result {
+                        // A local stand-in must not occupy the TMDB identity, or TMDB would never be asked again.
+                        if remote != nil || (tmdbCandidate == nil && reference?.hasVersionHint == true) { DecodedArtworkCache.shared.insert(result, for: requested) }
+                        image = UIImage(cgImage: result)
+                        LocalArtworkTrace.record(traceID, role: "poster", stage: "render-ready", result: source)
+                        onImage?(result)
+                    } else {
+                        failed = true
+                        LocalArtworkTrace.record(traceID, role: "poster", stage: "render-decode", result: "failed")
+                    }
+                    return
+                } catch is CancellationError { return }
+                catch {
+                    if attempt == 0 {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        if Task.isCancelled { return }
+                    } else {
+                        failed = true
+                        LocalArtworkTrace.record(traceID, role: "poster", stage: "presentation", result: "placeholder-after-" + LocalArtworkTrace.outcome(error))
+                    }
+                }
+            }
         }
     }
 }
 
 /// A real listed backdrop when available; Jellyfin's poster fallback otherwise.
-@MainActor private struct NetworkDetailBackdrop: View {
+@MainActor struct NetworkDetailBackdrop: View {
     let library: NetworkLibrary
     let file: RemoteMediaEntry
     @ObservedObject var model: NetworkLibrariesModel
+    var series: LocalSeriesMetadata? = nil
     var tmdb: TMDBLookup? = nil
+    var onPalette: ((MediaAmbientPalette) -> Void)? = nil
     @State private var image: UIImage?
     @State private var imageIdentity: String?
+    @State private var paletteIdentity: String?
+    private var traceID: String { LocalArtworkTrace.identity(library: library.id, path: file.path) }
     private var identity: String {
         // Reuse only within this indexed snapshot. A rescan/file revision
         // invalidates the backdrop even when the video path is unchanged.
-        [library.id.uuidString, file.id, file.etag ?? "", file.modified ?? "",
+        let reference = LocalArtworkSelection.indexedBackdrop(file: file, series: series)?.reference
+        let revision = [reference?.path.key ?? "", reference?.etag ?? "", reference?.modified ?? "",
+                        String(reference?.size ?? -1)].joined(separator: "|")
+        return [library.id.uuidString, file.id, file.etag ?? "", file.modified ?? "", revision,
+         series?.folder.key ?? "",
          String(file.size ?? -1), String(library.lastCompletedScan?.timeIntervalSince1970 ?? 0),
          model.tmdbEnabled ? (tmdb?.identity ?? "") : ""].joined(separator: "|")
     }
@@ -490,30 +675,54 @@ struct NetworkPosterCardStyle: ButtonStyle {
     }
     var body: some View {
         GeometryReader { geometry in
-            Group {
-                if let image = displayedImage { Image(uiImage: image).resizable().scaledToFill() }
-                else {
-                    // Match the hero's real shape; a fixed 16:9 fit left blank bands in taller heroes.
-                    NetworkLocalPoster(library: library, file: file, model: model,
-                        aspect: geometry.size.height > 0 ? geometry.size.width / geometry.size.height : 16.0 / 9.0, tmdb: tmdb)
-                        #if os(tvOS)
-                        .blur(radius: 8)
-                        #endif
+            let aspect = geometry.size.height > 0 ? geometry.size.width / geometry.size.height : 16.0 / 9.0
+            ZStack {
+                NetworkLocalPoster(library: library, file: file, model: model, series: series,
+                    seriesMode: series != nil, aspect: aspect, tmdb: tmdb) { decoded in
+                    let requested = identity
+                    guard displayedImage == nil, let onPalette, paletteIdentity != requested else { return }
+                    paletteIdentity = requested
+                    Task {
+                        let palette = await Task.detached(priority: .utility) { MediaAmbientPalette.extract(from: decoded) }.value
+                        guard identity == requested, displayedImage == nil else { return }
+                        onPalette(palette)
+                    }
+                }
+                if let image = displayedImage {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .onAppear { LocalArtworkTrace.record(traceID, role: "backdrop", stage: "presentation", result: "view-mounted") }
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }.accessibilityHidden(true)
-        .task(id: identity) {
+        .task(id: "\(identity)|\(model.artworkAccessRevision[library.id]?.uuidString ?? "")") {
             let requested = identity
             if imageIdentity != requested { image = nil; imageIdentity = requested }
-            if let cached = displayedImage { image = cached; return }
+            if let cached = displayedImage {
+                image = cached
+                LocalArtworkTrace.record(traceID, role: "backdrop", stage: "cache", result: "memory-hit")
+                if let onPalette {
+                    let palette = await Task.detached(priority: .utility) {
+                        MediaAmbientPalette.extract(from: cached.cgImage)
+                    }.value
+                    if !Task.isCancelled { onPalette(palette) }
+                }
+                return
+            }
             do {
                 var local: Data?
-                do { local = try await model.backdrop(library: library, file: file) }
+                do { local = try await model.backdrop(library: library, file: file, series: series) }
                 catch is CancellationError { throw CancellationError() }
-                catch { if !model.tmdbEnabled || tmdb == nil { throw error } }
+                catch {
+                    LocalArtworkTrace.record(traceID, role: "backdrop", stage: "local", result: LocalArtworkTrace.outcome(error))
+                    if !model.tmdbEnabled || tmdb == nil { throw error }
+                }
                 var found = local
                 if found == nil { found = await model.tmdbImage(await model.tmdbMatch(tmdb)?.backdropPath, size: .backdrop) }
-                guard let data = found else { return }
+                guard let data = found else {
+                    LocalArtworkTrace.record(traceID, role: "backdrop", stage: "presentation", result: "poster-fallback")
+                    return
+                }
                 try Task.checkCancellation()
                 let decoded = await Task.detached(priority: .utility) { () -> CGImage? in
                     guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
@@ -525,8 +734,20 @@ struct NetworkPosterCardStyle: ButtonStyle {
                 if let decoded {
                     DecodedArtworkCache.shared.insert(decoded, for: requested)
                     image = UIImage(cgImage: decoded)
+                    LocalArtworkTrace.record(traceID, role: "backdrop", stage: "render-ready", result: local == nil ? "tmdb" : "local")
+                    if let onPalette {
+                        let palette = await Task.detached(priority: .utility) {
+                            MediaAmbientPalette.extract(from: decoded)
+                        }.value
+                        if !Task.isCancelled { onPalette(palette) }
+                    }
+                } else {
+                    LocalArtworkTrace.record(traceID, role: "backdrop", stage: "render-decode", result: "failed")
                 }
-            } catch { /* The already visible poster remains the fallback. */ }
+            } catch is CancellationError { }
+            catch {
+                LocalArtworkTrace.record(traceID, role: "backdrop", stage: "presentation", result: "poster-fallback-after-" + LocalArtworkTrace.outcome(error))
+            }
         }
     }
 }
@@ -561,6 +782,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
     @State private var serverPeople: [MediaCredit] = []
     @State private var serverPeopleIdentity: String?
     @State private var tmdbMatch: TMDBMatch?
+    @State private var ambientPalette: MediaAmbientPalette = .fallback
     private var tmdbLookup: TMDBLookup? { group.flatMap { (model.libraries.first { $0.id == library.id } ?? library).tmdbLookup(group: $0) } }
     private var creditsIdentity: String {
         detailIdentity + "|" + (model.credits?.source.identity ?? "") + "|" + metadata.providerIDs.sorted { $0.key < $1.key }.map { $0.key + ":" + $0.value }.joined(separator: "|") + "|" + (correction == nil ? "original" : "corrected")
@@ -583,8 +805,25 @@ struct NetworkPosterCardStyle: ButtonStyle {
         return tmdbMatch == nil ? local : local + " · " + networkL("缺失部分来自 TMDB")
     }
     private var displayedPeople: [MediaCredit] {
-        Array((serverPeopleIdentity == creditsIdentity && !serverPeople.isEmpty ? serverPeople
-            : (details?.displayPeople ?? []).map { MediaCredit(name: $0.name, role: $0.role, imageID: nil, imageTag: nil) }).prefix(18))
+        let tmdbProfiles = Dictionary((details?.displayPeople ?? []).compactMap { person in
+            person.profilePath.map { (person.name.lowercased(), $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        if serverPeopleIdentity == creditsIdentity && !serverPeople.isEmpty {
+            return Array(serverPeople.prefix(18)).map { person in
+                guard person.tmdbProfilePath == nil,
+                      let fallback = tmdbProfiles[person.name.lowercased()] else { return person }
+                return MediaCredit(
+                    name: person.name,
+                    role: person.role,
+                    imageID: person.imageID,
+                    imageTag: person.imageTag,
+                    tmdbProfilePath: fallback
+                )
+            }
+        }
+        return Array((details?.displayPeople ?? []).map {
+            MediaCredit(name: $0.name, role: $0.role, imageID: nil, imageTag: nil, tmdbProfilePath: $0.profilePath)
+        }.prefix(18))
     }
     private var personFocusIDs: [String] {
         MediaDetailFocusMap.personIDs(for: displayedPeople)
@@ -612,8 +851,12 @@ struct NetworkPosterCardStyle: ButtonStyle {
                         detailHero(focus: focus)
                         VStack(alignment: .leading, spacing: 22) {
                             #if os(iOS)
-                            metadataFacts
-                            if let tagline = details?.tagline { Text(tagline).font(.subheadline).foregroundStyle(.secondary) }
+                            if let tagline = details?.tagline, !tagline.isEmpty {
+                                Text(tagline)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             actions(focus: focus)
                             playbackNotice
                             if let plot {
@@ -628,21 +871,38 @@ struct NetworkPosterCardStyle: ButtonStyle {
                         }
                         #if os(iOS)
                         .frame(width: min(820, max(geometry.size.width - 36, 0)), alignment: .leading)
-                        .padding(.horizontal, 18).padding(.top, 20).padding(.bottom, 36)
-                        .frame(maxWidth: .infinity).background { appearance.background }.zIndex(1)
+                        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 36)
+                        .frame(maxWidth: .infinity).zIndex(1)
                         #else
-                        .padding(.top, 38)
+                        .padding(.horizontal, 84)
+                        .padding(.top, 32)
+                        .padding(.bottom, 68)
                         #endif
                     }
-                    #if os(tvOS)
-                    .padding(70)
-                    #endif
                     .frame(width: geometry.size.width, alignment: .leading)
                 }
-            }.modifier(NetworkPageStyle()).navigationTitle("")
+                .mediaDetailScrollContainer()
                 #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
+                .ignoresSafeArea(.container, edges: .top)
+                .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
+                .environment(\.colorScheme, .dark)
+                #else
+                .ignoresSafeArea(.container, edges: [.top, .horizontal])
+                .background { Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea() }
+                .environment(\.colorScheme, .dark)
                 #endif
+            }
+            #if os(iOS)
+            .modifier(NetworkPageStyle()).navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .tint(.white)
+            #else
+            .navigationTitle("")
+            .onExitCommand { dismiss() }
+            #endif
                 .onChange(of: playing?.id) { value in if value == nil { refreshResume() } }
                 .task(id: detailIdentity) {
                     refreshResume()
@@ -688,69 +948,134 @@ struct NetworkPosterCardStyle: ButtonStyle {
                         CreditReadDiagnostics.record("peopleError", ["type": String(describing: type(of: error))])
                     }
                 }
-                .sheet(isPresented: $editing) { NetworkMediaCorrectionView(id: library.id, file: current,
-                    correction: model.libraries.first { $0.id == library.id }?.correction(for: current), model: model) }
+                #if os(tvOS)
+                .fullScreenCover(isPresented: $editing) {
+                    NetworkMediaCorrectionView(id: library.id, file: current,
+                        correction: model.libraries.first { $0.id == library.id }?.correction(for: current), model: model)
+                        .environment(\.networkAppearance, appearance)
+                        .onExitCommand { editing = false }
+                }
+                #else
+                .sheet(isPresented: $editing) {
+                    NetworkMediaCorrectionView(id: library.id, file: current,
+                        correction: model.libraries.first { $0.id == library.id }?.correction(for: current), model: model)
+                        .environment(\.networkAppearance, appearance)
+                }
+                #endif
                 .fullScreenCover(item: $playing) { file in
                     if let playback = model.playback {
-                        NetworkLibraryPlaybackView(libraryID: library.id, expected: file, fromBeginning: playsFromBeginning, destination: playback)
+                        NetworkLibraryPlaybackView(libraryID: library.id, expected: file, fromBeginning: playsFromBeginning,
+                                                   store: model.store, nas: model.nas, destination: playback)
                     }
                 }
     }
+    @ViewBuilder
     private func detailHero(focus: MediaDetailFocusContext?) -> some View {
-        MediaDetailHero {
-            NetworkDetailBackdrop(library: library, file: current, model: model, tmdb: tmdbLookup)
-        } poster: {
-            NetworkLocalPoster(library: library, file: current, model: model, tmdb: tmdbLookup)
+        let ext = (current.path.name as NSString).pathExtension.uppercased()
+        let pills = [
+            details?.officialRating,
+            details?.video,
+            details?.audio,
+            ext.isEmpty ? nil : ext,
+            current.size.flatMap { $0 > 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil },
+            library.name
+        ]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        #if os(tvOS)
+        let ambient = Color(red: 0.04, green: 0.05, blue: 0.07)
+        let centered = false
+        #else
+        let ambient = ambientPalette.primaryColor
+        let centered = true
+        #endif
+        MediaCinemaDetailHero(ambientColor: ambient) {
+            NetworkDetailBackdrop(library: model.libraries.first { $0.id == library.id } ?? library,
+                file: current, model: model, tmdb: tmdbLookup) { palette in
+                #if os(iOS)
+                if palette != ambientPalette {
+                    withAnimation(.easeInOut(duration: 0.45)) { ambientPalette = palette }
+                }
+                #endif
+            }
+        } logo: {
+            MediaEditorialTitleBlock(title: displayTitle, originalTitle: details?.originalTitle, centered: centered)
         } content: {
-            VStack(alignment: .leading, spacing: 18) {
-                MediaDetailHeading(title: displayTitle,
-                    subtitle: detailSubtitle, originalTitle: details?.originalTitle)
+            VStack(alignment: centered ? .center : .leading, spacing: 18) {
+                MediaEditorialSpecStrip(
+                    rating: details?.rating,
+                    yearOrDate: detailSubtitle,
+                    duration: details?.runtimeMinutes.map { networkL("\($0) 分钟") },
+                    genres: centered ? (details?.genres ?? []) : Array((details?.genres ?? []).prefix(4)),
+                    pills: pills,
+                    centered: centered
+                )
                 #if os(tvOS)
-                metadataFacts
-                if let tagline = details?.tagline { Text(tagline).font(.system(size: 24)).foregroundStyle(.white.opacity(0.8)) }
-                MediaDetailSummary(plot ?? "", lines: overviewExpanded ? nil : 4)
+                if let tagline = details?.tagline, !tagline.isEmpty {
+                    Text(tagline).font(.system(size: 24)).foregroundStyle(.white.opacity(0.84))
+                }
+                MediaEditorialOverview(plot, lines: overviewExpanded ? nil : 4)
                 actions(focus: focus)
                 playbackNotice
                 #endif
             }
         }
+        #if os(tvOS)
+        .focusSection()
+        #endif
     }
     private var detailSubtitle: String {
-        #if os(tvOS)
-        ""
-        #else
-        (correction?.year ?? metadata.year).map(String.init) ?? ""
-        #endif
+        (correction?.year ?? metadata.year ?? tmdbMatch?.year).map(String.init) ?? ""
     }
     private func actions(focus: MediaDetailFocusContext?) -> some View {
         MediaDetailActionRow {
             if canPlay(current), (group?.files.count ?? 1) == 1 {
+                #if os(iOS)
                 Button { playsFromBeginning = false; playing = current } label: {
-                    Label(resumeSeconds == nil ? "播放" : "继续观看", systemImage: "play.fill")
-                        #if os(tvOS)
-                        .font(.system(size: 28))
-                        #else
-                        .font(.subheadline.weight(.semibold))
-                        #endif
+                    MediaCinemaPlayLabel(Text(resumeSeconds == nil ? "播放" : "继续观看"))
                 }
-                    .buttonStyle(MediaDetailActionStyle(accent: appearance.accent))
+                .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: appearance.accent))
                     .accessibilityIdentifier("network.file.play")
                     .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.play"))
                 if resumeSeconds != nil {
                     Button { playsFromBeginning = true; playing = current } label: {
-                        Label("从头播放", systemImage: "arrow.counterclockwise")
-                            #if os(tvOS)
-                            .font(.system(size: 28))
-                            #else
-                            .font(.subheadline.weight(.semibold))
-                            #endif
+                        VStack(spacing: 2) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("从头")
+                                .font(.caption2.weight(.medium))
+                        }
                     }
-                        .buttonStyle(MediaDetailActionStyle(accent: appearance.accent))
+                        .buttonStyle(MediaCinemaAuxButtonStyle())
                         .accessibilityIdentifier("network.file.restart")
                         .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.restart"))
                 }
+                #else
+                Button { playsFromBeginning = false; playing = current } label: {
+                    Label(resumeSeconds == nil ? "立即播放" : "继续观看", systemImage: "play.fill")
+                }
+                    .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: appearance.accent))
+                    .accessibilityIdentifier("network.file.play")
+                    .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.play"))
+                if resumeSeconds != nil {
+                    Button { playsFromBeginning = true; playing = current } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                        .buttonStyle(MediaCinemaCircleIconStyle())
+                        .accessibilityLabel(Text("从头播放"))
+                        .accessibilityIdentifier("network.file.restart")
+                        .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.restart"))
+                }
+                #endif
             }
-            #if os(tvOS)
+            #if os(iOS)
+            Button { editing = true } label: {
+                Image(systemName: "pencil")
+            }
+                .buttonStyle(MediaCinemaCircleIconStyle())
+                .accessibilityLabel(Text("修改本机资料"))
+                .accessibilityIdentifier("network.file.edit.quick")
+            #else
             if let plot, plot.count > 180 { overviewButton(focus: focus) }
             #endif
         }
@@ -763,21 +1088,31 @@ struct NetworkPosterCardStyle: ButtonStyle {
     private func playbackLimitation(_ file: RemoteMediaEntry) -> MediaDetailPlaybackNotice.Reason? {
         guard !canPlay(file) else { return nil }
         if (file.path.name as NSString).pathExtension.lowercased() == "iso" { return .discImage }
-        if library.fileStationAccount != nil || model.playback == nil { return .sourceUnavailable }
+        if model.playback == nil || (library.fileStationAccount != nil && model.nas?.matches(library) != true) {
+            return .sourceUnavailable
+        }
         return .unsupportedFile
     }
     private func overviewButton(focus: MediaDetailFocusContext?) -> some View {
+        #if os(tvOS)
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) { overviewExpanded.toggle() }
+        } label: {
+            Image(systemName: overviewExpanded ? "chevron.up" : "text.alignleft")
+        }
+        .buttonStyle(MediaCinemaCircleIconStyle())
+        .accessibilityLabel(Text(overviewExpanded ? "收起简介" : "展开简介"))
+        .accessibilityIdentifier("network.file.overview")
+        .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.overview"))
+        #else
         Button(overviewExpanded ? "收起简介" : "展开简介") {
             withAnimation(.easeInOut(duration: 0.2)) { overviewExpanded.toggle() }
         }
-        #if os(tvOS)
-        .font(.system(size: 28))
-        #else
         .font(.subheadline.weight(.semibold))
-        #endif
         .foregroundStyle(appearance.accent)
         .accessibilityIdentifier("network.file.overview")
         .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.overview"))
+        #endif
     }
     private var metadataFacts: some View {
         MediaDetailFacts(.init(rating: details?.rating, officialRating: details?.officialRating,
@@ -809,7 +1144,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
                             let id = personFocusIDs[index]
                             MediaFocusablePerson(accent: appearance.accent, focus: focus?.focus, focusID: id) {
                                 MediaDetailPersonCard(name: person.name, role: person.role) {
-                                    NetworkCreditPortrait(person: person, context: model.credits)
+                                    NetworkCreditPortrait(person: person, context: model.credits, model: model)
                                 }
                             }.modifier(MediaDetailFocusTarget(context: focus, id: id, bindsFocus: false))
                         }
@@ -853,6 +1188,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
             if metadataRead.phase(for: detailIdentity) == .failed {
                 Text("补充资料暂未读取，已保留现有信息。").font(NetworkType.caption).foregroundStyle(.secondary)
             }
+            MediaEditorialTechnicalDetails(video: details?.video, audio: details?.audio)
             MediaDetailMetadataRows {
                 MediaDetailMetadataRow(title: Text("资料来源"), value: sourceLabel)
                 MediaDetailFileProperties(path: current.path.displayPath,
@@ -871,18 +1207,28 @@ struct NetworkPosterCardStyle: ButtonStyle {
         }.modifier(MediaDetailFocusTarget(context: focus, id: "network.file.information", bindsFocus: false))
     }
     private func canPlay(_ file: RemoteMediaEntry) -> Bool {
-        library.fileStationAccount == nil && model.playback != nil && file.isVideo
-            && (file.path.name as NSString).pathExtension.lowercased() != "iso"
+        guard model.playback != nil, file.isVideo else { return false }
+        if library.fileStationAccount == nil { return true }
+        return model.nas?.matches(library) == true && FileStationSource.supportsPlayback(file)
     }
 }
-/// The same person-card frame is used by Jellyfin and network details. Only
-/// this image loader differs because the host keeps authorization in headers.
-@MainActor private struct NetworkCreditPortrait: View {
+/// The same person-card frame is used by Jellyfin and network details.
+/// Jellyfin headers carry authorization when available, falling back to cached TMDB portraits.
+@MainActor struct NetworkCreditPortrait: View {
     let person: MediaCredit
     let context: NetworkMediaCreditsContext?
+    @ObservedObject var model: NetworkLibrariesModel
     @State private var image: UIImage?
     @State private var loadedIdentity: String?
-    private var identity: String { "credit|" + (context?.source.identity ?? "") + "|" + (person.imageID ?? "") + "|" + (person.imageTag ?? "") }
+    private var identity: String {
+        [
+            "credit",
+            context?.source.identity ?? "",
+            person.imageID ?? "",
+            person.imageTag ?? "",
+            model.tmdbEnabled ? (person.tmdbProfilePath ?? "") : ""
+        ].joined(separator: "|")
+    }
     private var displayedImage: UIImage? {
         if loadedIdentity == identity, let image { return image }
         return DecodedArtworkCache.shared.image(for: identity).map { UIImage(cgImage: $0) }
@@ -898,9 +1244,15 @@ struct NetworkPosterCardStyle: ButtonStyle {
         .task(id: identity) {
             let requested = identity
             if let cached = displayedImage { image = cached; loadedIdentity = requested; return }
-            guard let context, person.imageID != nil, person.imageTag != nil else { return }
             do {
-                guard let data = try await context.artwork(for: person) else { return }
+                var data: Data?
+                if let context, person.imageID != nil, person.imageTag != nil {
+                    data = try await context.artwork(for: person)
+                }
+                if data == nil, let profilePath = person.tmdbProfilePath {
+                    data = await model.tmdbImage(profilePath, size: .profile)
+                }
+                guard let data else { return }
                 let decoded = await Task.detached(priority: .utility) { () -> CGImage? in
                     guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
                     return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,

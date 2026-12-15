@@ -11,10 +11,34 @@ struct NetworkSavedSource: Identifiable {
 }
 
 @MainActor final class NetworkLibrariesModel: ObservableObject {
-    @Published var libraries: [NetworkLibrary] = [] { didSet { fileIndexes.removeAll() } }
+    struct ScanFailure {
+        let libraryID: UUID
+        let message: String
+        let webDAVAuthenticationRejected: Bool
+    }
+
+    private struct CachedSource {
+        let address: String
+        let root: DAVPath
+        let connectionID: UUID?
+        let source: any ReadOnlyDirectorySource
+    }
+
+    @Published var libraries: [NetworkLibrary] = [] {
+        didSet {
+            fileIndexes.removeAll()
+            let currentByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0) })
+            cachedSources = cachedSources.filter { id, cached in
+                guard let lib = currentByID[id] else { return false }
+                return lib.address == cached.address && lib.root == cached.root && lib.connectionID == cached.connectionID
+            }
+        }
+    }
     /// Detail views read their file many times per render. A library can hold thousands
     /// of files, and a linear search here starved the main thread during playback.
     private var fileIndexes: [UUID: [DAVPath: RemoteMediaEntry]] = [:]
+    private var cachedSources: [UUID: CachedSource] = [:]
+    private var removingLibraries = Set<UUID>()
     func indexedFile(libraryID: UUID, path: DAVPath) -> RemoteMediaEntry? {
         if let index = fileIndexes[libraryID] { return index[path] }
         guard let library = libraries.first(where: { $0.id == libraryID }) else { return nil }
@@ -25,11 +49,55 @@ struct NetworkSavedSource: Identifiable {
     @Published var connections: [NetworkStorageConnection] = []
     @Published private(set) var catalogs: [UUID: [MediaCatalogItem]] = [:]
     @Published var error: String?
+    @Published private(set) var artworkAccessRevision: [UUID: UUID] = [:]
+    @Published private var scanFailures: [ScanFailure] = []
+    var latestScanFailure: ScanFailure? { scanFailures.last { $0.libraryID != scanning } }
+    func scanFailure(for libraryID: UUID) -> ScanFailure? {
+        scanFailures.first { $0.libraryID == libraryID }
+    }
     @Published var scanning: UUID?
     @Published var discovered = 0
     /// Off until the user turns it on and saves a credential. Nothing reaches TMDB before that.
-    @Published var tmdbEnabled = UserDefaults.standard.bool(forKey: TMDBPreference.enabledKey) {
-        didSet { UserDefaults.standard.set(tmdbEnabled, forKey: TMDBPreference.enabledKey) }
+    @Published var tmdbEnabled: Bool {
+        didSet { tmdbDefaults?.set(tmdbEnabled, forKey: TMDBPreference.enabledKey) }
+    }
+    private let tmdbDefaults: UserDefaults?
+    private let artworkCache: LocalArtworkCache
+
+    init(tmdbDefaults: UserDefaults? = .standard, store: NetworkLibraryStore = .shared,
+         artworkCache: LocalArtworkCache = .shared) {
+        self.store = store
+        self.artworkCache = artworkCache
+        self.tmdbDefaults = tmdbDefaults
+        tmdbEnabled = tmdbDefaults?.bool(forKey: TMDBPreference.enabledKey) ?? false
+    }
+
+    #if DEBUG
+    private var offlineConnectionCredentials: [UUID: WebDAVCredential]?
+    private var offlineSources: [UUID: any ReadOnlyDirectorySource] = [:]
+    convenience init(offlineLibraries: [NetworkLibrary], connections: [NetworkStorageConnection] = []) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        self.init(tmdbDefaults: nil, store: NetworkLibraryStore(directory: directory),
+                  artworkCache: LocalArtworkCache(directory: directory.appendingPathComponent("Artwork")))
+        libraries = offlineLibraries
+        self.connections = connections
+        offlineConnectionCredentials = [:]
+        catalogs = Dictionary(uniqueKeysWithValues: offlineLibraries.map { ($0.id, MediaCatalog.items($0)) })
+        let read = localRead.begin()
+        localRead.succeed(read)
+    }
+    func seedOfflineCredential(_ credential: WebDAVCredential, for connectionID: UUID) {
+        offlineConnectionCredentials?[connectionID] = credential
+    }
+    func seedOfflineSource(_ source: any ReadOnlyDirectorySource, for libraryID: UUID) {
+        offlineSources[libraryID] = source
+    }
+    #endif
+    func credentialForEditor(_ connection: NetworkStorageConnection) -> WebDAVCredential? {
+        #if DEBUG
+        if let offlineConnectionCredentials { return offlineConnectionCredentials[connection.id] }
+        #endif
+        return try? NetworkCredentialVault.load(connection)
     }
     func tmdbMatch(_ lookup: TMDBLookup?) async -> TMDBMatch? {
         guard tmdbEnabled, let lookup else { return nil }
@@ -43,7 +111,7 @@ struct NetworkSavedSource: Identifiable {
     var playback: ((NetworkMediaPlaybackSource, @escaping () -> Void) -> AnyView)?
     var resumeSeconds: ((String) -> Double?)?
     @Published var credits: NetworkMediaCreditsContext?
-    let store = NetworkLibraryStore.shared
+    let store: NetworkLibraryStore
     private var scanTask: Task<Void, Never>?
     var canCancelScan: Bool { scanTask != nil }
     private let catalogCache = MediaCatalogCache()
@@ -157,19 +225,31 @@ struct NetworkSavedSource: Identifiable {
         let oldCredential = try NetworkCredentialVault.load(original)
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanName = name.isEmpty ? networkDefaultConnectionName(scope) : name
-        if scope.isSameAddress(as: original.address) && credential.username == oldCredential.username && credential.password == oldCredential.password {
-            try await store.renameConnection(original, name: cleanName); await refresh(); return
-        }
-        let replacement = NetworkStorageConnection(name: cleanName, scope: scope)
-        let folders = try libraries.filter { $0.connectionID == original.id }.map { (original: $0, replacement: try replacement.replacement(for: $0)) }
-        var stagedCredentials: [UUID] = []
+        let linkedLibraries = libraries.filter { $0.connectionID == original.id }
         scanning = original.id; discovered = 0
         defer { scanning = nil }
+        if scope.isSameAddress(as: original.address) && credential.username == oldCredential.username && credential.password == oldCredential.password {
+            let rejectedLibraries = linkedLibraries.filter { scanFailure(for: $0.id)?.webDAVAuthenticationRejected == true }
+            for library in rejectedLibraries {
+                do {
+                    _ = try await makeSource(for: library).list(library.root)
+                } catch NetworkMediaError.http(let status) where status == 401 || status == 403 {
+                    throw SavedWebDAVFolderPermissionError(folderPath: library.folderPath, status: status)
+                }
+            }
+            try Task.checkCancellation()
+            try await store.renameConnection(original, name: cleanName)
+            clearScanFailures(for: Set(rejectedLibraries.map(\.id)))
+            for library in rejectedLibraries { artworkAccessRevision[library.id] = UUID() }
+            await refresh()
+            return
+        }
+        let replacement = NetworkStorageConnection(name: cleanName, scope: scope)
+        let folders = try linkedLibraries.map { (original: $0, replacement: try replacement.replacement(for: $0)) }
+        var stagedCredentials: [UUID] = []
         do {
             try NetworkCredentialVault.save(credential, connection: replacement); stagedCredentials.append(replacement.id)
             for folder in folders { try NetworkCredentialVault.save(credential, library: folder.replacement); stagedCredentials.append(folder.replacement.id) }
-            _ = try await networkStorageSource(scope: scope, credential: credential).list(try DAVPath())
-            try Task.checkCancellation()
             try await store.replaceConnection(original, replacement: replacement, folders: folders,
                 preservingCorrections: credential.username == oldCredential.username,
                 source: { try networkStorageSource(scope: try WebDAVScope(storageAddress: $0.address), credential: credential) }) { [weak self] count in await self?.setProgress(count) }
@@ -177,8 +257,13 @@ struct NetworkSavedSource: Identifiable {
             for id in stagedCredentials { NetworkCredentialVault.remove(id) }
             throw error
         }
+        clearScanFailures(for: Set(linkedLibraries.map(\.id)))
         NetworkCredentialVault.remove(original.id)
-        for folder in folders { NetworkCredentialVault.remove(folder.original.id); await LocalArtworkCache.shared.remove(folder.original.id) }
+        for (library, _) in folders {
+            cachedSources.removeValue(forKey: library.id)
+            NetworkCredentialVault.remove(library.id)
+        }
+        for (library, _) in folders { await artworkCache.remove(library.id) }
         await refresh()
     }
     func addNAS(name: String, root: DAVPath) async throws {
@@ -195,24 +280,38 @@ struct NetworkSavedSource: Identifiable {
         scanTask = Task { [weak self] in
             defer { self?.scanning = nil; self?.scanTask = nil }
             do {
-                let client: any ReadOnlyDirectorySource
-                if library.fileStationAccount != nil {
-                    guard let nas = self?.nas else { throw NetworkMediaError.fileStationUnavailable }
-                    client = try nas.source(for: library)
-                } else {
-                    client = try networkStorageSource(scope: try WebDAVScope(storageAddress: library.address), credential: try NetworkCredentialVault.load(library))
-                }
+                guard let client = try self?.scanSource(for: library) else { return }
                 try await store.scan(library, source: client) { [weak self] count in
                     await self?.setProgress(count)
                 }
+                self?.clearScanFailures(for: [library.id])
                 await self?.refresh()
-            } catch is CancellationError { }
-            catch {
-                // Only a library that has something to keep can say it was kept.
-                let kept = self?.libraries.first { $0.id == library.id }?.files.isEmpty == false
-                self?.error = networkMessage(error) + (kept ? " " + networkL("上次的整理结果已保留。") : "")
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError),
+                      (error as? URLError)?.code != .cancelled else { return }
+                self?.recordScanFailure(error, for: library)
             }
         }
+    }
+    func recordScanFailure(_ error: Error, for library: NetworkLibrary) {
+        let kept = libraries.first { $0.id == library.id }?.files.isEmpty == false
+        let webDAVRejected = library.fileStationAccount == nil
+            && (try? WebDAVScope(address: library.address)) != nil
+            && error as? NetworkMediaError == .http(401)
+        let failure = ScanFailure(libraryID: library.id,
+            message: networkMessage(error) + (kept ? " " + networkL("上次的整理结果已保留。") : ""),
+            webDAVAuthenticationRejected: webDAVRejected)
+        scanFailures = scanFailures.filter { $0.libraryID != library.id } + [failure]
+    }
+
+    private func clearScanFailures(for libraryIDs: Set<UUID>) {
+        let retained = scanFailures.filter { !libraryIDs.contains($0.libraryID) }
+        if retained.count != scanFailures.count { scanFailures = retained }
+    }
+
+    func webDAVCredentialRecovery(for library: NetworkLibrary) -> NetworkStorageConnection? {
+        guard scanning == nil, scanFailure(for: library.id)?.webDAVAuthenticationRejected == true else { return nil }
+        return connections.first { $0.id == library.connectionID }
     }
     private func setProgress(_ count: Int) { discovered = count }
     func cancel() { scanTask?.cancel() }
@@ -228,25 +327,47 @@ struct NetworkSavedSource: Identifiable {
         error = nil; scanning = library.id; discovered = 0
         defer { scanning = nil }
         do {
-            try await store.relocate(library, replacement: replacement, source: source(for: replacement)) { [weak self] count in
+            try await store.relocate(library, replacement: replacement, source: makeSource(for: replacement)) { [weak self] count in
                 await self?.setProgress(count)
             }
         } catch {
             if library.fileStationAccount == nil { NetworkCredentialVault.remove(replacement.id) }
             throw error
         }
+        clearScanFailures(for: [library.id])
         if library.fileStationAccount == nil { NetworkCredentialVault.remove(library.id) }
-        await LocalArtworkCache.shared.remove(library.id)
+        cachedSources.removeValue(forKey: library.id)
+        await artworkCache.remove(library.id)
         await refresh()
     }
     func remove(_ library: NetworkLibrary) async {
         if scanning == library.id { cancel() }
+        guard removingLibraries.insert(library.id).inserted else { return }
+        defer { removingLibraries.remove(library.id) }
         do {
             try await store.remove(library.id)
+            clearScanFailures(for: [library.id])
+            cachedSources.removeValue(forKey: library.id)
             NetworkCredentialVault.remove(library.id)
-            await LocalArtworkCache.shared.remove(library.id)
+            await artworkCache.remove(library.id)
             await refresh()
         } catch { self.error = networkMessage(error) }
+    }
+    func removeConnection(_ connection: NetworkStorageConnection, libraryIDs: Set<UUID>) async throws {
+        guard scanning == nil, removingLibraries.isDisjoint(with: libraryIDs) else { throw NetworkMediaError.localStore }
+        removingLibraries.formUnion(libraryIDs)
+        defer { removingLibraries.subtract(libraryIDs) }
+        try await store.removeConnection(connection, libraryIDs: libraryIDs)
+        connections.removeAll { $0.id == connection.id }
+        libraries.removeAll { libraryIDs.contains($0.id) }
+        clearScanFailures(for: libraryIDs)
+        NetworkCredentialVault.remove(connection.id)
+        for id in libraryIDs {
+            catalogs.removeValue(forKey: id)
+            NetworkCredentialVault.remove(id)
+            await artworkCache.remove(id)
+        }
+        await refresh()
     }
     func correct(_ id: UUID, expected: RemoteMediaEntry, values: LocalMediaCorrection.Values) async throws {
         try await store.saveCorrection(id, expected: expected, values: values)
@@ -258,42 +379,131 @@ struct NetworkSavedSource: Identifiable {
     }
     deinit { scanTask?.cancel() }
 
-    private func source(for library: NetworkLibrary) throws -> any ReadOnlyDirectorySource {
+    private func makeSource(for library: NetworkLibrary) throws -> any ReadOnlyDirectorySource {
+        #if DEBUG
+        if offlineConnectionCredentials != nil {
+            guard let source = offlineSources[library.id] else { throw NetworkMediaError.fileStationUnavailable }
+            return source
+        }
+        #endif
         if library.fileStationAccount != nil {
             guard let nas else { throw NetworkMediaError.fileStationUnavailable }
             return try nas.source(for: library)
         }
-        return try networkStorageSource(scope: try WebDAVScope(storageAddress: library.address), credential: try NetworkCredentialVault.load(library))
+        return try networkStorageSource(scope: WebDAVScope(storageAddress: library.address),
+                                        credential: NetworkCredentialVault.load(library))
+    }
+
+    private func source(for library: NetworkLibrary) throws -> any ReadOnlyDirectorySource {
+        guard !removingLibraries.contains(library.id),
+              libraries.contains(where: { $0.id == library.id && $0.address == library.address
+                  && $0.root == library.root && $0.connectionID == library.connectionID
+                  && $0.fileStationAccount == library.fileStationAccount }) else {
+            throw NetworkMediaError.staleCorrection
+        }
+        return try scanSource(for: library)
+    }
+
+    private func scanSource(for library: NetworkLibrary) throws -> any ReadOnlyDirectorySource {
+        if library.fileStationAccount != nil { return try makeSource(for: library) }
+        if let cached = cachedSources[library.id],
+           cached.address == library.address, cached.root == library.root,
+           cached.connectionID == library.connectionID { return cached.source }
+        let created = try makeSource(for: library)
+        cachedSources[library.id] = CachedSource(address: library.address, root: library.root,
+                                                 connectionID: library.connectionID, source: created)
+        return created
     }
     func artwork(library: NetworkLibrary, file: RemoteMediaEntry) async throws -> Data {
         guard let reader = try source(for: library) as? any ReadOnlyArtworkSource else { throw NetworkMediaError.invalidArtwork }
-        return try await LocalArtworkCache.shared.data(library: library, file: file, source: reader)
+        return try await artworkCache.data(library: library, file: file, source: reader)
     }
     func artwork(library: NetworkLibrary, series: LocalSeriesMetadata) async throws -> Data {
         guard let reader = try source(for: library) as? any ReadOnlyArtworkSource else { throw NetworkMediaError.invalidArtwork }
-        return try await LocalArtworkCache.shared.seriesData(library: library, info: series, source: reader)
+        return try await artworkCache.seriesData(library: library, info: series, source: reader)
+    }
+    func seasonArtwork(library: NetworkLibrary, file: RemoteMediaEntry) async throws -> Data {
+        guard let folder = file.path.parent, let reference = file.metadata?.seasonArtwork,
+              let reader = try source(for: library) as? any ReadOnlyArtworkSource else { throw NetworkMediaError.invalidArtwork }
+        return try await artworkCache.data(library: library, folder: folder, reference: reference,
+            role: "season-poster", source: reader)
     }
     func detailMetadata(library: NetworkLibrary, file: RemoteMediaEntry) async throws -> LocalMediaMetadata? {
         guard let reader = try source(for: library) as? any ReadOnlyMetadataSource else { return nil }
         return try await LocalMediaDetailReader.load(file: file, root: library.root, source: reader)
     }
-    func backdrop(library: NetworkLibrary, file: RemoteMediaEntry) async throws -> Data? {
+    func backdrop(library: NetworkLibrary, file: RemoteMediaEntry, series: LocalSeriesMetadata?) async throws -> Data? {
         guard file.path != library.root, file.path.isWithin(library.root),
               let parent = file.path.parent, parent.isWithin(library.root),
               let reader = try source(for: library) as? any ReadOnlyArtworkSource else { throw NetworkMediaError.invalidArtwork }
+        let identity = LocalArtworkTrace.identity(library: library.id, path: file.path)
+        if let match = LocalArtworkSelection.indexedBackdrop(file: file, series: series) {
+            let asset = LocalArtworkTrace.identity(library: library.id, path: match.reference.path)
+            LocalArtworkTrace.record(identity, role: "backdrop", stage: "match", result: match.scope.rawValue + "|asset-" + asset)
+            switch match.scope {
+            case .file:
+                return try await artworkCache.backdropData(library: library, file: file, reference: match.reference, source: reader)
+            case .season:
+                return try await artworkCache.data(library: library, folder: parent, reference: match.reference,
+                    role: "season-backdrop", source: reader)
+            case .series:
+                guard let folder = match.reference.path.parent, file.path.isWithin(folder) else { throw NetworkMediaError.invalidArtwork }
+                return try await artworkCache.data(library: library, folder: folder, reference: match.reference,
+                    role: "series-backdrop", source: reader)
+            }
+        }
+        if (library.artworkScanVersion ?? 0) >= NetworkLibrary.indexedBackdropVersion {
+            LocalArtworkTrace.record(identity, role: "backdrop", stage: "match", result: "no-local-match")
+            return nil
+        }
+        // Read older indexes on demand until the user's next ordinary refresh.
+        if let series = series ?? file.metadata?.series, series.folder.isWithin(library.root), file.path.isWithin(series.folder) {
+            let entries = try await reader.list(series.folder)
+            let selection = LocalArtworkSelection(siblings: entries)
+            let reference = selection.folderArtwork(series.folder).backdrop
+            selection.traceMatch(reference, library: library.id, item: series.folder, role: "series-backdrop")
+            if let reference {
+                let asset = LocalArtworkTrace.identity(library: library.id, path: reference.path)
+                LocalArtworkTrace.record(identity, role: "backdrop", stage: "match", result: "legacy-series|asset-" + asset)
+                return try await artworkCache.data(library: library, folder: series.folder, reference: reference,
+                    role: "series-backdrop", source: reader)
+            }
+        }
         let siblings = try await reader.list(parent)
         try Task.checkCancellation()
-        guard siblings.contains(where: { $0.path == file.path && $0.isVideo }),
-              let reference = LocalArtworkSelection(siblings: siblings).backdropCandidate(video: file) else { return nil }
-        return try await LocalArtworkCache.shared.backdropData(library: library, file: file, reference: reference, source: reader)
+        guard siblings.contains(where: { $0.path == file.path && $0.isVideo }) else {
+            LocalArtworkTrace.record(identity, role: "backdrop", stage: "match", result: "video-absent-from-listing")
+            return nil
+        }
+        let selection = LocalArtworkSelection(siblings: siblings)
+        let reference = selection.backdropCandidate(video: file)
+        selection.traceMatch(reference, library: library.id, item: file.path, role: "backdrop")
+        guard let reference else { return nil }
+        let asset = LocalArtworkTrace.identity(library: library.id, path: reference.path)
+        LocalArtworkTrace.record(identity, role: "backdrop", stage: "match", result: "legacy-file|asset-" + asset)
+        return try await artworkCache.backdropData(library: library, file: file, reference: reference, source: reader)
     }
+}
+
+private struct SavedWebDAVFolderPermissionError: LocalizedError {
+    let folderPath: String
+    let status: Int
+
+    var message: String {
+        let detail = networkMessage(NetworkMediaError.http(status))
+        return networkL("无法验证媒体文件夹“\(folderPath)”。\(detail)")
+    }
+
+    var errorDescription: String? { message }
 }
 
 private func networkMessage(_ error: Error) -> String {
     // Never render the endpoint-bearing system error description.
+    if let error = error as? SavedWebDAVFolderPermissionError { return error.message }
     if let error = error as? NetworkMediaError { return error.errorDescription ?? networkL("连接未完成。") }
     if let error = error as? FTPReadError { return error.errorDescription ?? networkL("连接未完成。") }
     if let error = error as? SMBReadError { return error.errorDescription ?? networkL("连接未完成。") }
+    if let error = error as? SFTPError { return error.errorDescription ?? networkL("连接未完成。") }
     if error is FTPListingError { return networkL("FTP 目录内容无法识别。") }
     if let error = error as? WebDAVConnectionFields.FieldError { return error.errorDescription ?? networkL("请检查连接信息。") }
     if let error = error as? URLError {
@@ -318,6 +528,14 @@ private func networkMessage(_ error: Error) -> String {
     AnyView(NetworkMediaLibraryView(nas: nas, services: services, destinations: destinations)
         .environment(\.networkAppearance, appearance ?? .standard))
 }
+
+#if DEBUG
+@MainActor public func offlineNetworkMediaLibraryView(libraries: [NetworkLibrary], connections: [NetworkStorageConnection],
+                                                      services: NetworkMediaServicesContext) -> AnyView {
+    AnyView(NetworkMediaLibraryView(nas: nil, services: services, destinations: nil,
+        model: NetworkLibrariesModel(offlineLibraries: libraries, connections: connections)))
+}
+#endif
 
 struct NetworkActionLabel: View {
     let title: String
@@ -356,14 +574,22 @@ struct NetworkActionLabel: View {
 private struct NetworkMediaLibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.networkAppearance) private var appearance
-    @StateObject private var model = NetworkLibrariesModel()
+    @StateObject private var model: NetworkLibrariesModel
     let nas: NetworkNASContext?
     let services: NetworkMediaServicesContext?
     let destinations: NetworkMediaDestinations?
+    private let loadsSavedLibraries: Bool
     @State private var managing = false
     @State private var adding = false
     @State private var reusing: NetworkSavedSource?
     @State private var removing: NetworkLibrary?
+
+    init(nas: NetworkNASContext?, services: NetworkMediaServicesContext?, destinations: NetworkMediaDestinations?,
+         model: NetworkLibrariesModel? = nil) {
+        self.nas = nas; self.services = services; self.destinations = destinations
+        loadsSavedLibraries = model == nil
+        _model = StateObject(wrappedValue: model ?? NetworkLibrariesModel())
+    }
 
     @State private var localReadRetry: UUID?
     private struct LocalReadRequest: Equatable {
@@ -375,6 +601,8 @@ private struct NetworkMediaLibraryView: View {
         let id: String
         let title: String
         let destination: AnyView
+        let kind: MediaServiceProduct
+        let address: String?
     }
     private var savedMedia: [SavedMedia] {
         guard let services else { return [] }
@@ -383,14 +611,16 @@ private struct NetworkMediaLibraryView: View {
             // hint, installed package or open port does not create a library.
             guard let endpoint = candidate.endpoints.first(where: { candidate.savedLoginEndpoints.contains($0) }),
                   let destination = services.nativeDestination(candidate.id, endpoint.url) else { return nil }
-            return SavedMedia(id: candidate.id, title: candidate.hint.title, destination: destination)
+            let isMusicServer = [.navidrome, .subsonic].contains(candidate.hint)
+            return SavedMedia(id: candidate.id, title: candidate.hint.title, destination: destination,
+                kind: candidate.hint, address: isMusicServer ? NetworkConnectionAddress.displayText(for: endpoint.url) : nil)
         }
     }
     var body: some View {
         let media = savedMedia
         NetworkContentPage(title: "存储与媒体", headerActionTitle: "连接管理", headerActionIdentifier: "network.connections.manage", headerAction: { managing = true }) {
             NetworkLibraryStatusSections(scanID: model.scanning, discovered: model.discovered,
-                canCancel: model.canCancelScan, error: model.error, cancel: model.cancel,
+                canCancel: model.canCancelScan, error: model.error ?? model.latestScanFailure?.message, cancel: model.cancel,
                 localReadPhase: model.localRead.phase, localReadMessage: model.localRead.failureMessage,
                 retryRead: retryLocalRead)
             if let destinations {
@@ -400,19 +630,24 @@ private struct NetworkMediaLibraryView: View {
                     }.accessibilityIdentifier("network.browse.files")
                 }
             }
-            let unassigned = model.connections.filter { connection in !model.libraries.contains { $0.connectionID == connection.id } }
-            if !model.libraries.isEmpty || !media.isEmpty || !unassigned.isEmpty {
+            let hasAudioStation = destinations?.audioStation != nil
+            if !model.libraries.isEmpty || !media.isEmpty || hasAudioStation {
                 NetworkContentSection(title: "媒体库") {
+                    if let audioStation = destinations?.audioStation {
+                        NavigationLink { audioStation } label: {
+                            NetworkActionLabel(
+                                title: "Audio Station",
+                                symbol: "hifispeaker.fill",
+                                subtitle: destinations?.audioStationSubtitle ?? "音乐库 · 支持原声直通",
+                                semanticText: true
+                            )
+                        }.accessibilityIdentifier("network.browse.audioStation")
+                    }
                     ForEach(media) { media in
                         NavigationLink { media.destination } label: {
-                            NetworkActionLabel(title: media.title, symbol: "play.rectangle.fill", subtitle: "使用已有登录进入媒体库")
-                        }.accessibilityIdentifier("network.browse.media")
-                    }
-                    // A saved connection with no folder has nothing to browse yet, but must not look lost.
-                    ForEach(unassigned) { connection in
-                        Button { reusing = NetworkSavedSource(connection: connection) } label: {
-                            NetworkActionLabel(title: connection.name, symbol: "externaldrive.badge.plus", subtitle: networkL("尚未选择媒体文件夹"))
-                        }.accessibilityIdentifier("network.library.unassigned")
+                            NetworkActionLabel(title: media.title, symbol: media.kind.isMusic ? "music.note" : "play.rectangle.fill",
+                                subtitle: media.address ?? "使用已有登录进入媒体库")
+                        }.accessibilityIdentifier(media.kind.isMusic ? "network.browse.music." + media.id : "network.browse.media")
                     }
                     ForEach(model.libraries) { library in
                         NavigationLink {
@@ -449,12 +684,13 @@ private struct NetworkMediaLibraryView: View {
         .accessibilityIdentifier("network.library.home")
         .modifier(NetworkLibraryRemovalConfirmation(
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            name: removing?.name ?? "") {
+            name: removing?.name ?? "", retainsConnection: removing?.connectionID != nil) {
                 if let library = removing { Task { await model.remove(library) } }
             })
         #if os(iOS)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) {
-            Button("连接管理") { managing = true }.accessibilityIdentifier("network.connections.manage")
+            MediaNavigationActionButton(Text("连接管理"), systemImage: "slider.horizontal.3") { managing = true }
+                .accessibilityIdentifier("network.connections.manage")
         } }
         #endif
         .task(id: LocalReadRequest(contextIdentity: destinations?.credits?.source.identity, retry: localReadRetry)) {
@@ -462,18 +698,28 @@ private struct NetworkMediaLibraryView: View {
             model.nas = nas; model.playback = destinations?.playback; model.credits = destinations?.credits
             model.resumeSeconds = destinations?.resumeSeconds
             CreditReadDiagnostics.record("context", ["available": String(model.credits != nil)])
-            await model.refresh()
+            if loadsSavedLibraries { await model.refresh() }
         }
         #if os(tvOS)
         .navigationDestination(isPresented: $managing) {
             NetworkConnectionsView(model: model, nas: nas, services: services, destinations: destinations)
                 .environment(\.networkAppearance, appearance)
         }
+        .fullScreenCover(isPresented: $adding) {
+            NetworkSourceAddView(model: model)
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { adding = false }
+        }
+        .fullScreenCover(item: $reusing) {
+            NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection)
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { reusing = nil }
+        }
         #else
         .sheet(isPresented: $managing) { NetworkConnectionsView(model: model, nas: nas, services: services, destinations: destinations) }
-        #endif
         .sheet(isPresented: $adding) { NetworkSourceAddView(model: model) }
         .sheet(item: $reusing) { NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection) }
+        #endif
         // Pushing a library hides this page too. The shared model owns scans
         // across that navigation; cancel explicitly, on background, or deinit.
         .onChange(of: scenePhase) { phase in if phase != .active { model.cancel() } }
@@ -588,10 +834,23 @@ struct NetworkLibraryNoticeContent: View {
     let message: String
     var title = networkL("操作提示")
     var identifier = "network.library.error"
+    var updateCredentials: (() -> Void)? = nil
     @Environment(\.networkAppearance) private var appearance
     var body: some View {
         MediaLibraryNotice(title: Text(networkText(title)), message: Text(message), accent: appearance.accent,
-            messageIdentifier: identifier)
+            messageIdentifier: identifier) {
+            if let updateCredentials {
+                Button(action: updateCredentials) {
+                    Label("更新 WebDAV 凭证", systemImage: "key")
+                }
+                #if os(tvOS)
+                .buttonStyle(NetworkTVCompactStyle())
+                #else
+                .buttonStyle(.bordered)
+                #endif
+                .accessibilityIdentifier("network.library.updateCredentials")
+            }
+        }
     }
 }
 
@@ -617,6 +876,7 @@ struct NetworkLibraryWallStatus: View {
     var localReadPhase: LibraryLocalReadState.Phase = .ready
     var localReadMessage: String? = nil
     var retryRead: (() -> Void)? = nil
+    var updateCredentials: (() -> Void)? = nil
     @Environment(\.networkAppearance) private var appearance
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -626,7 +886,7 @@ struct NetworkLibraryWallStatus: View {
                         cancelIdentifier: "network.library.cancel.inline", cancel: cancel)
                 }.id(scanID)
             }
-            if let error { panel { NetworkLibraryNoticeContent(message: error) } }
+            if let error { panel { NetworkLibraryNoticeContent(message: error, updateCredentials: updateCredentials) } }
             if let retryRead, localReadPhase != .ready {
                 panel {
                     NetworkLibraryLocalReadContent(phase: localReadPhase, message: localReadMessage,
@@ -755,8 +1015,32 @@ private struct NetworkConnectionsView: View {
     @State private var addedFromSheet = false
     @State private var editingFolder: NetworkLibrary?
     @State private var managingConnection: NetworkStorageConnection?
+    @Environment(\.networkAppearance) private var appearance
     var body: some View {
         presentation
+        #if os(tvOS)
+            .navigationDestination(isPresented: Binding(get: { managingConnection != nil }, set: { if !$0 { managingConnection = nil } })) {
+                if let connection = managingConnection {
+                    NetworkConnectionDetails(model: model, connection: connection)
+                        .environment(\.networkAppearance, appearance)
+                }
+            }
+            .fullScreenCover(isPresented: $adding, onDismiss: { if addedFromSheet { dismiss() } }) {
+                NetworkSourceAddView(model: model, showsSavedConnections: false, onAdded: { addedFromSheet = true })
+                    .environment(\.networkAppearance, appearance)
+                    .onExitCommand { adding = false }
+            }
+            .fullScreenCover(item: $reusing, onDismiss: { if addedFromSheet { dismiss() } }) {
+                NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection, onAdded: { addedFromSheet = true })
+                    .environment(\.networkAppearance, appearance)
+                    .onExitCommand { reusing = nil }
+            }
+            .fullScreenCover(item: $editingFolder) { library in
+                NetworkLibraryFolderEditor(library: library, model: model) {}
+                    .environment(\.networkAppearance, appearance)
+                    .onExitCommand { editingFolder = nil }
+            }
+        #else
             .sheet(isPresented: $adding, onDismiss: { if addedFromSheet { dismiss() } }) {
                 NetworkSourceAddView(model: model, showsSavedConnections: false, onAdded: { addedFromSheet = true })
             }
@@ -767,6 +1051,7 @@ private struct NetworkConnectionsView: View {
             .sheet(item: $editingFolder) { library in
                 NetworkLibraryFolderEditor(library: library, model: model) {}
             }
+        #endif
     }
     @ViewBuilder private var presentation: some View {
         #if os(tvOS)
@@ -775,7 +1060,7 @@ private struct NetworkConnectionsView: View {
         #else
         NavigationStack {
             connectionsPage.toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { MediaNavigationActionButton(Text("完成")) { dismiss() } }
             }
         }
         #endif
@@ -799,7 +1084,7 @@ private struct NetworkConnectionsView: View {
                 }.accessibilityIdentifier("network.connection.editFolder")
             }
         } services: {
-            if let destinations, services?.candidates.contains(where: \.hasSavedLogin) != true {
+            if let destinations, services?.candidates.contains(where: { $0.hint == .jellyfin && $0.hasSavedLogin }) != true {
                 NavigationLink { destinations.media } label: { NetworkActionLabel(title: "连接 Jellyfin", symbol: "play.rectangle", semanticText: true) }
                     .accessibilityIdentifier("network.connection.media")
             }
@@ -944,11 +1229,22 @@ struct NetworkLibraryFolderEditor: View {
                         catch { failure = networkMessage(error); task = nil }
                     }
                 }
-        }.sheet(isPresented: $browsing) {
+        }
+        #if os(tvOS)
+        .fullScreenCover(isPresented: $browsing) {
             NetworkFolderSelectionView(model: model, library: library, path: path) { selected in
                 path = "/" + selected.displayPath
             }
-        }.onDisappear { task?.cancel() }
+            .onExitCommand { browsing = false }
+        }
+        #else
+        .sheet(isPresented: $browsing) {
+            NetworkFolderSelectionView(model: model, library: library, path: path) { selected in
+                path = "/" + selected.displayPath
+            }
+        }
+        #endif
+        .onDisappear { task?.cancel() }
             .onChange(of: path) { _ in failure = nil }
             .interactiveDismissDisabled(task != nil)
     }
@@ -958,13 +1254,18 @@ struct NetworkLibraryFolderEditor: View {
 struct NetworkLibraryRemovalConfirmation: ViewModifier {
     @Binding var isPresented: Bool
     let name: String
+    var retainsConnection = false
     let remove: () -> Void
     func body(content: Content) -> some View {
         content.confirmationDialog("移除媒体库“\(name)”？", isPresented: $isPresented, titleVisibility: .visible) {
             Button("移除", role: .destructive, action: remove).accessibilityIdentifier("network.library.remove.confirm")
             Button("取消", role: .cancel) {}
         } message: {
-            Text("只删除本机的整理结果、图片缓存和已保存的密码，NAS 上的文件不受影响。")
+            if retainsConnection {
+                Text("移除本机媒体库后，保存的连接仍可用于添加文件夹。要一起删除账号和密码，请在「连接管理」中删除该连接。")
+            } else {
+                Text("移除本机索引、缓存和此库的登录信息。NAS 上的文件不受影响。")
+            }
         }
     }
 }
@@ -989,7 +1290,8 @@ private struct NetworkFolderEditorForm: View {
         return next != original
     }
     var body: some View {
-        NetworkContentPage(title: "修改文件夹") {
+        NetworkContentPage(title: "修改文件夹",
+            dismissal: NetworkPageDismissal(identifier: "network.folderEdit.cancel", action: cancel)) {
             if let failure {
                 NetworkContentSection {
                     Label { Text(failure).fixedSize(horizontal: false, vertical: true) }
@@ -1034,8 +1336,6 @@ private struct NetworkFolderEditorForm: View {
                 Button(action: save) { Label(busy ? "正在验证" : "验证并保存", systemImage: "checkmark.circle") }
                     .disabled(busy || !hasChange).accessibilityIdentifier("network.folderEdit.save")
                     .buttonStyle(MediaDetailActionStyle(accent: appearance.accent))
-                Button("取消", action: cancel).accessibilityIdentifier("network.folderEdit.cancel")
-                    .buttonStyle(NetworkTVCompactStyle())
                 #endif
                 if let note {
                     Text(networkText(note)).font(NetworkType.caption).foregroundStyle(.secondary)
@@ -1047,11 +1347,8 @@ private struct NetworkFolderEditorForm: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // Same placement as the app's other sheets, and visible without scrolling on iPad.
-            ToolbarItem(placement: .cancellationAction) {
-                Button("取消", action: cancel).accessibilityIdentifier("network.folderEdit.cancel")
-            }
             ToolbarItem(placement: .confirmationAction) {
-                Button(busy ? "正在验证" : "保存", action: save)
+                MediaNavigationActionButton(Text(busy ? "正在验证" : "保存"), systemImage: "checkmark", action: save)
                     .disabled(busy || !hasChange).accessibilityIdentifier("network.folderEdit.save")
             }
         }
@@ -1107,16 +1404,15 @@ private struct NetworkFolderSelectionView: View {
                         select(path); dismiss()
                     }, allowsRoot: library.fileStationAccount == nil, allowsParentNavigation: true,
                        selectionTitle: "使用此文件夹", selectionIdentifier: "network.folderBrowse.select",
-                       cancel: { dismiss() }, cancelIdentifier: "network.folderBrowse.cancel")
+                       cancel: { dismiss() }, cancelIdentifier: "network.folderBrowse.cancel", showsCancel: true)
                 } else {
-                    NetworkContentPage(title: "选择文件夹") {
+                    NetworkContentPage(title: "选择文件夹",
+                        dismissal: NetworkPageDismissal(identifier: "network.folderBrowse.cancel", action: { dismiss() })) {
                         if let failure { Text(failure).foregroundStyle(.red) }
                         else { ProgressView("正在读取目录") }
                     }
                 }
-            }.toolbar { ToolbarItem(placement: .cancellationAction) {
-                Button("取消") { dismiss() }.accessibilityIdentifier("network.folderBrowse.cancel")
-            } }
+            }
             .task {
                 do { browser = try model.folderBrowser(for: library, path: path) }
                 catch { failure = networkMessage(error) }
@@ -1125,21 +1421,41 @@ private struct NetworkFolderSelectionView: View {
     }
 }
 
-private struct NetworkLibraryFilesView: View {
+struct NetworkLibraryFilesView: View {
     let id: UUID
     @ObservedObject var model: NetworkLibrariesModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.networkAppearance) private var appearance
     @State private var retryTask: Task<Void, Never>?
+    @State private var editingConnection: NetworkStorageConnection?
     private var library: NetworkLibrary? { model.libraries.first { $0.id == id } }
     var body: some View {
         ZStack {
-            if let library { NetworkLibraryPosterWall(library: library, model: model) }
+            if let library {
+                NetworkLibraryPosterWall(library: library, model: model,
+                    updateConnection: { editingConnection = $0 })
+            }
             else {
                 NetworkLibraryAccessStatePage(phase: model.localRead.phase,
                     message: model.localRead.failureMessage, retry: retry, back: back)
             }
         }
         .onDisappear { retryTask?.cancel(); retryTask = nil }
+        #if os(tvOS)
+        .fullScreenCover(item: $editingConnection, onDismiss: exitReplacedLibrary) { connection in
+            connectionEditor(connection)
+                .onExitCommand { editingConnection = nil }
+        }
+        #else
+        .sheet(item: $editingConnection, onDismiss: exitReplacedLibrary, content: connectionEditor)
+        #endif
+    }
+    private func connectionEditor(_ connection: NetworkStorageConnection) -> some View {
+        NetworkConnectionEditor(model: model, connection: connection) {}
+            .environment(\.networkAppearance, appearance)
+    }
+    private func exitReplacedLibrary() {
+        if library == nil { dismiss() }
     }
     private func retry() {
         guard retryTask == nil, model.localRead.phase != .loading else { return }
@@ -1349,7 +1665,8 @@ private struct NetworkMediaCorrectionForm<Original: View>: View {
         #endif
     }
     var body: some View {
-        NetworkContentPage(title: "修改本机资料", backAction: { if !saving { cancel() } }) {
+        NetworkContentPage(title: "修改本机资料", backAction: { if !saving { cancel() } },
+            dismissal: NetworkPageDismissal(identifier: "network.correction.cancel", enabled: !saving, action: cancel)) {
             if let error {
                 NetworkContentSection {
                     Label { Text(error).fixedSize(horizontal: false, vertical: true) }
@@ -1413,9 +1730,6 @@ private struct NetworkMediaCorrectionForm<Original: View>: View {
             }
             NetworkContentSection(title: "原识别资料（保留）") { original }
         }
-        .toolbar { ToolbarItem(placement: .cancellationAction) {
-            Button("取消", action: cancel).disabled(saving).accessibilityIdentifier("network.correction.cancel")
-        } }
         #if os(iOS)
         .background { appearance.background.ignoresSafeArea() }
         #endif
@@ -1517,6 +1831,7 @@ private struct NetworkSourceAddView: View {
     var showsSavedConnections = true
     var onAdded: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.networkAppearance) private var appearance
     @State private var reusing: NetworkSavedSource?
     @State private var choosingNAS = false
     @State private var addedFromSheet = false
@@ -1524,7 +1839,8 @@ private struct NetworkSourceAddView: View {
         let savedConnections = showsSavedConnections ? model.savedWebDAVConnections : []
         NavigationStack {
             NetworkSourceAddPage(showsSavedConnections: showsSavedConnections,
-                hasSavedConnections: (showsSavedConnections && model.nas != nil) || !savedConnections.isEmpty) {
+                hasSavedConnections: (showsSavedConnections && model.nas != nil) || !savedConnections.isEmpty,
+                dismissal: NetworkPageDismissal(identifier: "network.source.cancel", action: { dismiss() })) {
                     if showsSavedConnections, let nas = model.nas {
                         Button { choosingNAS = true } label: { NetworkActionLabel(title: nas.name, symbol: "externaldrive.fill", subtitle: "当前 NAS · 选择媒体文件夹", semanticText: true) }
                             .accessibilityIdentifier("network.source.savedNAS")
@@ -1543,16 +1859,35 @@ private struct NetworkSourceAddView: View {
                     NavigationLink { NetworkLibraryAddView(model: model, family: .smb, didAdd: { onAdded(); dismiss() }) } label: {
                         NetworkNewSMBLabel()
                     }.accessibilityIdentifier("network.protocol.smb")
-            }.toolbar { ToolbarItem(placement: .cancellationAction) {
-                Button("取消") { dismiss() }.accessibilityIdentifier("network.source.cancel")
-            } }
+                    if SFTPTransportRegistry.isConfigured {
+                        NavigationLink { NetworkLibraryAddView(model: model, family: .sftp, didAdd: { onAdded(); dismiss() }) } label: {
+                            NetworkNewSFTPLabel()
+                        }.accessibilityIdentifier("network.protocol.sftp")
+                    }
+            }
         }
+        #if os(tvOS)
+        .onExitCommand { dismiss() }
+        .fullScreenCover(isPresented: $choosingNAS, onDismiss: finishAdding) {
+            NetworkExistingConnectionView(model: model, library: nil, onAdded: { addedFromSheet = true })
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { choosingNAS = false }
+        }
+        .fullScreenCover(item: $reusing, onDismiss: finishAdding) {
+            NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection, onAdded: { addedFromSheet = true })
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { reusing = nil }
+        }
+        #else
         .sheet(isPresented: $choosingNAS, onDismiss: finishAdding) {
             NetworkExistingConnectionView(model: model, library: nil, onAdded: { addedFromSheet = true })
+                .environment(\.networkAppearance, appearance)
         }
         .sheet(item: $reusing, onDismiss: finishAdding) {
             NetworkExistingConnectionView(model: model, library: $0.library, connection: $0.connection, onAdded: { addedFromSheet = true })
+                .environment(\.networkAppearance, appearance)
         }
+        #endif
     }
     private func finishAdding() { if addedFromSheet { onAdded(); dismiss() } }
 }
@@ -1571,14 +1906,22 @@ private struct NetworkNewSMBLabel: View {
     }
 }
 
+private struct NetworkNewSFTPLabel: View {
+    var body: some View {
+        NetworkActionLabel(title: "添加 SFTP", symbol: "lock.shield",
+            subtitle: "SFTP · 通过 SSH 只读浏览目录并流式播放", semanticText: true)
+    }
+}
+
 /// Which connection form a new source starts from; a saved address decides after that.
 private enum NetworkStorageFamily {
-    case webDAV, ftp, smb
+    case webDAV, ftp, smb, sftp
     var defaultName: String {
         switch self {
         case .webDAV: return "我的 WebDAV"
         case .ftp: return "我的 FTP"
         case .smb: return "我的 SMB"
+        case .sftp: return "我的 SFTP"
         }
     }
     var addTitle: String {
@@ -1586,6 +1929,7 @@ private enum NetworkStorageFamily {
         case .webDAV: return "添加 WebDAV"
         case .ftp: return "添加 FTP / FTPS"
         case .smb: return "添加 SMB"
+        case .sftp: return "添加 SFTP"
         }
     }
     var defaultScheme: WebDAVConnectionFields.Scheme {
@@ -1593,18 +1937,21 @@ private enum NetworkStorageFamily {
         case .webDAV: return .https
         case .ftp: return .ftpes
         case .smb: return .smb
+        case .sftp: return .sftp
         }
     }
 }
 
 private func networkDefaultConnectionName(_ scope: WebDAVScope) -> String {
     if scope.isSMB { return networkL("我的 SMB") }
+    if scope.isSFTP { return networkL("我的 SFTP") }
     return networkL(scope.ftpSecurity == nil ? "我的 WebDAV" : "我的 FTP")
 }
 
 private func networkStorageKind(_ address: String) -> String {
     let scope = try? WebDAVScope(storageAddress: address)
     if scope?.isSMB == true { return "SMB" }
+    if scope?.isSFTP == true { return "SFTP" }
     switch scope?.ftpSecurity {
     case .none: return "WebDAV"
     case .plainFTP: return "FTP"
@@ -1619,6 +1966,7 @@ private func networkPortPlaceholder(_ scheme: WebDAVConnectionFields.Scheme) -> 
     case .ftps: return networkL("990（留空使用默认）")
     case .ftpes, .ftp: return networkL("21（留空使用默认）")
     case .smb: return networkL("445（留空使用默认）")
+    case .sftp: return networkL("22（留空使用默认）")
     }
 }
 
@@ -1632,10 +1980,11 @@ private struct NetworkNewWebDAVLabel: View {
 private struct NetworkSourceAddPage<Saved: View, NewConnection: View>: View {
     let showsSavedConnections: Bool
     let hasSavedConnections: Bool
+    var dismissal: NetworkPageDismissal? = nil
     @ViewBuilder let saved: Saved
     @ViewBuilder let newConnection: NewConnection
     var body: some View {
-        NetworkContentPage(title: showsSavedConnections ? "添加媒体文件夹" : "添加存储连接") {
+        NetworkContentPage(title: showsSavedConnections ? "添加媒体文件夹" : "添加存储连接", dismissal: dismissal) {
             if showsSavedConnections && hasSavedConnections {
                 NetworkContentSection(title: "已有连接") { NetworkGroupedRows { saved } }
             }
@@ -1664,6 +2013,7 @@ struct OfflineSourceAddScene: View {
             Button {} label: { NetworkNewWebDAVLabel() }
             Button {} label: { NetworkNewFTPLabel() }
             Button {} label: { NetworkNewSMBLabel() }
+            Button {} label: { NetworkNewSFTPLabel() }
         }
         .safeAreaInset(edge: .bottom) {
             Text("离线界面测试 · 合成添加页").font(.caption2).dynamicTypeSize(.large)
@@ -1692,6 +2042,7 @@ private struct NetworkWebDAVConnectionForm: View {
     /// content on the first keystroke and a prefilled field would look like an append.
     var passwordSaved = false
     var secondaryAction: (() -> Void)? = nil
+    var dismissal: NetworkPageDismissal? = nil
     let submit: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.networkAppearance) private var appearance
@@ -1710,10 +2061,10 @@ private struct NetworkWebDAVConnectionForm: View {
         true
         #endif
     }
-    private enum Field: Hashable { case name, host, port, username, password, path }
+    private enum Field: Hashable { case name, host, port, username, password, passwordVisibility, changePassword, cancelPasswordChange, path }
     @FocusState private var field: Field?
     var body: some View {
-        NetworkContentPage(title: title, subtitle: subtitle) {
+        NetworkContentPage(title: title, subtitle: subtitle, dismissal: dismissal) {
             if let error {
                 NetworkContentSection {
                     Label { Text(error).fixedSize(horizontal: false, vertical: true) }
@@ -1726,12 +2077,12 @@ private struct NetworkWebDAVConnectionForm: View {
                     ProgressView(networkText(busyLabel)).accessibilityIdentifier(prefix + ".progress")
                 }
             }
-            NetworkContentSection(title: "连接信息") {
+            NetworkContentSection(title: "连接信息", eagerlyLoadsControls: true) {
                 inputRow("名称") {
-                    TextField(networkText(fields.scheme == .smb ? NetworkStorageFamily.smb.defaultName : fields.scheme.isFTP ? NetworkStorageFamily.ftp.defaultName : NetworkStorageFamily.webDAV.defaultName), text: $name).focused($field, equals: .name)
+                    TextField(networkText(fields.scheme == .smb ? NetworkStorageFamily.smb.defaultName : fields.scheme == .sftp ? NetworkStorageFamily.sftp.defaultName : fields.scheme.isFTP ? NetworkStorageFamily.ftp.defaultName : NetworkStorageFamily.webDAV.defaultName), text: $name).focused($field, equals: .name)
                         .submitLabel(.next).onSubmit { field = .host }.accessibilityLabel("名称").accessibilityIdentifier(prefix + ".name")
                 }
-                if fields.scheme != .smb {
+                if fields.scheme != .smb && fields.scheme != .sftp {
                 inputRow("协议") {
                     Picker("协议", selection: $fields.scheme) {
                         if fields.scheme.isFTP {
@@ -1751,11 +2102,17 @@ private struct NetworkWebDAVConnectionForm: View {
                 }
                 inputRow("端口") {
                     TextField(networkPortPlaceholder(fields.scheme), text: $fields.port).keyboardType(.numbersAndPunctuation)
-                        .focused($field, equals: .port).submitLabel(.next).onSubmit { field = .username }.accessibilityLabel("端口").accessibilityIdentifier(prefix + ".port").accessibilityHint(fields.scheme == .smb ? "可留空，SMB 默认使用 445。" : fields.scheme.isFTP ? "可留空，FTP 和 FTPS 默认使用 21，隐式 FTPS 默认使用 990。" : "可留空，HTTPS 默认使用 443，HTTP 默认使用 80。")
+                        .focused($field, equals: .port).submitLabel(.next).onSubmit { field = .username }.accessibilityLabel("端口").accessibilityIdentifier(prefix + ".port").accessibilityHint(fields.scheme == .smb ? "可留空，SMB 默认使用 445。" : fields.scheme == .sftp ? "可留空，SFTP 默认使用 22。" : fields.scheme.isFTP ? "可留空，FTP 和 FTPS 默认使用 21，隐式 FTPS 默认使用 990。" : "可留空，HTTPS 默认使用 443，HTTP 默认使用 80。")
                 }
                 inputRow("用户名") {
                     TextField("用户名", text: $username).autocorrectionDisabled().textInputAutocapitalization(.never).textContentType(contentTypesEnabled ? .username : nil)
                         .focused($field, equals: .username).submitLabel(.next).onSubmit { field = .password }.accessibilityLabel("用户名").accessibilityIdentifier(prefix + ".username")
+                        #if os(tvOS)
+                        .onMoveCommand { direction in
+                            if direction == .down { field = passwordSaved && !replacingPassword ? .changePassword : .password }
+                            if direction == .up { field = .port }
+                        }
+                        #endif
                 }
                 inputRow("密码") {
                     if passwordSaved && !replacingPassword {
@@ -1768,21 +2125,35 @@ private struct NetworkWebDAVConnectionForm: View {
                         }.autocorrectionDisabled().textInputAutocapitalization(.never).textContentType(contentTypesEnabled ? .password : nil)
                             .focused($field, equals: .password).submitLabel(.next).onSubmit { field = .path }
                             .accessibilityLabel("密码").accessibilityIdentifier(prefix + ".password").privacySensitive()
-                        Button {
-                            passwordTrace("toggle.before")
-                            passwordVisible.toggle()
-                            passwordTrace("toggle.after")
-                        } label: {
+                            #if os(tvOS)
+                            .onMoveCommand { passwordMove($0, fromEye: false) }
+                            #endif
+                        Button(action: togglePassword) {
                             Image(systemName: passwordVisible ? "eye.slash" : "eye")
-                                .frame(width: 44, height: 24)
+                                #if os(tvOS)
+                                .frame(width: 76, height: 64)
+                                #else
+                                .frame(width: 44, height: 44)
+                                #endif
                         }
                         .accessibilityLabel(Text(passwordVisible ? "隐藏密码" : "显示密码"))
                         .accessibilityIdentifier(prefix + ".togglePassword")
                         .buttonStyle(NetworkPasswordVisibilityStyle())
+                        #if os(tvOS)
+                        .focused($field, equals: .passwordVisibility)
+                        .onMoveCommand { passwordMove($0, fromEye: true) }
+                        #endif
                         if passwordSaved {
                             Button("取消") { cancelPasswordChange() }
                                 .accessibilityIdentifier(prefix + ".cancelPasswordChange")
                                 .buttonStyle(NetworkPasswordVisibilityStyle())
+                                #if os(tvOS)
+                                .focused($field, equals: .cancelPasswordChange)
+                                .onMoveCommand { direction in
+                                    if direction == .left { field = .passwordVisibility }
+                                    if direction == .down { field = .path }
+                                }
+                                #endif
                         }
                     }
                     }
@@ -1797,7 +2168,8 @@ private struct NetworkWebDAVConnectionForm: View {
                 if fields.scheme == .http { Text("HTTP 不加密传输；服务支持时建议选择 HTTPS。").font(NetworkType.caption).foregroundStyle(.secondary) }
                 if fields.scheme == .ftp { Text("FTP 不加密传输，账号、密码和文件内容都可能被同一网络中的设备读取，只建议在可信的局域网使用。").font(NetworkType.caption).foregroundStyle(.secondary) }
                 if fields.scheme == .smb { Text("路径可留空，连接后选择共享和文件夹。SMB 无法确认服务器身份，只建议在局域网或 VPN 中使用。").font(NetworkType.caption).foregroundStyle(.secondary) }
-                if fields.scheme == .ftpes || fields.scheme == .ftps { Text("FTPS 要求证书与地址匹配，自签名证书或用 IP 连接会被拒绝。").font(NetworkType.caption).foregroundStyle(.secondary) }
+                if fields.scheme == .sftp { Text("首次连接会显示服务器 SSH 指纹；确认后仅以只读方式浏览目录和流式读取视频。").font(NetworkType.caption).foregroundStyle(.secondary) }
+                if fields.scheme == .ftpes || fields.scheme == .ftps { Text("FTPS 会校验服务器 TLS 证书；若已在同机信任同一主机和端口的自签名证书，将自动沿用该证书锚点。").font(NetworkType.caption).foregroundStyle(.secondary) }
                 Text("只读取你选择的目录，不会改写服务器文件。").font(NetworkType.caption).foregroundStyle(.secondary)
                 if let note { Text(networkText(note)).font(NetworkType.caption).foregroundStyle(.secondary) }
                 NetworkConnectionFormActions(actionLabel: actionLabel, busyLabel: busyLabel, prefix: prefix,
@@ -1828,8 +2200,40 @@ private struct NetworkWebDAVConnectionForm: View {
             Button("更改") { beginPasswordChange() }
                 .accessibilityLabel("更改密码").accessibilityIdentifier(prefix + ".changePassword")
                 .buttonStyle(NetworkPasswordVisibilityStyle())
+                #if os(tvOS)
+                .focused($field, equals: .changePassword)
+                #endif
         }
     }
+    private func togglePassword() {
+        passwordTrace("toggle.before")
+        #if os(iOS)
+        let restoreKeyboard = field == .password
+        #endif
+        passwordVisible.toggle()
+        #if os(iOS)
+        if restoreKeyboard {
+            let visible = passwordVisible
+            Task { @MainActor in
+                guard passwordVisible == visible, field == nil || field == .password, !busy else { return }
+                field = .password
+            }
+        }
+        #endif
+        passwordTrace("toggle.after")
+    }
+    #if os(tvOS)
+    private func passwordMove(_ direction: MoveCommandDirection, fromEye: Bool) {
+        switch direction {
+        case .down: field = .path
+        case .up: field = .username
+        case .right where !fromEye: field = .passwordVisibility
+        case .right where passwordSaved: field = .cancelPasswordChange
+        case .left where fromEye: field = .password
+        default: break
+        }
+    }
+    #endif
     private func beginPasswordChange() {
         savedPasswordSnapshot = password
         password = ""
@@ -1842,7 +2246,11 @@ private struct NetworkWebDAVConnectionForm: View {
         savedPasswordSnapshot = nil
         passwordVisible = false
         replacingPassword = false
+        #if os(tvOS)
+        Task { @MainActor in field = .changePassword }
+        #else
         field = nil
+        #endif
     }
     private func passwordTrace(_ event: String) {
         #if DEBUG && os(iOS)
@@ -1892,7 +2300,7 @@ private struct NetworkPasswordVisibilityStyle: ButtonStyle {
     #endif
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.foregroundStyle(appearance.accent)
-            .contentShape(Rectangle().inset(by: -10))
+            .contentShape(Rectangle())
             #if os(tvOS)
             .background(focused ? appearance.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? appearance.accent : .clear, lineWidth: 2))
@@ -1974,18 +2382,19 @@ public struct OfflineWebDAVFormScene: View {
         }
         .background { appearance.background.ignoresSafeArea() }
         .environment(\.networkAppearance, appearance)
-        .toolbar { ToolbarItem(placement: .cancellationAction) {
-            Button("取消") { password = ""; error = nil; message = "已取消本次离线草稿，未更改保存的连接。" }
-                .accessibilityIdentifier("offline.connection.cancel")
-        } }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }
+    private var dismissal: NetworkPageDismissal {
+        NetworkPageDismissal(identifier: "offline.connection.cancel") {
+            password = ""; error = nil; message = "已取消本次离线草稿，未更改保存的连接。"
+        }
+    }
     private var form: some View {
         Group {
             if configuration.scenario == .connectionActions {
-                NetworkContentPage(title: "连接操作", subtitle: "离线界面测试 · 合成连接") {
+                NetworkContentPage(title: "连接操作", subtitle: "离线界面测试 · 合成连接", dismissal: dismissal) {
                     NetworkContentSection {
                         NetworkConnectionFormActions(actionLabel: "连接并选择文件夹", busyLabel: "正在读取目录", prefix: "offline.connection",
                             busy: false, enabled: true, secondaryAction: { message = "离线预览：未写入任何连接。" }, submit: validate)
@@ -1999,10 +2408,17 @@ public struct OfflineWebDAVFormScene: View {
                     prefix: "offline.connection", note: message ?? "离线预览：不读取已保存账号，不连接服务器。",
                     busy: configuration.scenario == .connectionBusy, error: error,
                     passwordSaved: editing && configuration.passwordProbe.isPrefilled && configuration.passwordProbe.cell == nil,
-                    secondaryAction: editing ? nil : { message = "离线预览：未写入任何连接。" }, submit: validate)
+                    secondaryAction: editing ? nil : { message = "离线预览：未写入任何连接。" },
+                    dismissal: dismissal, submit: validate)
                     #if os(iOS)
                     .enableOfflinePasswordDiagnostics(configuration.passwordProbe)
                     #endif
+                    .overlay(alignment: .bottom) {
+                        if message == "已取消本次离线草稿，未更改保存的连接。" {
+                            Text("离线草稿已取消").accessibilityIdentifier("offline.connection.cancelled")
+                                .padding(8).background(.regularMaterial, in: Capsule())
+                        }
+                    }
             }
         }
     }
@@ -2012,6 +2428,45 @@ public struct OfflineWebDAVFormScene: View {
     }
 }
 #endif
+
+private struct SFTPHostKeyTrustPrompt: Identifiable {
+    let id = UUID()
+    let endpoint: SFTPEndpoint
+    let fingerprint: String
+    let openSSHKey: String
+    let retry: () -> Void
+}
+
+private extension View {
+    func networkSFTPHostKeyAlert(
+        prompt: Binding<SFTPHostKeyTrustPrompt?>,
+        errorMessage: Binding<String?>
+    ) -> some View {
+        alert(
+            "确认信任 SFTP 服务器指纹？",
+            isPresented: Binding(
+                get: { prompt.wrappedValue != nil },
+                set: { if !$0 { prompt.wrappedValue = nil } }
+            ),
+            presenting: prompt.wrappedValue
+        ) { current in
+            Button("信任并继续") {
+                prompt.wrappedValue = nil
+                do {
+                    try SFTPTransportRegistry.trustHostKey(current.openSSHKey, for: current.endpoint)
+                    current.retry()
+                } catch {
+                    errorMessage.wrappedValue = networkMessage(error)
+                }
+            }
+            Button("取消", role: .cancel) {
+                prompt.wrappedValue = nil
+            }
+        } message: { current in
+            Text("服务器 \(current.endpoint.host):\(current.endpoint.port) 的 SSH 主机指纹为：\n\(current.fingerprint)\n确认无误后将保存在本机，后续连接若密钥变化会立即拦截。")
+        }
+    }
+}
 
 private struct NetworkLibraryAddView: View {
     @ObservedObject var model: NetworkLibrariesModel
@@ -2027,6 +2482,7 @@ private struct NetworkLibraryAddView: View {
     @State private var error: String?
     @State private var connecting = false
     @State private var connectionTask: Task<Void, Never>?
+    @State private var hostKeyPrompt: SFTPHostKeyTrustPrompt?
     private struct Connection { let scope: WebDAVScope; let credential: WebDAVCredential; let client: any ReadOnlyDirectorySource; let entries: [RemoteMediaEntry] }
     var body: some View {
         Group {
@@ -2042,7 +2498,6 @@ private struct NetworkLibraryAddView: View {
             if let connection { folderPicker(connection) } else { connectionForm }
             #endif
         }
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel).disabled(folderSaving).accessibilityIdentifier("network.add.cancel") } }
         .interactiveDismissDisabled(folderSaving)
         .onAppear {
             // Only the first appearance; returning from the folder picker keeps what was typed.
@@ -2051,6 +2506,7 @@ private struct NetworkLibraryAddView: View {
             fields.scheme = family.defaultScheme
         }
         .onDisappear { connectionTask?.cancel() }
+        .networkSFTPHostKeyAlert(prompt: $hostKeyPrompt, errorMessage: $error)
     }
     private func cancel() {
         guard !folderSaving else { return }
@@ -2068,12 +2524,14 @@ private struct NetworkLibraryAddView: View {
                 try await model.add(name: name, scope: connection.scope, root: path, credential: connection.credential)
                 password = ""; didAdd()
             }, onSavingChanged: { folderSaving = $0 },
-            cancel: cancel, cancelIdentifier: "network.add.cancel", showsCancel: pushed)
+            cancel: cancel, cancelIdentifier: "network.add.cancel", showsCancel: true, usesNativeBack: pushed)
     }
     private var connectionForm: some View {
         NetworkWebDAVConnectionForm(name: $name, fields: $fields, username: $username, password: $password,
             title: networkText(family.addTitle), busy: connecting, error: error,
-            secondaryAction: { connect(saveOnly: true) }, submit: { connect() })
+            secondaryAction: { connect(saveOnly: true) },
+            dismissal: NetworkPageDismissal(identifier: "network.add.cancel", enabled: !folderSaving, action: cancel),
+            submit: { connect() })
     }
     private func connect(saveOnly: Bool = false) {
         error = nil; connecting = true
@@ -2090,6 +2548,20 @@ private struct NetworkLibraryAddView: View {
                     password = ""; didAdd()
                 } else { connection = Connection(scope: scope, credential: credential, client: client, entries: entries) }
             } catch is CancellationError { }
+            catch let sftpError as SFTPError {
+                if case .hostKeyUntrusted(let fingerprint, let openSSHKey) = sftpError,
+                   let scope = try? fields.scope(),
+                   let host = scope.baseURL.host {
+                    hostKeyPrompt = SFTPHostKeyTrustPrompt(
+                        endpoint: SFTPEndpoint(host: host, port: scope.baseURL.port ?? 22),
+                        fingerprint: fingerprint,
+                        openSSHKey: openSSHKey,
+                        retry: { connect(saveOnly: saveOnly) }
+                    )
+                } else {
+                    self.error = networkMessage(sftpError)
+                }
+            }
             catch { self.error = networkMessage(error) }
         }
     }
@@ -2099,29 +2571,96 @@ private struct NetworkConnectionDetails: View {
     @ObservedObject var model: NetworkLibrariesModel
     let connection: NetworkStorageConnection
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.networkAppearance) private var appearance
     @State private var editing = false
     @State private var adding = false
     @State private var updated = false
     @State private var editingFolder: NetworkLibrary?
+    @State private var confirmingRemoval = false
+    @State private var removalIDs: Set<UUID> = []
+    @State private var deleting = false
+    @State private var failure: String?
+    private var folders: [NetworkLibrary] { model.libraries.filter { $0.connectionID == connection.id } }
     var body: some View {
-        let folders = model.libraries.filter { $0.connectionID == connection.id }
-        NavigationStack {
-            NetworkConnectionDetailsPage(name: connection.name, kind: networkStorageKind(connection.address), hasFolders: !folders.isEmpty,
-                edit: { editing = true }, add: { adding = true }) {
-                ForEach(folders) { library in
-                    Button { editingFolder = library } label: {
-                        NetworkMediaFolderLabel(name: library.name, path: library.folderPath, source: connection.name + " · " + networkStorageKind(connection.address))
-                    }.accessibilityIdentifier("network.connection.editFolder")
+        presentation
+            .interactiveDismissDisabled(deleting)
+            .alert("删除连接“\(connection.name)”？", isPresented: $confirmingRemoval, presenting: removalIDs) { ids in
+                Button("删除连接", role: .destructive) { delete(ids) }
+                    .accessibilityIdentifier("network.connection.delete.confirm")
+                Button("取消", role: .cancel) {}
+            } message: { ids in
+                if ids.isEmpty {
+                    Text("从本机删除此连接和登录信息。NAS 上的文件不受影响。")
+                } else {
+                    Text("此连接、登录信息及关联的 \(ids.count) 个媒体库会从本机删除。NAS 上的文件不受影响。")
                 }
-            }.toolbar { ToolbarItem(placement: .cancellationAction) {
-                Button("完成") { dismiss() }.accessibilityIdentifier("network.connection.done")
-            } }
+            }
+    }
+    private var detailsPage: some View {
+        NetworkConnectionDetailsPage(name: connection.name, kind: networkStorageKind(connection.address),
+            hasFolders: !folders.isEmpty,
+            dismissal: NetworkPageDismissal(title: "完成", identifier: "network.connection.done", enabled: !deleting, action: { dismiss() }),
+            edit: { editing = true }, add: { adding = true },
+            canDelete: !deleting && model.scanning == nil, failure: failure,
+            delete: {
+                removalIDs = Set(folders.map(\.id))
+                confirmingRemoval = true
+            }) {
+            ForEach(folders) { library in
+                Button { editingFolder = library } label: {
+                    NetworkMediaFolderLabel(name: library.name, path: library.folderPath, source: connection.name + " · " + networkStorageKind(connection.address))
+                }.accessibilityIdentifier("network.connection.editFolder")
+            }
         }
+        .accessibilityIdentifier("network.connection.details")
+        .disabled(deleting)
+    }
+    @ViewBuilder private var presentation: some View {
+        #if os(tvOS)
+        detailsPage
+        .fullScreenCover(isPresented: $editing, onDismiss: { if updated { dismiss() } }) {
+            NetworkConnectionEditor(model: model, connection: connection) { updated = true }
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { editing = false }
+        }
+        .fullScreenCover(isPresented: $adding) {
+            NetworkExistingConnectionView(model: model, library: nil, connection: connection)
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { adding = false }
+        }
+        .fullScreenCover(item: $editingFolder) { library in
+            NetworkLibraryFolderEditor(library: library, model: model) {}
+                .environment(\.networkAppearance, appearance)
+                .onExitCommand { editingFolder = nil }
+        }
+        #else
+        NavigationStack { detailsPage }
         .sheet(isPresented: $editing, onDismiss: { if updated { dismiss() } }) {
             NetworkConnectionEditor(model: model, connection: connection) { updated = true }
         }
         .sheet(isPresented: $adding) { NetworkExistingConnectionView(model: model, library: nil, connection: connection) }
         .sheet(item: $editingFolder) { NetworkLibraryFolderEditor(library: $0, model: model) {} }
+        #endif
+    }
+    private func delete(_ libraryIDs: Set<UUID>) {
+        deleting = true
+        failure = nil
+        Task {
+            defer { deleting = false }
+            do {
+                try await model.removeConnection(connection, libraryIDs: libraryIDs)
+                dismiss()
+            } catch NetworkMediaError.staleCorrection {
+                await model.refresh()
+                if model.connections.contains(connection) {
+                    failure = networkL("关联媒体库已变更，请重新核对后再删除。")
+                } else {
+                    dismiss()
+                }
+            } catch {
+                failure = networkMessage(error)
+            }
+        }
     }
 }
 
@@ -2129,17 +2668,50 @@ private struct NetworkConnectionDetailsPage<Folders: View>: View {
     let name: String
     var kind = "WebDAV"
     let hasFolders: Bool
+    var dismissal: NetworkPageDismissal? = nil
     let edit: () -> Void
     let add: () -> Void
+    var canDelete = true
+    var failure: String? = nil
+    var delete: (() -> Void)? = nil
     @ViewBuilder let folders: Folders
+    #if os(tvOS)
+    @FocusState private var editFocused: Bool
+    @Namespace private var detailsFocus
+    @Environment(\.resetFocus) private var resetFocus
+    @State private var requestedInitialFocus = false
+    #endif
+
     var body: some View {
-        NetworkContentPage(title: name) {
+        #if os(tvOS)
+        content
+            .focusScope(detailsFocus)
+            .defaultFocus($editFocused, true, priority: .userInitiated)
+            .task {
+                guard !requestedInitialFocus else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                requestedInitialFocus = true
+                resetFocus(in: detailsFocus)
+            }
+        #else
+        content
+        #endif
+    }
+
+    private var content: some View {
+        NetworkContentPage(title: name, dismissal: dismissal) {
             NetworkContentSection(title: "连接设置") {
                 NetworkGroupedRows {
                     Button(action: edit) {
                         NetworkActionLabel(title: "编辑连接", symbol: "slider.horizontal.3",
                             subtitle: networkL("\(kind) · 名称、协议、地址与账号"), semanticText: true)
-                    }.accessibilityIdentifier("network.connection.edit")
+                    }
+                    #if os(tvOS)
+                    .focused($editFocused)
+                    .prefersDefaultFocus(true, in: detailsFocus)
+                    #endif
+                    .accessibilityIdentifier("network.connection.edit")
                 }
             }
             NetworkContentSection(title: "媒体文件夹") {
@@ -2161,11 +2733,76 @@ private struct NetworkConnectionDetailsPage<Folders: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if let delete {
+                NetworkContentSection {
+                    if let failure { NetworkLibraryNoticeContent(message: failure) }
+                    Button(role: .destructive, action: delete) {
+                        Label("删除连接", systemImage: "trash").foregroundStyle(.red)
+                    }
+                    .disabled(!canDelete)
+                    .accessibilityIdentifier("network.connection.delete")
+                    #if os(tvOS)
+                    .buttonStyle(NetworkTVCompactStyle())
+                    #endif
+                }
+            }
         }
     }
 }
 
 #if DEBUG
+struct OfflineConnectionRemovalScene: View {
+    var hasLinkedLibraries = false
+    @StateObject private var model = NetworkLibrariesModel(tmdbDefaults: nil, store: NetworkLibraryStore(
+        directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+    @State private var ready = false
+    @State private var adding = false
+    @FocusState private var addFocused: Bool
+
+    var body: some View {
+        NetworkContentPage(title: "存储与媒体") {
+            if ready {
+                NetworkContentSection {
+                    Button("添加媒体文件夹") { adding = true }
+                        .focused($addFocused)
+                        .accessibilityIdentifier("offline.connectionRemoval.add")
+                    NavigationLink("连接管理") {
+                        NetworkConnectionsView(model: model, nas: nil, services: nil, destinations: nil)
+                    }.accessibilityIdentifier("offline.connectionRemoval.manage")
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $adding) {
+            NetworkSourceAddView(model: model)
+        }
+        .task {
+            guard !ready else { return }
+            let scope = try! WebDAVScope(address: "http://127.0.0.1:1/")
+            let target = NetworkStorageConnection(name: "我的 WebDAV", scope: scope)
+            let other = NetworkStorageConnection(name: "另一连接", scope: scope)
+            try? await model.store.addConnection(target)
+            try? await model.store.addConnection(other)
+            if hasLinkedLibraries {
+                await addLibrary("电影样本", path: "Movies", scope: scope, connection: target)
+                await addLibrary("剧集样本", path: "Series", scope: scope, connection: target)
+                await addLibrary("保留样本", path: "Other", scope: scope, connection: other)
+            }
+            await model.refresh()
+            ready = true
+            await Task.yield()
+            addFocused = true
+        }
+    }
+    private func addLibrary(_ name: String, path: String, scope: WebDAVScope, connection: NetworkStorageConnection) async {
+        let root = try! DAVPath(path)
+        var library = NetworkLibrary(name: name, scope: scope, root: root, connectionID: connection.id)
+        library.files = [RemoteMediaEntry(path: try! root.appendingLiteralName("sample.mkv"), isDirectory: false, size: 42)]
+        library.lastCompletedScan = Date(timeIntervalSince1970: 1)
+        library.artworkScanVersion = 5
+        try? await model.store.add(library)
+    }
+}
+
 struct OfflineConnectionDetailsScene: View {
     let configuration: OfflineUIConfiguration
     private var long: Bool { configuration.scenario == .connectionDetailLong }
@@ -2205,11 +2842,12 @@ private struct NetworkConnectionEditor: View {
     private let hasSavedPassword: Bool
     @State private var failure: String?
     @State private var task: Task<Void, Never>?
+    @State private var hostKeyPrompt: SFTPHostKeyTrustPrompt?
     init(model: NetworkLibrariesModel, connection: NetworkStorageConnection, onSaved: @escaping () -> Void) {
         self.model = model; self.connection = connection; self.onSaved = onSaved
         _name = State(initialValue: connection.name)
         _fields = State(initialValue: (try? WebDAVConnectionFields(scope: WebDAVScope(storageAddress: connection.address))) ?? WebDAVConnectionFields())
-        let credential = try? NetworkCredentialVault.load(connection)
+        let credential = model.credentialForEditor(connection)
         _username = State(initialValue: credential?.username ?? "")
         _password = State(initialValue: credential?.password ?? "")
         hasSavedPassword = !(credential?.password ?? "").isEmpty
@@ -2217,22 +2855,40 @@ private struct NetworkConnectionEditor: View {
     var body: some View {
         NavigationStack {
             NetworkWebDAVConnectionForm(name: $name, fields: $fields, username: $username, password: $password,
-                title: fields.scheme == .smb ? networkL("编辑 SMB") : fields.scheme.isFTP ? networkL("编辑 FTP") : networkL("编辑 WebDAV"), subtitle: networkL("连接设置"), actionLabel: networkL("验证并保存"), busyLabel: networkL("正在验证 · 已发现 \(model.discovered) 个视频"),
+                title: fields.scheme == .smb ? networkL("编辑 SMB") : fields.scheme == .sftp ? networkL("编辑 SFTP") : fields.scheme.isFTP ? networkL("编辑 FTP") : networkL("编辑 WebDAV"), subtitle: networkL("连接设置"), actionLabel: networkL("验证并保存"), busyLabel: networkL("正在验证 · 已发现 \(model.discovered) 个视频"),
                 prefix: "network.connectionEdit", note: "媒体文件夹保留各自的已选路径；路径栏用于添加文件夹时的起始位置。更换地址或账号会先验证并重建关联媒体库，失败或取消保留原配置。",
-                busy: task != nil, error: failure, passwordSaved: hasSavedPassword) {
-                    failure = nil
-                    task = Task { @MainActor in
-                        do {
-                            try await model.editConnection(connection, name: name, scope: fields.scope(), credential: WebDAVCredential(username: username, password: password))
-                            task = nil; password = ""; dismiss(); onSaved()
-                        } catch is CancellationError { task = nil }
-                        catch { failure = networkMessage(error); task = nil }
-                    }
+                busy: task != nil, error: failure, passwordSaved: hasSavedPassword,
+                dismissal: NetworkPageDismissal(identifier: "network.connectionEdit.cancel", action: { task?.cancel(); dismiss() })) {
+                    saveEditedConnection()
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { task?.cancel(); dismiss() }.accessibilityIdentifier("network.connectionEdit.cancel")
-                } }
         }.onDisappear { task?.cancel() }
+        .networkSFTPHostKeyAlert(prompt: $hostKeyPrompt, errorMessage: $failure)
+    }
+
+    private func saveEditedConnection() {
+        failure = nil
+        task = Task { @MainActor in
+            do {
+                try await model.editConnection(connection, name: name, scope: fields.scope(), credential: WebDAVCredential(username: username, password: password))
+                task = nil; password = ""; dismiss(); onSaved()
+            } catch is CancellationError { task = nil }
+            catch let sftpError as SFTPError {
+                task = nil
+                if case .hostKeyUntrusted(let fingerprint, let openSSHKey) = sftpError,
+                   let scope = try? fields.scope(),
+                   let host = scope.baseURL.host {
+                    hostKeyPrompt = SFTPHostKeyTrustPrompt(
+                        endpoint: SFTPEndpoint(host: host, port: scope.baseURL.port ?? 22),
+                        fingerprint: fingerprint,
+                        openSSHKey: openSSHKey,
+                        retry: { saveEditedConnection() }
+                    )
+                } else {
+                    failure = networkMessage(sftpError)
+                }
+            }
+            catch { failure = networkMessage(error); task = nil }
+        }
     }
 }
 
@@ -2273,7 +2929,7 @@ private struct NetworkExistingConnectionView: View {
                             onAdded(); dismiss()
                         }, allowsRoot: connection != nil || (library?.fileStationAccount == nil && library != nil),
                            allowsParentNavigation: connection != nil || (library?.fileStationAccount == nil && library != nil),
-                           onSavingChanged: { folderSaving = $0 }, cancel: cancel, cancelIdentifier: "network.existing.cancel")
+                           onSavingChanged: { folderSaving = $0 }, cancel: cancel, cancelIdentifier: "network.existing.cancel", showsCancel: true)
                     }
                 } else {
                     NetworkExistingConnectionStatusPage(sourceName: connection?.name ?? library?.name ?? model.nas?.name ?? networkL("存储连接"),
@@ -2281,9 +2937,6 @@ private struct NetworkExistingConnectionView: View {
                         error: error, retry: retryPreparation, cancel: cancel)
                 }
             }.modifier(NetworkPageStyle())
-                .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: cancel).disabled(folderSaving).accessibilityIdentifier("network.existing.cancel")
-                } }
                 .task(id: requested) { prepare(requested) }
         }.interactiveDismissDisabled(folderSaving)
     }
@@ -2331,7 +2984,8 @@ private struct NetworkExistingConnectionStatusPage: View {
     let retry: () -> Void
     let cancel: () -> Void
     var body: some View {
-        NetworkContentPage(title: "选择媒体文件夹", backAction: cancel) {
+        NetworkContentPage(title: "选择媒体文件夹", backAction: cancel,
+            dismissal: NetworkPageDismissal(identifier: "network.existing.cancel", action: cancel)) {
             NetworkContentSection(title: "已有连接") {
                 NetworkActionLabel(title: sourceName, symbol: "externaldrive.badge.wifi",
                     subtitle: sourceKind, semanticText: true, showsDisclosure: false)
@@ -2434,6 +3088,7 @@ private struct NetworkFolderPicker: View {
     var cancel: (() -> Void)? = nil
     var cancelIdentifier = "network.folder.cancel"
     var showsCancel = false
+    var usesNativeBack = false
     @State private var entries: [RemoteMediaEntry] = []
     @State private var loaded = false
     @State private var saving = false
@@ -2481,7 +3136,8 @@ private struct NetworkFolderPicker: View {
         // A pushed level only moves down; going up is the system back of this page.
         AnyView(NetworkFolderPicker(path: path, client: client, select: select, allowsRoot: allowsRoot,
             selectionTitle: selectionTitle, selectionIdentifier: selectionIdentifier,
-            onSavingChanged: onSavingChanged, cancel: cancel, cancelIdentifier: cancelIdentifier, showsCancel: true))
+            onSavingChanged: onSavingChanged, cancel: cancel, cancelIdentifier: cancelIdentifier,
+            showsCancel: true, usesNativeBack: true))
     }
     #endif
     private func chooseCurrent() {
@@ -2501,14 +3157,13 @@ private struct NetworkFolderPicker: View {
         let requested = request
         NetworkFolderPickerPage(directory: directory, entries: entries, loaded: loaded, saving: saving,
             listingError: listingError, selectionError: selectionError, allowsRoot: allowsRoot,
-            selectionTitle: selectionTitle, selectionIdentifier: selectionIdentifier, backTitle: backTitle,
-            focus: $folderFocus, back: back, retry: { if !saving { retry += 1 } },
+            selectionTitle: selectionTitle, selectionIdentifier: selectionIdentifier, backTitle: backTitle, usesNativeBack: usesNativeBack,
+            focus: $folderFocus, dismissal: showsCancel ? cancel.map {
+                NetworkPageDismissal(identifier: cancelIdentifier, enabled: !saving, action: $0)
+            } : nil, back: back, retry: { if !saving { retry += 1 } },
             choose: chooseCurrent, open: open)
             .task(id: requested) { await read(requested) }
             #if os(iOS)
-            .toolbar { if showsCancel, let cancel { ToolbarItem(placement: .cancellationAction) {
-                Button("取消", action: cancel).disabled(saving).accessibilityIdentifier(cancelIdentifier)
-            } } }
             .navigationDestination(isPresented: Binding(get: { child != nil }, set: { if !$0 { child = nil } })) {
                 if let child { childPicker(child) }
             }
@@ -2551,20 +3206,20 @@ private struct NetworkFolderPickerPage: View {
     var selectionTitle = networkL("将此文件夹加入媒体库")
     var selectionIdentifier = "network.folder.select"
     var backTitle: String?
+    var usesNativeBack = false
     var focus: FocusState<String?>.Binding? = nil
     var note: String?
+    var dismissal: NetworkPageDismissal? = nil
     let back: () -> Void
     let retry: () -> Void
     let choose: () -> Void
     let open: (RemoteMediaEntry) -> Void
     @Environment(\.networkAppearance) private var appearance
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var widthClass
-    #endif
     private var folders: [RemoteMediaEntry] { entries.filter(\.isDirectory) }
     private var rootUnavailable: Bool { !allowsRoot && directory.encodedSegments.isEmpty }
     var body: some View {
-        NetworkContentPage(title: "选择媒体文件夹", backAction: back) {
+        NetworkContentPage(title: "选择媒体文件夹", backAction: back, usesNativeBack: usesNativeBack,
+            headerBackTitle: saving ? nil : backTitle, dismissal: dismissal) {
             NetworkContentSection(title: "当前文件夹") {
                 Label { Text(directory.displayPath.isEmpty ? "/" : directory.displayPath)
                     .fixedSize(horizontal: false, vertical: true) }
@@ -2627,24 +3282,13 @@ private struct NetworkFolderPickerPage: View {
             if let note { NetworkContentSection { Text(networkText(note)).font(NetworkType.caption).foregroundStyle(.secondary) } }
         }
         .interactiveDismissDisabled(saving)
+        #if os(iOS)
         .toolbar { ToolbarItem(placement: .navigationBarLeading) {
             if let backTitle {
-                #if os(iOS)
-                Button(action: back) {
-                    if widthClass == .compact {
-                        Image(systemName: "chevron.backward")
-                    } else {
-                        Text(networkText(backTitle))
-                    }
-                }
-                .accessibilityLabel(networkText(backTitle))
+                MediaNavigationActionButton(Text(networkText(backTitle)), systemImage: "chevron.backward", action: back)
                 .disabled(saving).accessibilityIdentifier("network.folder.back")
-                #else
-                Button(networkText(backTitle), action: back).disabled(saving).accessibilityIdentifier("network.folder.back")
-                #endif
             }
         } }
-        #if os(iOS)
         // Pushed levels use the system back and edge swipe. A custom back only remains on a
         // sheet's first level, where nothing is below it; saving holds every level in place.
         .navigationBarBackButtonHidden(backTitle != nil || saving)
@@ -2757,7 +3401,7 @@ private struct OfflineFolderNavigationScene: View {
                     }
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: cancel).disabled(saving)
+                    MediaNavigationActionButton(Text("取消"), action: cancel).disabled(saving)
                         .accessibilityIdentifier("offline.folderNavigation.cancel")
                 } }
             }.interactiveDismissDisabled(saving)
@@ -2780,7 +3424,7 @@ private struct OfflineFolderNavigationScene: View {
             }, allowsParentNavigation: value == .modify || value == .existing,
             selectionTitle: value == .modify ? "使用此文件夹" : "将此文件夹加入媒体库",
             onSavingChanged: { saving = $0 }, cancel: cancel,
-            cancelIdentifier: "offline.folderNavigation.cancel", showsCancel: pushed)
+            cancelIdentifier: "offline.folderNavigation.cancel", showsCancel: pushed, usesNativeBack: pushed)
     }
 }
 

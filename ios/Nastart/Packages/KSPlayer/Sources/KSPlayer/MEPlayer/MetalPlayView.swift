@@ -236,10 +236,16 @@ extension MetalPlayView {
             if let outputPath {
                 options.videoStartupTiming.record(.outputSubmitted, time: CACurrentMediaTime(),
                     pts: cmtime.seconds, path: outputPath, generation: startupGeneration)
+                renderedFrameCount &+= 1
+                let replayObserver = options.onReplayVideoOutput
+                options.onReplayVideoOutput = nil
+                replayObserver?(cmtime.seconds, outputPath)
+                #if DEBUG
+                if options.seekDiagnostic != nil { options.lastDiagnosticVideoPTS = cmtime.seconds }
+                #endif
                 if force { options.pausedSeekPreviewSubmitted?(cmtime.seconds) }
             }
             renderSource?.setVideo(time: cmtime, position: frame.position)
-            renderedFrameCount &+= 1
             options.videoFrameSubmitted?(cmtime.seconds, force)
             if force { KSLog("paused/initial preview submitted pts=\(cmtime.seconds)") }
         }

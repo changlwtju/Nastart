@@ -11,13 +11,25 @@ struct PlaybackSourceChangeCoordinator {
         let subtitle: Int?
     }
 
+    enum ItemTarget: Equatable, ExpressibleByIntegerLiteral {
+        case step(Int)
+        case episode(String)
+
+        init(integerLiteral value: Int) {
+            self = .step(value)
+        }
+    }
+
     enum Change: Equatable {
         /// An audio or subtitle choice that needs a new stream.
         case tracks(Tracks)
+        /// An explicit quality choice that needs a new stream or return to automatic.
+        case quality(String, Tracks? = nil)
         /// A position the playing stream cannot seek to.
         case seek(Double)
-        /// Another item, such as the next episode. The value says which.
+        /// Another item, such as the next episode (`Int` offset) or a specific episode ID.
         case item(Int)
+        case episode(String)
         /// The app lowering the rendition by itself.
         case automatic
     }
@@ -25,8 +37,12 @@ struct PlaybackSourceChangeCoordinator {
     /// The stream to prepare, as changes to the one that is playing.
     struct Target: Equatable {
         var tracks: Tracks?
+        var qualityID: String?
+        /// Authoritative source audio/subtitle selection captured when initiating
+        /// a quality switch, kept separate from `tracks` coalescing against live.
+        var qualityTracks: Tracks? = nil
         var seekSeconds: Double?
-        var item: Int?
+        var item: ItemTarget?
         var isAutomatic = false
 
         /// Moving the playhead pauses the outgoing stream while the new one
@@ -52,6 +68,7 @@ struct PlaybackSourceChangeCoordinator {
         /// The playing stream's selection. Nil when the caller cannot vouch
         /// for it; no request then counts as a return to that stream.
         var tracks: Tracks?
+        var qualityID: String? = nil
     }
 
     enum Submission: Equatable {
@@ -109,8 +126,13 @@ struct PlaybackSourceChangeCoordinator {
             case .tracks(let tracks):
                 guard live.tracks != tracks else { return .coalesced }
                 target.tracks = tracks
+            case .quality(let qualityID, let tracks):
+                guard live.qualityID != qualityID else { return .coalesced }
+                target.qualityID = qualityID
+                target.qualityTracks = tracks
             case .seek(let seconds): target.seekSeconds = seconds
-            case .item(let item): target.item = item
+            case .item(let item): target.item = .step(item)
+            case .episode(let id): target.item = .episode(id)
             case .automatic: target.isAutomatic = true
             }
             return .start(begin(target, live: live))
@@ -119,15 +141,24 @@ struct PlaybackSourceChangeCoordinator {
         switch change {
         case .automatic:
             return .ignored
-        case .item(let item):
-            if pending?.item == item || (pending == nil && viable && current.target.item == item) {
+        case .item(let step):
+            let requested: ItemTarget = .step(step)
+            if pending?.item == requested || (pending == nil && viable && current.target.item == requested) {
                 return .coalesced
             }
             // Tracks and positions asked of the outgoing item go with it.
-            pending = Target(item: item)
+            pending = Target(item: requested)
             isReplaced = true
             return .replaces
-        case .tracks, .seek:
+        case .episode(let id):
+            let requested: ItemTarget = .episode(id)
+            if pending?.item == requested || (pending == nil && viable && current.target.item == requested) {
+                return .coalesced
+            }
+            pending = Target(item: requested)
+            isReplaced = true
+            return .replaces
+        case .tracks, .quality, .seek:
             break
         }
         if pending?.item != nil || (pending == nil && viable && current.target.item != nil) {
@@ -141,19 +172,33 @@ struct PlaybackSourceChangeCoordinator {
         }
         if let pending {
             wanted.tracks = pending.tracks ?? wanted.tracks
+            wanted.qualityID = pending.qualityID ?? wanted.qualityID
+            wanted.qualityTracks = pending.qualityTracks ?? wanted.qualityTracks
             wanted.seekSeconds = pending.seekSeconds ?? wanted.seekSeconds
         }
         switch change {
-        case .tracks(let tracks): wanted.tracks = tracks
+        case .tracks(let tracks):
+            wanted.tracks = tracks
+            if wanted.qualityID != nil {
+                wanted.qualityTracks = tracks
+            }
+        case .quality(let qualityID, let tracks):
+            wanted.qualityID = qualityID
+            wanted.qualityTracks = tracks ?? wanted.tracks ?? wanted.qualityTracks
         case .seek(let seconds): wanted.seekSeconds = seconds
-        case .item, .automatic: break
+        case .item, .episode, .automatic: break
         }
         if viable, !current.target.isAutomatic {
             if current.target.holdsPlayback, wanted.seekSeconds == current.target.seekSeconds {
                 // The screen is already waiting on this seek. Let it commit
                 // and change tracks afterwards without a second wait.
                 let delivered = current.target.tracks ?? live.tracks
-                let follow = wanted.tracks.flatMap { $0 == delivered ? nil : Target(tracks: $0) }
+                let deliveredQuality = current.target.qualityID ?? live.qualityID
+                let nextTracks = wanted.tracks.flatMap { $0 == delivered ? nil : $0 }
+                let nextQuality = wanted.qualityID.flatMap { $0 == deliveredQuality ? nil : $0 }
+                let nextQualityTracks = nextQuality == nil ? nil : (wanted.qualityTracks ?? nextTracks)
+                let follow: Target? = (nextTracks == nil && nextQuality == nil)
+                    ? nil : Target(tracks: nextTracks, qualityID: nextQuality, qualityTracks: nextQualityTracks)
                 let unchanged = follow == pending
                 pending = follow
                 return unchanged || follow == nil ? .coalesced : .queued
@@ -161,6 +206,10 @@ struct PlaybackSourceChangeCoordinator {
             if wanted == current.target { return .coalesced }
         }
         if wanted.tracks == live.tracks { wanted.tracks = nil }
+        if wanted.qualityID == live.qualityID {
+            wanted.qualityID = nil
+            wanted.qualityTracks = nil
+        }
         guard wanted != Target() else {
             if current.target.isAutomatic, !isReplaced { return .coalesced }
             let unchanged = isReplaced && pending == nil
@@ -202,6 +251,10 @@ struct PlaybackSourceChangeCoordinator {
             if next == nil, retries { next = attempt.target }
         }
         if next?.tracks == live.tracks { next?.tracks = nil }
+        if next?.qualityID == live.qualityID {
+            next?.qualityID = nil
+            next?.qualityTracks = nil
+        }
         if next == Target() { next = nil }
         if next?.holdsPlayback != true {
             done.resumesOutgoing = playbackWantedBeforeHold == true
@@ -238,7 +291,7 @@ struct PlaybackSourceChangeCoordinator {
     }
 
     private func retriesAfterSeek(_ target: Target, live: Live) -> Bool {
-        target.tracks != nil && !target.holdsPlayback
+        (target.tracks != nil || target.qualityID != nil) && !target.holdsPlayback
             && live.seekGeneration != boundary.seekGeneration
             && live.pictureInPictureGeneration == boundary.pictureInPictureGeneration
     }
@@ -635,7 +688,7 @@ struct PlaybackBodyWindowSampler {
     }
 }
 
-/// A prepared/seeked AV item may already hold a large absolute position while
+/// A prepared or seeked item may already hold a large absolute position while
 /// paused. Startup clock evidence requires two advancing playback samples.
 /// This establishes clock progress, not decoder/compositor/audio presentation.
 struct PlaybackClockStartupPolicy {
@@ -986,6 +1039,46 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
         // Oldest observation supporting this prediction, rather than the
         // time a caller reread it. Recovery must not reuse pre-request supply.
         let predictionEvidenceUptime: TimeInterval?
+        // Most recent observation supporting this estimate, for checking
+        // whether multi-segment HLS fetches are still arriving cleanly.
+        let latestEvidenceUptime: TimeInterval?
+
+        init(bitrate: Int,
+             source: Source,
+             predictiveBitrate: Int?,
+             predictionEvidenceUptime: TimeInterval?,
+             latestEvidenceUptime: TimeInterval? = nil) {
+            self.bitrate = bitrate
+            self.source = source
+            self.predictiveBitrate = predictiveBitrate
+            self.predictionEvidenceUptime = predictionEvidenceUptime
+            self.latestEvidenceUptime = latestEvidenceUptime ?? predictionEvidenceUptime
+        }
+    }
+
+    enum TransferSampleOutcome: Equatable {
+        case recorded(bitrate: Int)
+        case accumulated(segmentCount: Int, totalBytes: Int64, totalActiveSeconds: TimeInterval)
+        case rejected(reason: String)
+
+        var diagnosticLabel: String {
+            switch self {
+            case .recorded(let bitrate):
+                return "recorded(\(bitrate)bps)"
+            case .accumulated(let count, let bytes, let active):
+                return "accumulated(segments=\(count),bytes=\(bytes),activeMs=\(Int(active * 1_000)))"
+            case .rejected(let reason):
+                return "rejected(\(reason))"
+            }
+        }
+    }
+
+    private struct HLSSegmentBucket {
+        var totalBytes: Int64
+        var totalActiveSeconds: TimeInterval
+        var segmentCount: Int
+        var firstUptime: TimeInterval
+        var lastUptime: TimeInterval
     }
 
     private struct Sample {
@@ -1034,6 +1127,7 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [Sample] = []
     private var bodySamples: [Sample] = []
+    private var hlsSegmentBuckets: [String: HLSSegmentBucket] = [:]
 
     // Longer-lived delivery evidence per playback route (origin + network
     // kind): sustained original delivery, and apart from it the delivery of
@@ -1209,14 +1303,21 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
         if bodySamples.count > 32 { bodySamples.removeFirst(bodySamples.count - 32) }
     }
 
+    @discardableResult
     func record(traceID: String?, bytes: Int64, seconds: TimeInterval,
                 backpressureSeconds: TimeInterval, now: TimeInterval,
-                isServerRendition: Bool = false) {
-        guard let traceID, !traceID.isEmpty, bytes >= 1_048_576,
-              seconds.isFinite, seconds >= 0.25,
-              backpressureSeconds < 0.1, now.isFinite else { return }
+                isServerRendition: Bool = false) -> TransferSampleOutcome {
+        guard let traceID, !traceID.isEmpty else { return .rejected(reason: "missingTraceID") }
+        guard bytes >= 1_048_576 else { return .rejected(reason: "belowMinimumBytes") }
+        guard seconds.isFinite, seconds >= 0.25 else { return .rejected(reason: "belowMinimumDuration") }
+        guard backpressureSeconds.isFinite, backpressureSeconds < 0.1 else {
+            return .rejected(reason: "backpressureExceeded")
+        }
+        guard now.isFinite else { return .rejected(reason: "invalidTimestamp") }
         let rate = Double(bytes) * 8 / seconds
-        guard rate.isFinite, rate > 0, rate < Double(Int.max) else { return }
+        guard rate.isFinite, rate > 0, rate < Double(Int.max) else {
+            return .rejected(reason: "invalidRate")
+        }
         lock.lock()
         // For the route, an original transfer estimates the rate only once it
         // has run long enough to leave connection ramp-up, like a body
@@ -1230,6 +1331,94 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
         samples.append(Sample(traceID: traceID, bitrate: Int(rate), uptime: now))
         if samples.count > 32 { samples.removeFirst(samples.count - 32) }
         lock.unlock()
+        return .recorded(bitrate: Int(rate))
+    }
+
+    /// Aggregates active upstream transfer bytes and fetch-to-responseEnd
+    /// durations across consecutive non-cached HLS media segments without
+    /// loosening the 1 MiB / 250 ms single-measurement floor or counting idle gaps.
+    @discardableResult
+    func recordHLSSegment(traceID: String?,
+                          bytes: Int64,
+                          seconds: TimeInterval,
+                          backpressureSeconds: TimeInterval,
+                          now: TimeInterval,
+                          isLoopbackHost: Bool = false,
+                          isLocalCacheHit: Bool = false,
+                          httpStatusCode: Int? = 200) -> TransferSampleOutcome {
+        guard let traceID, !traceID.isEmpty else { return .rejected(reason: "missingTraceID") }
+        guard !isLoopbackHost else { return .rejected(reason: "loopbackOrigin") }
+        guard !isLocalCacheHit else { return .rejected(reason: "localCache") }
+        if let code = httpStatusCode, !(200..<300).contains(code) {
+            return .rejected(reason: "nonSuccessStatus_\(code)")
+        }
+        guard bytes > 0 else { return .rejected(reason: "belowMinimumBytes") }
+        guard seconds.isFinite, seconds > 0 else { return .rejected(reason: "invalidDuration") }
+        guard backpressureSeconds.isFinite, backpressureSeconds < 0.1 else {
+            return .rejected(reason: "backpressureExceeded")
+        }
+        guard now.isFinite else { return .rejected(reason: "invalidTimestamp") }
+
+        if bytes >= 1_048_576, seconds >= 0.25 {
+            lock.lock()
+            hlsSegmentBuckets.removeValue(forKey: traceID)
+            lock.unlock()
+            return record(
+                traceID: traceID,
+                bytes: bytes,
+                seconds: seconds,
+                backpressureSeconds: backpressureSeconds,
+                now: now,
+                isServerRendition: true
+            )
+        }
+
+        lock.lock()
+        var bucket = hlsSegmentBuckets[traceID].flatMap { existing -> HLSSegmentBucket? in
+            guard now >= existing.lastUptime, now - existing.firstUptime <= 60 else { return nil }
+            return existing
+        } ?? HLSSegmentBucket(
+            totalBytes: 0,
+            totalActiveSeconds: 0,
+            segmentCount: 0,
+            firstUptime: now,
+            lastUptime: now
+        )
+        bucket.totalBytes += bytes
+        bucket.totalActiveSeconds += seconds
+        bucket.segmentCount += 1
+        bucket.lastUptime = now
+
+        if bucket.segmentCount >= 2, bucket.totalBytes >= 1_048_576, bucket.totalActiveSeconds >= 0.25 {
+            let compositeBytes = bucket.totalBytes
+            let compositeSeconds = bucket.totalActiveSeconds
+            hlsSegmentBuckets.removeValue(forKey: traceID)
+            let rate = Double(compositeBytes) * 8 / compositeSeconds
+            guard rate.isFinite, rate > 0, rate < Double(Int.max) else {
+                lock.unlock()
+                return .rejected(reason: "invalidRate")
+            }
+            let bitrate = Int(rate)
+            appendRouteSampleLocked(traceID: traceID, bitrate: bitrate, now: now, isLowerBound: true)
+            samples.removeAll { now - $0.uptime > 90 || now < $0.uptime }
+            samples.append(Sample(traceID: traceID, bitrate: bitrate, uptime: now))
+            if samples.count > 32 { samples.removeFirst(samples.count - 32) }
+            lock.unlock()
+            return .recorded(bitrate: bitrate)
+        }
+
+        hlsSegmentBuckets[traceID] = bucket
+        if hlsSegmentBuckets.count > 32,
+           let oldestKey = hlsSegmentBuckets.min(by: { $0.value.lastUptime < $1.value.lastUptime })?.key,
+           oldestKey != traceID {
+            hlsSegmentBuckets.removeValue(forKey: oldestKey)
+        }
+        lock.unlock()
+        return .accumulated(
+            segmentCount: bucket.segmentCount,
+            totalBytes: bucket.totalBytes,
+            totalActiveSeconds: bucket.totalActiveSeconds
+        )
     }
 
     func estimate(traceID: String, now: TimeInterval) -> Int? {
@@ -1249,12 +1438,13 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
             let recent = observations.map(\.bitrate).sorted()
             return Estimate(bitrate: rates[(rates.count - 1) / 4], source: .completedTransfer,
                 predictiveBitrate: recent.count == 3 ? recent[1] : nil,
-                predictionEvidenceUptime: recent.count == 3 ? observations.first?.uptime : nil)
+                predictionEvidenceUptime: recent.count == 3 ? observations.first?.uptime : nil,
+                latestEvidenceUptime: observations.last?.uptime)
         }
         guard let body = bodySamples.last(where: { $0.traceID == traceID
             && now >= $0.uptime && now - $0.uptime <= 6 }) else { return nil }
         return Estimate(bitrate: body.bitrate, source: .bodyWindow, predictiveBitrate: body.bitrate,
-            predictionEvidenceUptime: body.uptime)
+            predictionEvidenceUptime: body.uptime, latestEvidenceUptime: body.uptime)
     }
 }
 
@@ -1306,6 +1496,414 @@ enum PlaybackAdaptiveBitratePolicy {
         let unknownCapacityLimit = networkKey == "cellular" ? 4_000_000 : 8_000_000
         let limit = min(currentCeiling - 1, safeCapacity ?? unknownCapacityLimit)
         return ladder.first { $0 <= limit } ?? 250_000
+    }
+
+    enum UpshiftTarget: Equatable {
+        case rendition(Int)
+        case original
+
+        var targetBitrateCeiling: Int? {
+            switch self {
+            case .rendition(let bitrate): return bitrate
+            case .original: return nil
+            }
+        }
+    }
+
+    /// Selects the highest safe quality upgrade rung (or Original when private or
+    /// comfortably covered by measured bandwidth), never stepping above a failed
+    /// ceiling recorded after a recent downshift.
+    static func upgradeTarget(
+        currentCeiling: Int?,
+        sourceBitrate: Int?,
+        capacity: Int,
+        isPrivateRoute: Bool,
+        allowsOriginalRecovery: Bool,
+        networkKey: String,
+        maxAllowedCeiling: Int? = nil,
+        locksOriginalRecovery: Bool = false
+    ) -> UpshiftTarget? {
+        guard let currentCeiling, currentCeiling > 0, capacity > 0 else { return nil }
+        let ceilingCap = min(
+            isPrivateRoute ? Int.max : PlaybackRouteDecisionPolicy.publicRenditionCeiling,
+            maxAllowedCeiling ?? Int.max
+        )
+        if allowsOriginalRecovery, !locksOriginalRecovery, maxAllowedCeiling == nil {
+            let sourceCovered: Bool
+            if let sourceBitrate, sourceBitrate > 0 {
+                sourceCovered = Double(sourceBitrate) * 1.35 <= Double(capacity)
+            } else {
+                sourceCovered = isPrivateRoute && capacity >= 16_000_000
+            }
+            if sourceCovered && (isPrivateRoute || Double(capacity) * renditionShare > Double(currentCeiling)) {
+                return .original
+            }
+        }
+        let maxRungByCapacity = Int(Double(capacity) * renditionShare)
+        let upperBound = min(maxRungByCapacity, ceilingCap)
+        guard upperBound > currentCeiling else { return nil }
+        for rung in ladder where rung > currentCeiling && rung <= upperBound {
+            if let sourceBitrate, sourceBitrate > 0, rung >= sourceBitrate {
+                continue
+            }
+            if networkKey == "cellular" && rung > PlaybackRouteDecisionPolicy.publicRenditionCeiling {
+                continue
+            }
+            return .rendition(rung)
+        }
+        return nil
+    }
+}
+
+/// Guards automatic in-play upshifts behind dwell/cooldown timers, continuous
+/// healthy reserve + capacity headroom, and anti-ping-pong ceiling locks.
+struct PlaybackAdaptiveUpshiftPolicy {
+    enum GateFailureReason: String, Equatable {
+        case eligibleFalse
+        case recentStallObserved
+        case manualQualityLocked
+        case missingCurrentCeiling
+        case invalidTimestamp
+        case dwellNotMet
+        case cooldownActive
+        case capacityUnknown
+        case evidenceMissing
+        case evidencePredatesStream
+        case evidenceStale
+        case reserveUnknown
+        case reserveBelowTarget
+        case reserveBelowFloor
+        case runtimeDemandExceedsCapacity
+        case noUpgradeCandidate
+        case sustainingHealthWindow
+        case triggered
+    }
+
+    struct Evaluation: Equatable {
+        let target: PlaybackAdaptiveBitratePolicy.UpshiftTarget?
+        let gate: GateFailureReason
+        let dwellElapsedSeconds: TimeInterval?
+        let cooldownRemainingSeconds: TimeInterval?
+        let evidenceAgeSeconds: TimeInterval?
+        let requiredAheadSeconds: Double?
+        let healthyElapsedSeconds: TimeInterval?
+        let previousHealthyRunSeconds: TimeInterval?
+        let reserveResetCount: Int
+        let candidate: PlaybackAdaptiveBitratePolicy.UpshiftTarget?
+        let maxAllowedCeiling: Int?
+        let locksOriginalRecovery: Bool
+    }
+
+    private struct CommittedUpshift {
+        let uptime: TimeInterval
+        let ceiling: Int?
+        var downshiftRequestedAt: TimeInterval?
+
+        var isOriginal: Bool { ceiling == nil }
+    }
+
+    let minimumDwellSeconds: TimeInterval
+    let requiredSustainedSeconds: TimeInterval
+    let cooldownSeconds: TimeInterval
+    let antiPingPongWindowSeconds: TimeInterval
+
+    private var streamStartedAt: TimeInterval?
+    private var lastAttemptAt: TimeInterval?
+    private var healthySince: TimeInterval?
+    private var pendingCandidate: PlaybackAdaptiveBitratePolicy.UpshiftTarget?
+    private var lastCommittedUpshift: CommittedUpshift?
+    private(set) var maxVerifiedCeilingAfterDownshift: Int?
+    private(set) var originalRecoveryLockedAfterDownshift = false
+    private var reserveResetCount = 0
+    private var lastHealthyRunSeconds: TimeInterval?
+
+    init(
+        minimumDwellSeconds: TimeInterval = 45,
+        requiredSustainedSeconds: TimeInterval = 18,
+        cooldownSeconds: TimeInterval = 45,
+        antiPingPongWindowSeconds: TimeInterval = 120
+    ) {
+        self.minimumDwellSeconds = minimumDwellSeconds
+        self.requiredSustainedSeconds = requiredSustainedSeconds
+        self.cooldownSeconds = cooldownSeconds
+        self.antiPingPongWindowSeconds = antiPingPongWindowSeconds
+    }
+
+    mutating func manualSourceCommitted(now: TimeInterval) {
+        streamStartedAt = now
+        lastAttemptAt = nil
+        healthySince = nil
+        pendingCandidate = nil
+        lastCommittedUpshift = nil
+        maxVerifiedCeilingAfterDownshift = nil
+        originalRecoveryLockedAfterDownshift = false
+        reserveResetCount = 0
+        lastHealthyRunSeconds = nil
+    }
+
+    mutating func noteCommittedStream(
+        now: TimeInterval,
+        ceiling: Int?,
+        wasUpshift: Bool,
+        wasDownshift: Bool
+    ) {
+        streamStartedAt = now
+        lastAttemptAt = now
+        healthySince = nil
+        pendingCandidate = nil
+        reserveResetCount = 0
+        lastHealthyRunSeconds = nil
+        if wasUpshift {
+            lastCommittedUpshift = CommittedUpshift(uptime: now, ceiling: ceiling, downshiftRequestedAt: nil)
+        } else if wasDownshift {
+            recordDownshiftLockedCeiling(now: now, fallbackCeiling: ceiling, downshiftCommitted: true)
+        }
+    }
+
+    mutating func recordDownshiftActivity(now: TimeInterval, currentCeiling: Int?) {
+        healthySince = nil
+        pendingCandidate = nil
+        lastAttemptAt = now
+        recordDownshiftLockedCeiling(now: now, fallbackCeiling: currentCeiling, downshiftCommitted: false)
+    }
+
+    mutating func sample(
+        now: TimeInterval,
+        eligible: Bool,
+        selectedQualityID: String?,
+        currentCeiling: Int?,
+        sourceBitrate: Int?,
+        isPrivateRoute: Bool,
+        allowsOriginalRecovery: Bool,
+        aheadSeconds: Double?,
+        targetSeconds: Double?,
+        runtimeDemand: Int?,
+        predictiveCapacity: Int?,
+        evidenceUptime: TimeInterval?,
+        networkKey: String,
+        recentStallObserved: Bool
+    ) -> PlaybackAdaptiveBitratePolicy.UpshiftTarget? {
+        evaluate(
+            now: now,
+            eligible: eligible,
+            selectedQualityID: selectedQualityID,
+            currentCeiling: currentCeiling,
+            sourceBitrate: sourceBitrate,
+            isPrivateRoute: isPrivateRoute,
+            allowsOriginalRecovery: allowsOriginalRecovery,
+            aheadSeconds: aheadSeconds,
+            targetSeconds: targetSeconds,
+            runtimeDemand: runtimeDemand,
+            predictiveCapacity: predictiveCapacity,
+            evidenceUptime: evidenceUptime,
+            networkKey: networkKey,
+            recentStallObserved: recentStallObserved
+        ).target
+    }
+
+    mutating func evaluate(
+        now: TimeInterval,
+        eligible: Bool,
+        selectedQualityID: String?,
+        currentCeiling: Int?,
+        sourceBitrate: Int?,
+        isPrivateRoute: Bool,
+        allowsOriginalRecovery: Bool,
+        aheadSeconds: Double?,
+        targetSeconds: Double?,
+        runtimeDemand: Int?,
+        predictiveCapacity: Int?,
+        evidenceUptime: TimeInterval?,
+        networkKey: String,
+        recentStallObserved: Bool
+    ) -> Evaluation {
+        if streamStartedAt == nil { streamStartedAt = now }
+        let dwellElapsed = (now.isFinite ? streamStartedAt.map { max(0, now - $0) } : nil)
+        let cooldownRemaining = (now.isFinite ? lastAttemptAt.flatMap {
+            let rem = cooldownSeconds - (now - $0)
+            return rem > 0 ? rem : nil
+        } : nil)
+        let evidenceAge = (now.isFinite ? evidenceUptime.flatMap { $0.isFinite ? now - $0 : nil } : nil)
+        let requiredAhead: Double? = (targetSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 * 1.25 : nil }) ?? 5.0
+
+        func fail(
+            _ gate: GateFailureReason,
+            countsAsReserveReset: Bool = false,
+            requiredAheadValue: Double? = requiredAhead,
+            candidate: PlaybackAdaptiveBitratePolicy.UpshiftTarget? = nil
+        ) -> Evaluation {
+            if let existing = healthySince, now.isFinite {
+                lastHealthyRunSeconds = max(0, now - existing)
+                if countsAsReserveReset { reserveResetCount += 1 }
+            }
+            healthySince = nil
+            pendingCandidate = nil
+            return Evaluation(
+                target: nil,
+                gate: gate,
+                dwellElapsedSeconds: dwellElapsed,
+                cooldownRemainingSeconds: cooldownRemaining,
+                evidenceAgeSeconds: evidenceAge,
+                requiredAheadSeconds: requiredAheadValue,
+                healthyElapsedSeconds: nil,
+                previousHealthyRunSeconds: lastHealthyRunSeconds,
+                reserveResetCount: reserveResetCount,
+                candidate: candidate,
+                maxAllowedCeiling: maxVerifiedCeilingAfterDownshift,
+                locksOriginalRecovery: originalRecoveryLockedAfterDownshift || maxVerifiedCeilingAfterDownshift != nil
+            )
+        }
+
+        guard PlaybackAdaptiveBitratePolicy.allowsAutomaticAdjustment(selectedQualityID: selectedQualityID) else {
+            return fail(.manualQualityLocked, requiredAheadValue: nil)
+        }
+        guard !recentStallObserved else { return fail(.recentStallObserved, requiredAheadValue: nil) }
+        guard eligible else { return fail(.eligibleFalse, requiredAheadValue: nil) }
+        guard let currentCeiling, currentCeiling > 0 else {
+            return fail(.missingCurrentCeiling, requiredAheadValue: nil)
+        }
+        guard now.isFinite, let startedAt = streamStartedAt, now >= startedAt else {
+            return fail(.invalidTimestamp, requiredAheadValue: nil)
+        }
+        guard now - startedAt >= minimumDwellSeconds else {
+            return fail(.dwellNotMet, requiredAheadValue: nil)
+        }
+        if let lastAttemptAt, now - lastAttemptAt < cooldownSeconds {
+            return fail(.cooldownActive, requiredAheadValue: nil)
+        }
+        guard let predictiveCapacity, predictiveCapacity > 0 else {
+            return fail(.capacityUnknown, requiredAheadValue: nil)
+        }
+        guard let evidenceUptime, evidenceUptime.isFinite else {
+            return fail(.evidenceMissing, requiredAheadValue: nil)
+        }
+        guard evidenceUptime >= startedAt else {
+            return fail(.evidencePredatesStream, requiredAheadValue: nil)
+        }
+        guard now - evidenceUptime <= 15 else {
+            return fail(.evidenceStale, requiredAheadValue: nil)
+        }
+        guard let aheadSeconds, aheadSeconds.isFinite else {
+            return fail(.reserveUnknown, countsAsReserveReset: true)
+        }
+        if let targetSeconds, targetSeconds.isFinite, targetSeconds > 0 {
+            guard aheadSeconds >= targetSeconds * 1.25 else {
+                return fail(.reserveBelowTarget, countsAsReserveReset: true)
+            }
+        } else if aheadSeconds < 5.0 {
+            return fail(.reserveBelowFloor, countsAsReserveReset: true)
+        }
+        if let runtimeDemand, runtimeDemand > 0,
+           Double(runtimeDemand) * 1.25 > Double(predictiveCapacity) {
+            return fail(.runtimeDemandExceedsCapacity)
+        }
+        guard let candidate = PlaybackAdaptiveBitratePolicy.upgradeTarget(
+            currentCeiling: currentCeiling,
+            sourceBitrate: sourceBitrate,
+            capacity: predictiveCapacity,
+            isPrivateRoute: isPrivateRoute,
+            allowsOriginalRecovery: allowsOriginalRecovery,
+            networkKey: networkKey,
+            maxAllowedCeiling: maxVerifiedCeilingAfterDownshift,
+            locksOriginalRecovery: originalRecoveryLockedAfterDownshift
+        ) else {
+            return fail(.noUpgradeCandidate)
+        }
+        let originalLocked = originalRecoveryLockedAfterDownshift || maxVerifiedCeilingAfterDownshift != nil
+        if let healthySince, pendingCandidate == candidate {
+            let elapsed = now - healthySince
+            if elapsed >= requiredSustainedSeconds {
+                let completedRun = elapsed
+                self.healthySince = nil
+                pendingCandidate = nil
+                lastAttemptAt = now
+                lastHealthyRunSeconds = completedRun
+                return Evaluation(
+                    target: candidate,
+                    gate: .triggered,
+                    dwellElapsedSeconds: dwellElapsed,
+                    cooldownRemainingSeconds: nil,
+                    evidenceAgeSeconds: evidenceAge,
+                    requiredAheadSeconds: requiredAhead,
+                    healthyElapsedSeconds: elapsed,
+                    previousHealthyRunSeconds: lastHealthyRunSeconds,
+                    reserveResetCount: reserveResetCount,
+                    candidate: candidate,
+                    maxAllowedCeiling: maxVerifiedCeilingAfterDownshift,
+                    locksOriginalRecovery: originalLocked
+                )
+            }
+            return Evaluation(
+                target: nil,
+                gate: .sustainingHealthWindow,
+                dwellElapsedSeconds: dwellElapsed,
+                cooldownRemainingSeconds: nil,
+                evidenceAgeSeconds: evidenceAge,
+                requiredAheadSeconds: requiredAhead,
+                healthyElapsedSeconds: elapsed,
+                previousHealthyRunSeconds: lastHealthyRunSeconds,
+                reserveResetCount: reserveResetCount,
+                candidate: candidate,
+                maxAllowedCeiling: maxVerifiedCeilingAfterDownshift,
+                locksOriginalRecovery: originalLocked
+            )
+        } else {
+            healthySince = now
+            pendingCandidate = candidate
+            return Evaluation(
+                target: nil,
+                gate: .sustainingHealthWindow,
+                dwellElapsedSeconds: dwellElapsed,
+                cooldownRemainingSeconds: nil,
+                evidenceAgeSeconds: evidenceAge,
+                requiredAheadSeconds: requiredAhead,
+                healthyElapsedSeconds: 0,
+                previousHealthyRunSeconds: lastHealthyRunSeconds,
+                reserveResetCount: reserveResetCount,
+                candidate: candidate,
+                maxAllowedCeiling: maxVerifiedCeilingAfterDownshift,
+                locksOriginalRecovery: originalLocked
+            )
+        }
+    }
+
+    private mutating func recordDownshiftLockedCeiling(
+        now: TimeInterval,
+        fallbackCeiling: Int?,
+        downshiftCommitted: Bool
+    ) {
+        guard var upshift = lastCommittedUpshift else { return }
+        let inWindow = (now - upshift.uptime <= antiPingPongWindowSeconds)
+            || (upshift.downshiftRequestedAt.map { $0 - upshift.uptime <= antiPingPongWindowSeconds } ?? false)
+        guard inWindow else {
+            lastCommittedUpshift = nil
+            return
+        }
+        if upshift.isOriginal {
+            originalRecoveryLockedAfterDownshift = true
+        }
+        if let failedUpshiftCeiling = upshift.ceiling, failedUpshiftCeiling > 250_000 {
+            let cap = failedUpshiftCeiling - 1
+            maxVerifiedCeilingAfterDownshift = maxVerifiedCeilingAfterDownshift.map { min($0, cap) } ?? cap
+            lastCommittedUpshift = nil
+            return
+        }
+        if let fallbackCeiling, fallbackCeiling > 0 {
+            maxVerifiedCeilingAfterDownshift = maxVerifiedCeilingAfterDownshift.map { min($0, fallbackCeiling) } ?? fallbackCeiling
+            lastCommittedUpshift = nil
+            return
+        }
+        // When an upshift to Original (`ceiling == nil`) requests a downshift before the
+        // fallback rendition commits (`fallbackCeiling == nil`), keep `lastCommittedUpshift`
+        // alive until `noteCommittedStream(..., wasDownshift: true)` delivers the fallback ceiling.
+        if !downshiftCommitted {
+            if upshift.downshiftRequestedAt == nil {
+                upshift.downshiftRequestedAt = now
+            }
+            lastCommittedUpshift = upshift
+        } else {
+            lastCommittedUpshift = nil
+        }
     }
 }
 
@@ -1554,9 +2152,12 @@ enum PlaybackReplacementLeadPolicy {
 /// Never turn a slow candidate into a new server seek or an unbounded retry.
 enum PlaybackBufferedHandoffSeekPolicy {
     static func target(candidate: Double, live: Double, rate: Double,
-                       isAdvancing: Bool, duration: Double?,
+                       isAdvancing: Bool, isItemPlayable: Bool, duration: Double?,
                        ranges: [(start: Double, end: Double)]) -> Double? {
-        guard candidate.isFinite, live.isFinite, candidate >= 0, live >= 0,
+        // HLS can still report the previous range while the item is not ready
+        // or has emptied its decoder buffer. A paused exact seek can then
+        // wait for a frame even while the server continues delivering data.
+        guard isItemPlayable, candidate.isFinite, live.isFinite, candidate >= 0, live >= 0,
               rate.isFinite, rate > 0 else { return nil }
         // A slightly ahead candidate otherwise waits for a stalled original
         // indefinitely, even though its buffer contains the original's frame.
@@ -1934,7 +2535,7 @@ enum PlaybackPlanningPolicy {
             return fileExtensionHint == "m3u8" ? .localHLS : .localRangeProxy
         }
         if fileExtensionHint == "m3u8" {
-            return sourceKind == .jellyfin ? .serverHLS : .directHTTP
+            return sourceKind == .jellyfin || sourceKind == .emby ? .serverHLS : .directHTTP
         }
         return .directHTTP
     }
@@ -1946,7 +2547,9 @@ enum PlaybackPlanningPolicy {
     ) -> PlaybackMethod {
         switch routeKind {
         case .serverHLS:
-            return sourceKind == .jellyfin ? .serverTranscode : .directStream
+            return sourceKind == .jellyfin || sourceKind == .emby ? .serverTranscode : .directStream
+        case .localHLS where sourceKind == .emby:
+            return .serverTranscode
         case .localHLS, .remuxedHLS:
             return .localRemux
         case .directHTTP, .localRangeProxy, .localFile:

@@ -1,5 +1,396 @@
+import Foundation
+
+/// Source specification for a live Hero background preview (`-trailer` or bounded
+/// Wi-Fi movie highlight clip).
+public struct MediaLivePreviewSource: Equatable, Sendable {
+  public enum Kind: Equatable, Sendable {
+    case trailer
+    case highlightClip
+  }
+
+  public let url: URL
+  public let kind: Kind
+  /// When set, playback loops cleanly inside a bounded `[origin, origin + clipDuration]`
+  /// window instead of streaming the full feature film.
+  public let clipDuration: TimeInterval?
+
+  public init(url: URL, kind: Kind = .trailer, clipDuration: TimeInterval? = nil) {
+    self.url = url
+    self.kind = kind
+    self.clipDuration = clipDuration
+  }
+
+  /// Standard offset (~18%, clamped to [30s, 900s]) inside a feature film so
+  /// highlight previews skip opening logos and credits.
+  public static func highlightStartSeconds(forDuration seconds: Double) -> Double? {
+    guard seconds.isFinite, seconds >= 120 else { return nil }
+    return min(seconds * 0.65, max(30, min(900, seconds * 0.18)))
+  }
+}
+
 #if os(iOS) || os(tvOS)
+  import AVFoundation
+  import Network
   import SwiftUI
+  import UIKit
+
+  /// Tracks whether the active network is an unmetered Wi-Fi or wired link so
+  /// movie highlight clip previews never stream over cellular data.
+  @MainActor
+  public final class MediaLiveNetworkPolicy: ObservableObject {
+    public static let shared = MediaLiveNetworkPolicy()
+    @Published public private(set) var allowsClipPreview: Bool = true
+    private let monitor = NWPathMonitor()
+
+    private init() {
+      monitor.pathUpdateHandler = { [weak self] path in
+        let unmetered = !path.isExpensive
+          && !path.isConstrained
+          && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+          && path.status == .satisfied
+        Task { @MainActor [weak self] in
+          self?.allowsClipPreview = unmetered
+        }
+      }
+      monitor.start(queue: DispatchQueue(label: "com.nastart.live-preview-network", qos: .utility))
+    }
+  }
+
+  @MainActor
+  private final class LiveTrailerController: ObservableObject {
+    @Published var isReady = false
+    private(set) var player: AVPlayer?
+    private var looper: AVPlayerLooper?
+    private var statusObservation: NSKeyValueObservation?
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var clipOrigin: CMTime?
+    private var startTask: Task<Void, Never>?
+    private var currentSource: MediaLivePreviewSource?
+
+    deinit {
+      startTask?.cancel()
+      statusObservation?.invalidate()
+      looper?.disableLooping()
+      if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+      if let player, let timeObserver { player.removeTimeObserver(timeObserver) }
+      playerCleanup(player)
+    }
+
+    nonisolated private func playerCleanup(_ player: AVPlayer?) {
+      guard let player else { return }
+      Task { @MainActor in
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+      }
+    }
+
+    func sync(source: MediaLivePreviewSource?, enabled: Bool, paused: Bool, muted: Bool) {
+      guard enabled, !paused, let source else {
+        stop()
+        return
+      }
+      if source == currentSource, let player {
+        player.isMuted = muted
+        if player.timeControlStatus == .paused {
+          player.play()
+        }
+        return
+      }
+
+      stop()
+      currentSource = source
+      startTask = Task { [weak self] in
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard !Task.isCancelled, let self, self.currentSource == source else { return }
+        let asset = AVURLAsset(url: source.url)
+        let item = AVPlayerItem(asset: asset)
+
+        if let clipDuration = source.clipDuration, clipDuration > 1 {
+          item.preferredForwardBufferDuration = 4.0
+          let clipPlayer = AVPlayer(playerItem: item)
+          clipPlayer.isMuted = muted
+          clipPlayer.allowsExternalPlayback = false
+          clipPlayer.preventsDisplaySleepDuringVideoPlayback = false
+
+          self.statusObservation = clipPlayer.observe(\.currentItem?.status, options: [.initial, .new]) {
+            [weak self] activePlayer, _ in
+            Task { @MainActor [weak self] in
+              guard let self, self.player === activePlayer else { return }
+              switch activePlayer.currentItem?.status {
+              case .readyToPlay:
+                if self.clipOrigin == nil {
+                  let start = activePlayer.currentTime()
+                  self.clipOrigin = start.isValid && start.isNumeric ? start : .zero
+                }
+                self.isReady = true
+              case .failed:
+                self.stop()
+              default:
+                break
+              }
+            }
+          }
+
+          let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+          self.timeObserver = clipPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
+            [weak self, weak clipPlayer] current in
+            Task { @MainActor [weak self, weak clipPlayer] in
+              guard let self, let clipPlayer, self.player === clipPlayer,
+                    let origin = self.clipOrigin else { return }
+              let elapsed = CMTimeGetSeconds(current) - CMTimeGetSeconds(origin)
+              if elapsed >= clipDuration || !elapsed.isFinite {
+                clipPlayer.seek(to: origin, toleranceBefore: .zero, toleranceAfter: .zero)
+                if clipPlayer.timeControlStatus == .paused {
+                  clipPlayer.play()
+                }
+              }
+            }
+          }
+          self.endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+          ) { [weak self, weak clipPlayer] _ in
+            Task { @MainActor [weak self, weak clipPlayer] in
+              guard let self, let clipPlayer, self.player === clipPlayer else { return }
+              let origin = self.clipOrigin ?? .zero
+              clipPlayer.seek(to: origin, toleranceBefore: .zero, toleranceAfter: .zero)
+              clipPlayer.play()
+            }
+          }
+          self.player = clipPlayer
+          self.objectWillChange.send()
+          clipPlayer.play()
+        } else {
+          item.preferredForwardBufferDuration = 1.5
+          let queue = AVQueuePlayer()
+          queue.isMuted = muted
+          queue.allowsExternalPlayback = false
+          queue.preventsDisplaySleepDuringVideoPlayback = false
+          queue.actionAtItemEnd = .none
+
+          let looper = AVPlayerLooper(player: queue, templateItem: item)
+          self.statusObservation = queue.observe(\.currentItem?.status, options: [.initial, .new]) {
+            [weak self] qPlayer, _ in
+            Task { @MainActor [weak self] in
+              guard let self, self.player === qPlayer else { return }
+              switch qPlayer.currentItem?.status {
+              case .readyToPlay:
+                self.isReady = true
+              case .failed:
+                self.stop()
+              default:
+                break
+              }
+            }
+          }
+          self.looper = looper
+          self.player = queue
+          self.objectWillChange.send()
+          queue.play()
+        }
+      }
+    }
+
+    func stop() {
+      startTask?.cancel()
+      startTask = nil
+      statusObservation?.invalidate()
+      statusObservation = nil
+      if let endObserver {
+        NotificationCenter.default.removeObserver(endObserver)
+        self.endObserver = nil
+      }
+      if let player, let timeObserver {
+        player.removeTimeObserver(timeObserver)
+        self.timeObserver = nil
+      }
+      clipOrigin = nil
+      looper?.disableLooping()
+      looper = nil
+      player?.pause()
+      player?.replaceCurrentItem(with: nil)
+      player = nil
+      currentSource = nil
+      if isReady {
+        isReady = false
+      }
+    }
+  }
+
+  private final class LiveTrailerHostView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+  }
+
+  private struct LiveTrailerLayerView: UIViewRepresentable {
+    let player: AVPlayer?
+
+    func makeUIView(context: Context) -> LiveTrailerHostView {
+      let view = LiveTrailerHostView()
+      view.backgroundColor = .clear
+      view.isUserInteractionEnabled = false
+      view.playerLayer.videoGravity = .resizeAspectFill
+      view.playerLayer.player = player
+      return view
+    }
+
+    func updateUIView(_ uiView: LiveTrailerHostView, context: Context) {
+      if uiView.playerLayer.player !== player {
+        uiView.playerLayer.player = player
+      }
+    }
+  }
+
+  /// Seamless muted trailer or 12s Wi-Fi highlight preview displayed inside Hero backdrops
+  /// across iPhone, iPad, and Apple TV.
+  public struct MediaLiveTrailerOverlay: View {
+    let source: MediaLivePreviewSource?
+    let paused: Bool
+    @Binding var isMuted: Bool
+    @Binding var isPlayingLive: Bool
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var controller = LiveTrailerController()
+
+    public init(
+      source: MediaLivePreviewSource?,
+      paused: Bool = false,
+      isMuted: Binding<Bool> = .constant(true),
+      isPlayingLive: Binding<Bool> = .constant(false)
+    ) {
+      self.source = source
+      self.paused = paused
+      _isMuted = isMuted
+      _isPlayingLive = isPlayingLive
+    }
+
+    public init(
+      url: URL?,
+      paused: Bool = false,
+      isMuted: Binding<Bool> = .constant(true),
+      isPlayingLive: Binding<Bool> = .constant(false)
+    ) {
+      self.init(
+        source: url.map { MediaLivePreviewSource(url: $0, kind: .trailer) },
+        paused: paused,
+        isMuted: isMuted,
+        isPlayingLive: isPlayingLive
+      )
+    }
+
+    private var enabled: Bool {
+      livePosterPreview && !reduceMotion && source != nil
+    }
+
+    public var body: some View {
+      LiveTrailerLayerView(player: controller.player)
+        .opacity(controller.isReady && enabled && !paused ? 1 : 0)
+        .animation(.easeInOut(duration: 0.7), value: controller.isReady)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: source) { _ in
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: paused) { _ in
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: isMuted) { _ in
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: livePosterPreview) { _ in
+          controller.sync(source: source, enabled: enabled, paused: paused, muted: isMuted)
+        }
+        .onChange(of: controller.isReady) { ready in
+          isPlayingLive = ready && enabled && !paused
+        }
+        .onDisappear {
+          controller.stop()
+          isPlayingLive = false
+        }
+    }
+  }
+
+  /// GPU-composited 2.5D Ken Burns zoom, pan, dual-lobe ambient lighting, and subtle
+  /// projector shimmer for hero backdrops across iPhone, iPad, and Apple TV.
+  enum MediaDetailScrollSpace {
+    static let name = "nastart.mediaDetailScroll"
+  }
+
+  private struct MediaDetailScrollParallaxKey: EnvironmentKey {
+    static let defaultValue = false
+  }
+
+  extension EnvironmentValues {
+    public var mediaDetailScrollParallaxEnabled: Bool {
+      get { self[MediaDetailScrollParallaxKey.self] }
+      set { self[MediaDetailScrollParallaxKey.self] = newValue }
+    }
+  }
+
+  extension View {
+    /// Marks an enclosing `ScrollView` as the coordinate space for `MediaDetailHero`
+    /// pull-down stretch and scroll-depth parallax on iOS/iPadOS.
+    public func mediaDetailScrollContainer() -> some View {
+      #if os(iOS)
+        coordinateSpace(name: MediaDetailScrollSpace.name)
+          .environment(\.mediaDetailScrollParallaxEnabled, true)
+      #else
+        self
+      #endif
+    }
+  }
+
+  public struct MediaMotionBackdrop<Content: View>: View {
+    let subtle: Bool
+    let content: Content
+    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drifting = false
+
+    public init(subtle: Bool = false, @ViewBuilder content: () -> Content) {
+      self.subtle = subtle
+      self.content = content()
+    }
+
+    private var motionEnabled: Bool { !reduceMotion && livePosterPreview }
+
+    public var body: some View {
+      GeometryReader { proxy in
+        let scale: CGFloat = motionEnabled ? (drifting ? (subtle ? 1.08 : 1.15) : (subtle ? 1.02 : 1.04)) : 1.0
+        let shiftX: CGFloat = motionEnabled ? (drifting ? (subtle ? -10 : -18) : (subtle ? 10 : 18)) : 0
+        let shiftY: CGFloat = motionEnabled ? (drifting ? (subtle ? -5 : -9) : (subtle ? 5 : 9)) : 0
+        content
+          .frame(width: proxy.size.width, height: proxy.size.height)
+          .scaleEffect(scale, anchor: .center)
+          .offset(x: shiftX, y: shiftY)
+          .animation(
+            motionEnabled
+              ? .easeInOut(duration: subtle ? 13 : 14).repeatForever(autoreverses: true)
+              : .default,
+            value: drifting)
+          .frame(width: proxy.size.width, height: proxy.size.height)
+          .clipped()
+      }
+      .task(id: motionEnabled) {
+        drifting = false
+        guard motionEnabled else { return }
+        // Yield briefly past NavigationStack push transition so repeatForever binds cleanly on initial entry.
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        guard !Task.isCancelled, motionEnabled else { return }
+        withAnimation(.easeInOut(duration: subtle ? 13 : 14).repeatForever(autoreverses: true)) {
+          drifting = true
+        }
+      }
+      .onDisappear {
+        drifting = false
+      }
+    }
+  }
 
   /// Shared Jellyfin detail presentation. A source supplies artwork, facts and
   /// actions; unavailable metadata stays absent rather than being invented.
@@ -8,30 +399,69 @@
     let poster: Poster
     let content: Content
     let showsPoster: Bool
+    let preview: MediaLivePreviewSource?
+    let previewPaused: Bool
+    @State private var isTrailerMuted = true
+    @State private var isPlayingLivePreview = false
+    @Environment(\.mediaDetailScrollParallaxEnabled) private var scrollParallaxEnabled
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
+
     public init(
-      showsPoster: Bool = true, @ViewBuilder backdrop: () -> Backdrop,
-      @ViewBuilder poster: () -> Poster, @ViewBuilder content: () -> Content
+      showsPoster: Bool = true,
+      preview: MediaLivePreviewSource? = nil,
+      previewPaused: Bool = false,
+      @ViewBuilder backdrop: () -> Backdrop,
+      @ViewBuilder poster: () -> Poster,
+      @ViewBuilder content: () -> Content
     ) {
       self.showsPoster = showsPoster
+      self.preview = preview
+      self.previewPaused = previewPaused
       self.backdrop = backdrop()
       self.poster = poster()
       self.content = content()
     }
+
     public var body: some View {
       #if os(tvOS)
-        ZStack(alignment: .bottomLeading) {
-          GeometryReader { proxy in
-            backdrop.frame(width: proxy.size.width, height: proxy.size.height).clipped()
+        ZStack(alignment: .leading) {
+          MediaMotionBackdrop {
+            backdrop
           }
+          MediaLiveTrailerOverlay(
+            source: preview,
+            paused: previewPaused,
+            isMuted: $isTrailerMuted,
+            isPlayingLive: $isPlayingLivePreview
+          )
           scrim
-          HStack(alignment: .bottom, spacing: 36) {
-            if showsPoster { artwork.frame(width: 200, height: 300) }
+          HStack(alignment: .center, spacing: 36) {
+            if showsPoster {
+              artwork
+                .frame(width: 200, height: 300)
+            }
             content.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(36).foregroundStyle(.white).environment(\.colorScheme, .dark)
-        }.frame(minHeight: 580).clipShape(RoundedRectangle(cornerRadius: 20))
+          }
+          .padding(.horizontal, 48)
+          .padding(.vertical, 44)
+          .foregroundStyle(.white)
+          .environment(\.colorScheme, .dark)
+        }
+        .frame(minHeight: 540)
+        .overlay(alignment: .topTrailing) {
+          if isPlayingLivePreview {
+            liveBadgeLabel
+              .padding(24)
+              .allowsHitTesting(false)
+          }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .stroke(.white.opacity(0.14), lineWidth: 1)
+        )
       #else
         Group {
           if typeSize.isAccessibilitySize {
@@ -41,7 +471,10 @@
             }
           } else {
             HStack(alignment: .bottom, spacing: 14) {
-              if showsPoster { artwork.frame(width: posterWidth, height: posterHeight) }
+              if showsPoster {
+                artwork
+                  .frame(width: posterWidth, height: posterHeight)
+              }
               content.frame(maxWidth: .infinity, alignment: .leading)
             }
           }
@@ -51,25 +484,99 @@
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .bottom)
         .background {
-          ZStack {
-            GeometryReader { proxy in
-              backdrop.frame(width: proxy.size.width, height: proxy.size.height).clipped()
+          GeometryReader { heroGeo in
+            let baseWidth = heroGeo.size.width
+            let baseHeight = heroGeo.size.height
+            let rawMinY = scrollParallaxEnabled
+              ? heroGeo.frame(in: .named(MediaDetailScrollSpace.name)).minY
+              : 0
+            let pullDown = scrollParallaxEnabled ? min(max(rawMinY, 0), 220) : 0
+            let scrollUp = scrollParallaxEnabled ? min(max(-rawMinY, 0), baseHeight) : 0
+            let pullScale: CGFloat = 1 + min(pullDown / 300, 0.24)
+            let parallaxY: CGFloat = scrollUp * 0.35
+
+            ZStack {
+              Group {
+                MediaMotionBackdrop {
+                  backdrop
+                }
+                MediaLiveTrailerOverlay(
+                  source: preview,
+                  paused: previewPaused,
+                  isMuted: $isTrailerMuted,
+                  isPlayingLive: $isPlayingLivePreview
+                )
+              }
+              .frame(width: baseWidth, height: baseHeight + pullDown)
+              .scaleEffect(pullScale, anchor: .center)
+              .offset(y: parallaxY)
+
+              scrim
+                .frame(width: baseWidth, height: baseHeight + pullDown)
             }
-            scrim
+            .frame(width: baseWidth, height: baseHeight + pullDown)
+            .clipped()
+            .offset(y: -pullDown / 2)
           }
         }
-        .foregroundStyle(.white).environment(\.colorScheme, .dark).clipped()
+        .overlay(alignment: .topLeading) {
+          if isPlayingLivePreview {
+            Button {
+              isTrailerMuted.toggle()
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: isTrailerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Text(preview?.kind == .highlightClip ? "实况片花" : "实况预告")
+              }
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .background(.black.opacity(0.46), in: Capsule())
+              .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .padding(.leading, 14)
+          }
+        }
+        .foregroundStyle(.white).environment(\.colorScheme, .dark)
       #endif
+    }
+    private var liveBadgeLabel: some View {
+      HStack(spacing: 8) {
+        Circle()
+          .fill(Color.orange)
+          .frame(width: 8, height: 8)
+        Text(preview?.kind == .highlightClip ? "实况片花 · 静音" : "实况预告 · 静音")
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(.white.opacity(0.92))
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .background(.black.opacity(0.48), in: Capsule())
+      .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
     }
     private var posterWidth: CGFloat { widthClass == .regular ? 118 : 92 }
     private var posterHeight: CGFloat { posterWidth * 1.5 }
     private var minimumHeight: CGFloat {
       heightClass == .compact ? 220 : (widthClass == .regular ? 390 : 310)
     }
-    private var scrim: some View {
-      LinearGradient(
-        colors: [.black.opacity(0.08), .black.opacity(0.22), .black.opacity(0.94)],
-        startPoint: .top, endPoint: .bottom)
+    @ViewBuilder private var scrim: some View {
+      #if os(tvOS)
+        ZStack {
+          LinearGradient(
+            colors: [.black.opacity(0.46), .black.opacity(0.68), .black.opacity(0.88)],
+            startPoint: .top, endPoint: .bottom)
+          LinearGradient(
+            colors: [.black.opacity(0.80), .black.opacity(0.56), .black.opacity(0.38)],
+            startPoint: .leading, endPoint: .trailing)
+        }
+      #else
+        LinearGradient(
+          colors: [.black.opacity(0.14), .black.opacity(0.32), .black.opacity(0.94)],
+          startPoint: .top, endPoint: .bottom)
+      #endif
     }
     private var artwork: some View {
       Rectangle().fill(.black.opacity(0.24)).overlay {
@@ -80,9 +587,12 @@
       .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
       .overlay(
         RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(
-          .white.opacity(0.28), lineWidth: 0.5)
+          LinearGradient(
+            colors: [.white.opacity(0.36), .white.opacity(0.10), .white.opacity(0.20)],
+            startPoint: .topLeading, endPoint: .bottomTrailing),
+          lineWidth: 0.75)
       )
-      .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+      .shadow(color: .black.opacity(0.34), radius: 14, y: 6)
     }
   }
 
@@ -510,19 +1020,44 @@
             }
           }
           .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 5) {
+          #if DEBUG && os(tvOS)
+          .stackedEpisodeLayoutProbe("artwork")
+          #endif
+        VStack(alignment: .leading, spacing: titleSpacing) {
           Text(title).font(titleFont).foregroundStyle(.primary)
+            #if os(tvOS)
+            .lineSpacing(3)
+            #endif
             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
+            #if DEBUG && os(tvOS)
+            .stackedEpisodeLayoutProbe("title")
+            #endif
           if !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text(subtitle).font(subtitleFont).foregroundStyle(.secondary)
               .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
               .fixedSize(horizontal: false, vertical: true)
           }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        #if os(tvOS)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: artworkWidth * 9 / 16, alignment: .topLeading)
+        #else
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #endif
         Image(systemName: "chevron.right").font(.caption.weight(.semibold))
           .foregroundStyle(.secondary).accessibilityHidden(true)
+          #if os(tvOS)
+          .frame(maxHeight: .infinity, alignment: .center)
+          #endif
       }.contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+    private var titleSpacing: CGFloat {
+      #if os(tvOS)
+      6
+      #else
+      5
+      #endif
     }
     private var artworkWidth: CGFloat {
       #if os(tvOS)
@@ -565,7 +1100,11 @@
         if let text = Self.normalized(text) {
           Text(text)
             #if os(tvOS)
-              .font(.system(size: 28)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(lines)
+              .font(.system(size: 26, weight: .regular))
+              .foregroundStyle(Color(white: 0.92))
+              .lineSpacing(6)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .lineLimit(lines)
             #else
               .font(.body).foregroundStyle(.primary).lineSpacing(5)
               .lineLimit(typeSize.isAccessibilitySize ? nil : lines)
@@ -687,18 +1226,28 @@
     let pressed: Bool
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
-      content.labelStyle(.titleAndIcon).font(.headline.weight(.semibold))
-        #if os(tvOS)
-          .frame(minWidth: 220, minHeight: 56).padding(.horizontal, 18)
-        #else
+      #if os(tvOS)
+        content.labelStyle(.titleAndIcon).font(.system(size: 26, weight: .semibold))
+          .frame(minWidth: 210, minHeight: 56).padding(.horizontal, 24)
+          .foregroundStyle(enabled ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.secondary)
+          .background(enabled ? (focused ? accent : Color(red: 0.96, green: 0.96, blue: 0.95)) : disabledFill)
+          .clipShape(Capsule())
+          .overlay(Capsule().stroke(focused ? .white : .clear, lineWidth: 3))
+          .scaleEffect(focused && !reduceMotion ? 1.05 : 1)
+          .shadow(color: .black.opacity(focused ? 0.35 : 0.15), radius: 14, y: 8)
+          .opacity(pressed ? 0.8 : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+      #else
+        content.labelStyle(.titleAndIcon).font(.headline.weight(.semibold))
           .frame(maxWidth: .infinity, minHeight: 48)
-        #endif
-        .foregroundStyle(enabled ? (focused ? Color.black : Color.white) : Color.secondary)
-        .background(enabled ? accent : disabledFill)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(focused ? .white : .clear, lineWidth: 3))
-        .opacity(pressed ? 0.8 : 1)
+          .foregroundStyle(enabled ? (focused ? Color.black : Color.white) : Color.secondary)
+          .background(enabled ? accent : disabledFill)
+          .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(focused ? .white : .clear, lineWidth: 3))
+          .opacity(pressed ? 0.8 : 1)
+      #endif
     }
     /// 禁用态用灰底和次要文字色，与 App 的主按钮一致；不再用降低透明度的强调色。
     private var disabledFill: Color {
@@ -864,10 +1413,12 @@
   }
 public struct MediaDetailFactFlow: Layout {
     public var spacing: CGFloat
+    var centered = false
     public init(spacing: CGFloat = 12) { self.spacing = spacing }
+    init(spacing: CGFloat, centered: Bool) { self.spacing = spacing; self.centered = centered }
     private func positions(width: CGFloat, subviews: Subviews) -> [(CGPoint, CGSize)] {
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
-        return subviews.map { view in
+        let items = subviews.map { view in
             let ideal = view.sizeThatFits(.unspecified)
             let itemWidth = min(width, ceil(ideal.width))
             let size = view.sizeThatFits(ProposedViewSize(width: itemWidth, height: nil))
@@ -877,6 +1428,12 @@ public struct MediaDetailFactFlow: Layout {
             let point = CGPoint(x: x, y: y)
             x += itemWidth + spacing; rowHeight = max(rowHeight, size.height)
             return (point, CGSize(width: itemWidth, height: size.height))
+        }
+        guard centered else { return items }
+        var rowWidths: [CGFloat: CGFloat] = [:]
+        for (point, size) in items { rowWidths[point.y] = point.x + size.width }
+        return items.map { point, size in
+            (CGPoint(x: point.x + (width - (rowWidths[point.y] ?? width)) / 2, y: point.y), size)
         }
     }
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -892,5 +1449,609 @@ public struct MediaDetailFactFlow: Layout {
         }
     }
 }
+
+  /// Full-bleed cinema Hero shared by iOS/iPadOS (editorial portrait poster feathering into
+  /// ambient color wash) and tvOS (100% edge-to-edge viewport stage without outer frame borders).
+  public struct MediaCinemaDetailHero<Backdrop: View, Logo: View, Content: View>: View {
+    let ambientColor: Color
+    let preview: MediaLivePreviewSource?
+    let previewPaused: Bool
+    let backdrop: Backdrop
+    let logo: Logo
+    let content: Content
+
+    @State private var isTrailerMuted = true
+    @State private var isPlayingLivePreview = false
+    @Environment(\.mediaDetailScrollParallaxEnabled) private var scrollParallaxEnabled
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    public init(
+      ambientColor: Color = MediaAmbientPalette.fallback.primaryColor,
+      preview: MediaLivePreviewSource? = nil,
+      previewPaused: Bool = false,
+      @ViewBuilder backdrop: () -> Backdrop,
+      @ViewBuilder logo: () -> Logo,
+      @ViewBuilder content: () -> Content
+    ) {
+      self.ambientColor = ambientColor
+      self.preview = preview
+      self.previewPaused = previewPaused
+      self.backdrop = backdrop()
+      self.logo = logo()
+      self.content = content()
+    }
+
+    public var body: some View {
+      #if os(tvOS)
+        ZStack(alignment: .bottomLeading) {
+          ZStack {
+            MediaMotionBackdrop {
+              backdrop
+            }
+            MediaLiveTrailerOverlay(
+              source: preview,
+              paused: previewPaused,
+              isMuted: $isTrailerMuted,
+              isPlayingLive: $isPlayingLivePreview
+            )
+            // Dual-axis cinema scrim: readable left-column copy + bottom fade into shelves.
+            LinearGradient(
+              colors: [.black.opacity(0.84), .black.opacity(0.46), .black.opacity(0.10)],
+              startPoint: .leading,
+              endPoint: .trailing
+            )
+            LinearGradient(
+              stops: [
+                .init(color: .black.opacity(0.18), location: 0.0),
+                .init(color: .clear, location: 0.28),
+                .init(color: .black.opacity(0.55), location: 0.72),
+                .init(color: ambientColor, location: 1.0)
+              ],
+              startPoint: .top,
+              endPoint: .bottom
+            )
+          }
+          .ignoresSafeArea(.container, edges: .top)
+
+          VStack(alignment: .leading, spacing: 18) {
+            logo
+            content
+          }
+          .frame(maxWidth: 980, alignment: .leading)
+          .padding(.leading, 84)
+          .padding(.trailing, 48)
+          .padding(.top, 56)
+          .padding(.bottom, 40)
+          .foregroundStyle(.white)
+          .environment(\.colorScheme, .dark)
+        }
+        .frame(maxWidth: .infinity, minHeight: 660, alignment: .bottomLeading)
+        .overlay(alignment: .topTrailing) {
+          if isPlayingLivePreview {
+            HStack(spacing: 8) {
+              Circle().fill(Color.orange).frame(width: 8, height: 8)
+              Text(preview?.kind == .highlightClip ? "实况片花 · 静音" : "实况预告 · 静音")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.48), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+            .padding(.top, 36)
+            .padding(.trailing, 48)
+            .allowsHitTesting(false)
+          }
+        }
+      #else
+        VStack(spacing: 12) {
+          logo
+          content
+        }
+        .frame(maxWidth: 740)
+        .padding(.horizontal, 20)
+        .padding(.top, 96)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottom)
+        .background {
+          GeometryReader { heroGeo in
+            let baseWidth = heroGeo.size.width
+            let baseHeight = heroGeo.size.height
+            let rawMinY = scrollParallaxEnabled
+              ? heroGeo.frame(in: .named(MediaDetailScrollSpace.name)).minY
+              : 0
+            let pullDown = scrollParallaxEnabled ? min(max(rawMinY, 0), 240) : 0
+            let scrollUp = scrollParallaxEnabled ? min(max(-rawMinY, 0), baseHeight) : 0
+            let pullScale: CGFloat = 1 + min(pullDown / 280, 0.24)
+            let parallaxY: CGFloat = scrollUp * 0.35
+
+            ZStack {
+              Group {
+                MediaMotionBackdrop {
+                  backdrop
+                }
+                MediaLiveTrailerOverlay(
+                  source: preview,
+                  paused: previewPaused,
+                  isMuted: $isTrailerMuted,
+                  isPlayingLive: $isPlayingLivePreview
+                )
+              }
+              .frame(width: baseWidth, height: baseHeight + pullDown)
+              .scaleEffect(pullScale, anchor: .center)
+              .offset(y: parallaxY)
+
+              // Top status/nav legibility shield + smooth bottom feather wash into ambient canvas.
+              LinearGradient(
+                stops: [
+                  .init(color: .black.opacity(0.38), location: 0.0),
+                  .init(color: .clear, location: 0.22)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+              LinearGradient(
+                stops: [
+                  .init(color: .clear, location: 0.36),
+                  .init(color: .black.opacity(0.58), location: 0.62),
+                  .init(color: ambientColor.opacity(0.94), location: 0.88),
+                  .init(color: ambientColor, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+            }
+            .frame(width: baseWidth, height: baseHeight + pullDown)
+            .clipped()
+            .offset(y: -pullDown / 2)
+          }
+        }
+        .overlay(alignment: .bottomLeading) {
+          if isPlayingLivePreview {
+            Button {
+              isTrailerMuted.toggle()
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: isTrailerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                Text(preview?.kind == .highlightClip ? "实况片花" : "实况预告")
+              }
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .background(.black.opacity(0.46), in: Capsule())
+              .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 18)
+            .padding(.leading, 18)
+          }
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+      #endif
+    }
+
+    #if !os(tvOS)
+    private var heroHeight: CGFloat {
+      if typeSize.isAccessibilitySize { return 420 }
+      if heightClass == .compact { return 290 }
+      return widthClass == .regular ? 500 : 475
+    }
+    #endif
+  }
+
+  /// Centered or leading ClearLogo presentation falling back cleanly to editorial typography.
+  public struct MediaEditorialTitleBlock<Logo: View>: View {
+    let title: String
+    let originalTitle: String?
+    let centered: Bool
+    let hasLogo: Bool
+    let logo: Logo
+
+    public init(
+      title: String,
+      originalTitle: String? = nil,
+      centered: Bool = true,
+      hasLogo: Bool = false,
+      @ViewBuilder logo: () -> Logo
+    ) {
+      self.title = title
+      self.originalTitle = originalTitle
+      self.centered = centered
+      self.hasLogo = hasLogo
+      self.logo = logo()
+    }
+
+    public var body: some View {
+      VStack(alignment: centered ? .center : .leading, spacing: 6) {
+        if hasLogo {
+          logo
+            .accessibilityHidden(true)
+            .frame(maxWidth: centered ? 290 : 420, maxHeight: logoMaxHeight, alignment: centered ? .center : .leading)
+            .shadow(color: .black.opacity(0.55), radius: 14, y: 5)
+        } else {
+          Text(title)
+            #if os(tvOS)
+              .font(.system(size: 52, weight: .bold))
+            #else
+              .font(.system(size: 28, weight: .bold))
+              .minimumScaleFactor(0.75)
+            #endif
+            .lineLimit(2)
+            .multilineTextAlignment(centered ? .center : .leading)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.5), radius: 10, y: 3)
+          if let originalTitle, !originalTitle.isEmpty,
+             originalTitle.caseInsensitiveCompare(title) != .orderedSame {
+            Text(originalTitle)
+              #if os(tvOS)
+                .font(.system(size: 24, weight: .medium))
+              #else
+                .font(.caption.weight(.medium))
+              #endif
+              .foregroundStyle(.white.opacity(0.76))
+              .lineLimit(1)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+      .accessibilityElement(children: hasLogo ? .ignore : .combine)
+      .accessibilityLabel(Text(title))
+      .accessibilityAddTraits(.isHeader)
+    }
+
+    private var logoMaxHeight: CGFloat {
+      #if os(tvOS)
+      112
+      #else
+      82
+      #endif
+    }
+  }
+
+  extension MediaEditorialTitleBlock where Logo == EmptyView {
+    public init(title: String, originalTitle: String? = nil, centered: Bool = true) {
+      self.init(title: title, originalTitle: originalTitle, centered: centered) { EmptyView() }
+    }
+  }
+
+  public struct MediaEditorialImageTitle: View {
+    let title: String
+    let originalTitle: String?
+    let centered: Bool
+    let image: Image?
+
+    public init(title: String, originalTitle: String? = nil, centered: Bool = true, image: Image?) {
+      self.title = title
+      self.originalTitle = originalTitle
+      self.centered = centered
+      self.image = image
+    }
+
+    public var body: some View {
+      MediaEditorialTitleBlock(title: title, originalTitle: originalTitle, centered: centered, hasLogo: image != nil) {
+        image?.resizable().scaledToFit()
+      }
+    }
+  }
+
+  public struct MediaSeasonShortcutBar<Content: View>: View {
+    let content: Content
+
+    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    public var body: some View {
+      ScrollView(.horizontal, showsIndicators: false) {
+        LazyHStack(spacing: 12) { content }
+          #if os(tvOS)
+          .padding(.vertical, 8)
+          #endif
+      }
+      #if os(tvOS)
+      .focusSection()
+      #endif
+    }
+  }
+
+  public struct MediaCinemaPlayLabel: View {
+    let title: Text
+    let subtitle: String?
+    let isPreparing: Bool
+
+    public init(_ title: Text, subtitle: String? = nil, isPreparing: Bool = false) {
+      self.title = title
+      self.subtitle = subtitle
+      self.isPreparing = isPreparing
+    }
+
+    public var body: some View {
+      #if os(tvOS)
+        Label { title } icon: { Image(systemName: "play.fill") }
+      #else
+        HStack(spacing: 12) {
+          ZStack {
+            Circle().fill(Color.white).frame(width: 34, height: 34)
+            if isPreparing {
+              ProgressView().tint(.black)
+            } else {
+              Image(systemName: "play.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
+            }
+          }
+          .accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 1) {
+            title.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+            if let subtitle, !subtitle.isEmpty {
+              Text(subtitle).font(.caption2).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+      #endif
+    }
+  }
+
+  /// Single-line rating/year/genre summary + frosted glass spec badges (4K / HEVC / Size / Source).
+  public struct MediaEditorialSpecStrip: View {
+    let rating: Double?
+    let yearOrDate: String?
+    let duration: String?
+    let genres: [String]
+    let pills: [String]
+    let centered: Bool
+
+    public init(
+      rating: Double? = nil,
+      yearOrDate: String? = nil,
+      duration: String? = nil,
+      genres: [String] = [],
+      pills: [String] = [],
+      centered: Bool = true
+    ) {
+      self.rating = rating
+      self.yearOrDate = yearOrDate
+      self.duration = duration
+      self.genres = genres
+      self.pills = pills
+      self.centered = centered
+    }
+
+    public var body: some View {
+      VStack(alignment: centered ? .center : .leading, spacing: 10) {
+        if hasTopLine {
+          HStack(spacing: 8) {
+            if let rating, rating.isFinite, rating > 0 {
+              HStack(spacing: 4) {
+                Image(systemName: "star.fill")
+                  .foregroundStyle(.yellow)
+                Text(String(format: "%.1f", rating))
+                  .fontWeight(.semibold)
+              }
+            }
+            if let yearOrDate, !yearOrDate.isEmpty {
+              Text(yearOrDate)
+            }
+            if let duration, !duration.isEmpty {
+              Text(duration)
+            }
+            if !genres.isEmpty {
+              Text(genres.prefix(3).joined(separator: " / "))
+                .lineLimit(1)
+            }
+          }
+          #if os(tvOS)
+            .font(.system(size: 24, weight: .medium))
+          #else
+            .font(.subheadline.weight(.medium))
+          #endif
+          .foregroundStyle(.white.opacity(0.90))
+        }
+
+        if !pills.isEmpty {
+          MediaDetailFactFlow(spacing: 6, centered: centered) {
+            ForEach(Array(pills.prefix(5).enumerated()), id: \.offset) { _, token in
+              Text(token)
+                #if os(tvOS)
+                  .font(.system(size: 20, weight: .semibold))
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 6)
+                #else
+                  .font(.caption.weight(.semibold))
+                  .padding(.horizontal, 10)
+                  .padding(.vertical, 4)
+                #endif
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white.opacity(0.95))
+                .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(.white.opacity(0.22), lineWidth: 0.75)
+                )
+            }
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 16))
+          .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.14), lineWidth: 0.75))
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+    }
+
+    private var hasTopLine: Bool {
+      (rating.map { $0.isFinite && $0 > 0 } ?? false) || !(yearOrDate ?? "").isEmpty || !(duration ?? "").isEmpty || !genres.isEmpty
+    }
+  }
+
+  /// Frosted rounded-rectangle overview card preventing white/bright backdrop washout.
+  public struct MediaFrostedOverviewCard<Content: View>: View {
+    let content: Content
+    public init(@ViewBuilder content: () -> Content) {
+      self.content = content()
+    }
+    public var body: some View {
+      content
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        .background(.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(.white.opacity(0.22), lineWidth: 1)
+        )
+    }
+  }
+
+  public struct MediaEditorialOverview: View {
+    let text: String?
+    let lines: Int?
+    let title: Text
+
+    public init(_ text: String?, lines: Int? = nil, title: Text = Text("影片简介")) {
+      self.text = text
+      self.lines = lines
+      self.title = title
+    }
+
+    public var body: some View {
+      if let overview = MediaDetailSummary.normalized(text) {
+        #if os(tvOS)
+          MediaFrostedOverviewCard { MediaDetailSummary(overview, lines: lines) }
+        #else
+          MediaDetailSection(title: title) { MediaDetailSummary(overview, lines: lines) }
+        #endif
+      }
+    }
+  }
+
+  /// Technical data already returned by the source. Omit unavailable values.
+  public struct MediaEditorialTechnicalDetails: View {
+    let video: String?
+    let audio: String?
+    let files: MediaDetailFileProperties
+
+    public init(video: String? = nil, audio: String? = nil, container: String? = nil, size: Int64? = nil) {
+      self.video = MediaDetailSummary.normalized(video)
+      self.audio = MediaDetailSummary.normalized(audio)
+      files = MediaDetailFileProperties(container: container, size: size)
+    }
+
+    public var body: some View {
+      if video != nil || audio != nil || files.hasValues {
+        MediaDetailSection(title: Text("媒体规格")) {
+          MediaDetailMetadataRows {
+            if let video { MediaDetailMetadataRow(title: Text("视频"), value: video) }
+            if let audio { MediaDetailMetadataRow(title: Text("音频"), value: audio) }
+            files
+          }
+        }
+      }
+    }
+  }
+
+  /// High-contrast frosted/gradient primary Play CTA matching the editorial Hero & DS One TV pills.
+  public struct MediaCinemaPrimaryButtonStyle: ButtonStyle {
+    let accent: Color
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(accent: Color = .accentColor) {
+      self.accent = accent
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+      #if os(tvOS)
+        configuration.label
+          .font(.system(size: 27, weight: .semibold))
+          .frame(minWidth: 340, minHeight: 62)
+          .padding(.horizontal, 34)
+          .foregroundStyle(enabled ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white) : Color.secondary)
+          .background(
+            enabled
+              ? AnyShapeStyle(
+                  focused
+                    ? AnyShapeStyle(Color.white)
+                    : AnyShapeStyle(
+                        LinearGradient(
+                          colors: [accent, accent.opacity(0.72)],
+                          startPoint: .leading,
+                          endPoint: .trailing
+                        )
+                      )
+                )
+              : AnyShapeStyle(Color.gray.opacity(0.28)),
+            in: Capsule()
+          )
+          .overlay(Capsule().stroke(.white.opacity(focused ? 0.95 : 0.28), lineWidth: focused ? 3 : 1))
+          .scaleEffect(focused && !reduceMotion ? 1.04 : 1)
+          .shadow(color: .black.opacity(focused ? 0.38 : 0.22), radius: 16, y: 8)
+          .opacity(configuration.isPressed ? 0.82 : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+      #else
+        configuration.label
+          .font(.subheadline.weight(.semibold))
+          .frame(maxWidth: .infinity, minHeight: 56)
+          .padding(.horizontal, 16)
+          .foregroundStyle(enabled ? .white : .white.opacity(0.45))
+          .background(.white.opacity(enabled ? 0.16 : 0.08), in: Capsule())
+          .overlay(Capsule().stroke(.white.opacity(enabled ? 0.26 : 0.12), lineWidth: 1))
+          .opacity(configuration.isPressed ? 0.78 : 1)
+      #endif
+    }
+  }
+
+  /// Compact frosted glass square-rounded accessory button alongside the iOS primary Play pill.
+  public struct MediaCinemaAuxButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View {
+      configuration.label
+        .font(.caption.weight(.semibold))
+        .frame(minWidth: 68, minHeight: 56)
+        .padding(.horizontal, 12)
+        .foregroundStyle(enabled ? .white : .white.opacity(0.45))
+        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(.white.opacity(0.22), lineWidth: 0.85)
+        )
+        .opacity(configuration.isPressed ? 0.78 : 1)
+    }
+  }
+
+  /// Uniform frosted glass circle icon button for secondary actions on both iOS and Apple TV.
+  public struct MediaCinemaCircleIconStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+      #if os(tvOS)
+        configuration.label
+          .font(.system(size: 24, weight: .medium))
+          .frame(width: 60, height: 60)
+          .foregroundStyle(enabled ? (focused ? Color(red: 0.08, green: 0.08, blue: 0.10) : .white) : Color.secondary)
+          .background(focused ? Color.white : Color.white.opacity(0.16), in: Circle())
+          .overlay(Circle().stroke(.white.opacity(focused ? 0.96 : 0.26), lineWidth: focused ? 3 : 1))
+          .scaleEffect(focused && !reduceMotion ? 1.08 : 1)
+          .shadow(color: .black.opacity(focused ? 0.34 : 0.14), radius: 12, y: 6)
+          .opacity(configuration.isPressed ? 0.8 : 1)
+          .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+      #else
+        configuration.label
+          .font(.system(size: 16, weight: .semibold))
+          .frame(width: 44, height: 44)
+          .foregroundStyle(enabled ? .white : .white.opacity(0.4))
+          .background(.white.opacity(0.15), in: Circle())
+          .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.85))
+          .opacity(configuration.isPressed ? 0.75 : 1)
+      #endif
+    }
+  }
 
 #endif

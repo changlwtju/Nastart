@@ -687,16 +687,21 @@ private struct VideoSubtitleViewport: View {
 public struct SubtitleBitmapLayer: View {
     @ObservedObject private var model: SubtitleModel
     public let videoSize: CGSize
-    public let fillsScreen: Bool
+    public let pictureMode: SubtitlePictureMode
+    public var fillsScreen: Bool { pictureMode == .fill }
 
     public init(model: SubtitleModel, videoSize: CGSize, fillsScreen: Bool = false) {
-        self.model = model; self.videoSize = videoSize; self.fillsScreen = fillsScreen
+        self.init(model: model, videoSize: videoSize, pictureMode: fillsScreen ? .fill : .fit)
+    }
+
+    public init(model: SubtitleModel, videoSize: CGSize, pictureMode: SubtitlePictureMode) {
+        self.model = model; self.videoSize = videoSize; self.pictureMode = pictureMode
     }
 
     public var body: some View {
         GeometryReader { proxy in
             if let frame = SubtitleViewportGeometry.videoFrame(viewport: proxy.size,
-                video: videoSize, fillsScreen: fillsScreen) {
+                video: videoSize, pictureMode: pictureMode) {
                 ForEach(model.parts) { part in
                     if let image = part.image,
                        let rect = part.imageDisplayFrame(videoFrame: frame, videoSize: videoSize) {

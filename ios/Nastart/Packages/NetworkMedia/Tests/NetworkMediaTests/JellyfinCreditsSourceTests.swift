@@ -59,7 +59,7 @@ final class JellyfinCreditsSourceTests: XCTestCase {
     func testArtworkUsesServerItemIDNotExternalURLAndRejectsInvalidPixels() async throws {
         let source = try JellyfinCreditsSource(endpoint: endpoint, userID: "user", token: "fixture") { request, limit in
             XCTAssertEqual(request.url?.host, "media.invalid"); XCTAssertEqual(request.url?.path, "/jellyfin/Items/person-1/Images/Primary")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Emby-Token"), "fixture"); XCTAssertEqual(limit, 2 * 1024 * 1024)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Emby-Token"), "fixture"); XCTAssertEqual(limit, LocalArtworkReference.maximumBytes)
             return .init(statusCode: 200, data: Data("not an image".utf8))
         }
         let absent = try await source.artwork(for: .init(name: "x", role: "", imageID: nil, imageTag: nil)); XCTAssertNil(absent)

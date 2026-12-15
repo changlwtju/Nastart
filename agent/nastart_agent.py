@@ -28,6 +28,7 @@ import socket
 import ssl
 import stat
 import subprocess
+from urllib.parse import urlsplit, urlunsplit
 import sys
 import tempfile
 import threading
@@ -452,9 +453,13 @@ class AgentState:
         if not authorization or not authorization.startswith("Bearer "):
             return False
         supplied_token = authorization.removeprefix("Bearer ").strip()
+        if not supplied_token:
+            return False
         digest = self._digest(supplied_token)
+        with self.lock:
+            tokens = self.tokens
         matched = False
-        for token in self.tokens:
+        for token in tokens:
             matched |= hmac.compare_digest(token["sha256"], digest)
         return matched
 
@@ -468,6 +473,56 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self.socket_path)
+
+
+SAFE_DOCKER_LABEL_PREFIXES = (
+    "nastart.",
+    "homepage.",
+    "org.opencontainers.image.",
+    "net.unraid.docker.",
+    "com.docker.compose.",
+    "io.portainer.",
+)
+
+
+def _sanitize_url_label_hint(raw: str) -> str | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith("/"):
+        return text.split("?", 1)[0].split("#", 1)[0]
+    if text.startswith(("http://", "https://")):
+        parsed = urlsplit(text)
+        host = parsed.hostname or ""
+        port_part = f":{parsed.port}" if parsed.port else ""
+        if "[" in text and "[PORT:" in text:
+            # Preserve unraid/template port placeholders without leaking any userinfo/query.
+            return urlunsplit((parsed.scheme, parsed.netloc.split("@")[-1], parsed.path, "", ""))
+        netloc = f"{host}{port_part}" if host else ""
+        return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    return None
+
+
+def sanitize_docker_labels(raw_labels: Any) -> dict[str, str]:
+    if not isinstance(raw_labels, dict):
+        return {}
+    sanitized: dict[str, str] = {}
+    for key, value in raw_labels.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        lower_key = key.strip().lower()
+        if not lower_key.startswith(SAFE_DOCKER_LABEL_PREFIXES):
+            continue
+        cleaned = value.strip()
+        if not cleaned:
+            continue
+        if lower_key.endswith((".url", ".href", ".webui")):
+            url_hint = _sanitize_url_label_hint(cleaned)
+            if url_hint:
+                sanitized[lower_key] = url_hint[:160]
+        else:
+            sanitized[lower_key] = cleaned[:160]
+    return sanitized
 
 
 def docker_containers() -> tuple[list[dict[str, Any]], str | None]:
@@ -521,6 +576,7 @@ def docker_containers() -> tuple[list[dict[str, Any]], str | None]:
                 "status": str(item.get("Status", state)),
                 "ports": ports,
                 "endpoints": endpoints,
+                "labels": sanitize_docker_labels(item.get("Labels")),
             }
         )
     return containers, None

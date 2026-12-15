@@ -190,6 +190,15 @@ open class KSPlayerLayer: NSObject {
     private var isAutoPlay: Bool
     /// User intent remains playing while the transport waits for buffered data.
     public var wantsPlayback: Bool { isAutoPlay }
+
+    /// Sample-buffer PiP has already applied the command to the native engine.
+    /// Update the layer's intent without issuing a second command or a seek.
+    public func synchronizePictureInPicturePlayback(_ playing: Bool) {
+        isAutoPlay = playing
+        state = playing ? (player.loadState == .playable ? .bufferFinished : .buffering) : .paused
+        timer.fireDate = playing ? .distantPast : .distantFuture
+    }
+    private var interruptedWhilePlaying = false
     private var isWirelessRouteActive = false
     private var bufferedCount = 0
     private var shouldSeekTo: TimeInterval = 0
@@ -549,32 +558,32 @@ extension KSPlayerLayer {
         }
     }
 
+    enum MediaRemoteTransport: String { case play, pause, togglePlayPause }
+
+    @discardableResult
+    func handleMediaRemoteTransport(_ command: MediaRemoteTransport) -> MPRemoteCommandHandlerStatus {
+        runOnMainThread { [weak self] in
+            guard let self else { return }
+            #if DEBUG
+            self.options.seekDiagnostic?("mediaRemoteCommand", ["command": command.rawValue,
+                "state": String(describing: self.state), "play": String(self.wantsPlayback)])
+            #endif
+            let shouldPlay = command == .play || (command == .togglePlayPause && !self.state.isPlaying)
+            if shouldPlay { self.play() } else { self.pause() }
+        }
+        return .success
+    }
+
     public func registerRemoteControllEvent() {
         let remoteCommand = MPRemoteCommandCenter.shared()
         remoteCommand.playCommand.addTarget { [weak self] _ in
-            guard let self else {
-                return .commandFailed
-            }
-            self.play()
-            return .success
+            self?.handleMediaRemoteTransport(.play) ?? .commandFailed
         }
         remoteCommand.pauseCommand.addTarget { [weak self] _ in
-            guard let self else {
-                return .commandFailed
-            }
-            self.pause()
-            return .success
+            self?.handleMediaRemoteTransport(.pause) ?? .commandFailed
         }
         remoteCommand.togglePlayPauseCommand.addTarget { [weak self] _ in
-            guard let self else {
-                return .commandFailed
-            }
-            if self.state.isPlaying {
-                self.pause()
-            } else {
-                self.play()
-            }
-            return .success
+            self?.handleMediaRemoteTransport(.togglePlayPause) ?? .commandFailed
         }
         remoteCommand.stopCommand.addTarget { [weak self] _ in
             guard let self else {
@@ -659,17 +668,30 @@ extension KSPlayerLayer {
             return
         }
 
-        if KSOptions.canBackgroundPlay {
-            player.enterBackground()
+        if Self.shouldPauseOnBackground(
+            globalCanBackgroundPlay: KSOptions.canBackgroundPlay,
+            instanceAllowsBackgroundPlayback: options.allowsBackgroundPlayback
+        ) {
+            pause()
             return
         }
-        pause()
+        player.enterBackground()
     }
 
     @objc private func enterForeground() {
-        if KSOptions.canBackgroundPlay {
+        if !Self.shouldPauseOnBackground(
+            globalCanBackgroundPlay: KSOptions.canBackgroundPlay,
+            instanceAllowsBackgroundPlayback: options.allowsBackgroundPlayback
+        ) {
             player.enterForeground()
         }
+    }
+
+    public static func shouldPauseOnBackground(
+        globalCanBackgroundPlay: Bool,
+        instanceAllowsBackgroundPlayback: Bool
+    ) -> Bool {
+        !(globalCanBackgroundPlay || instanceAllowsBackgroundPlayback)
     }
 
     #if canImport(UIKit) && !os(xrOS)
@@ -695,12 +717,15 @@ extension KSPlayerLayer {
         }
         switch type {
         case .began:
+            interruptedWhilePlaying = state.isPlaying
             pause()
 
         case .ended:
-            // An interruption ended. Resume playback, if appropriate.
-
-            guard let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
+            // Resume only if this player was actively playing before the interruption AND the system allows resume.
+            let wasPlaying = interruptedWhilePlaying
+            interruptedWhilePlaying = false
+            guard wasPlaying,
+                  let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
             if options.contains(.shouldResume) {
                 play()

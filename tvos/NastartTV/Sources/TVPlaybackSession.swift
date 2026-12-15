@@ -15,19 +15,38 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
     @Published private(set) var subtitles: [Track] = []
     @Published private(set) var selectedAudio = -1
     @Published private(set) var selectedSubtitle = -1
-    @Published var fillsScreen = false
+    @Published private(set) var chapters: [PlaybackChapter] = []
+    @Published var pictureMode: VideoPictureMode = .fit
+    var fillsScreen: Bool {
+        get { pictureMode == .fill }
+        set { pictureMode = newValue ? .fill : .fit }
+    }
     private weak var player: AVPlayer?
     private var observer: Any?
+    private var endObserver: Any?
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
     private var observedItem: AVPlayerItem?
+    private var chapterLoadTask: Task<Void, Never>?
     private var seekState = PlaybackSeekState()
     private var pendingSeek: Double? { seekState.pendingTarget }
     var seekGeneration: Int { seekState.generation }
     private(set) var wantsPlayback = false
     private var intentRevision = 0
     var sourceRoute: TVPlaybackRoute? { didSet { updateSourceTracks() } }
+    var serverChapters: [PlaybackChapter] = [] {
+        didSet {
+            chapters = PlaybackChapterCatalogPolicy.normalize(
+                serverChapters,
+                totalDuration: duration > 0 ? duration : nil
+            )
+        }
+    }
+    var preferredAudioTrackID: Int?
+    var preferredSubtitleTrackID: Int?
+    var preferredSubtitlesDisabled = false
     var onSelectSource: ((TVSourceSelection) -> Void)?
+    var onPlaybackEnded: (() -> Bool)?
     var pendingSourceSelection: TVSourceSelection?
     struct RuntimeSnapshot {
         let seconds: Double
@@ -60,11 +79,31 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self, weak player] notification in
+            guard let item = notification.object as? AVPlayerItem else { return }
+            Task { @MainActor [weak self, weak player] in
+                guard let self, let player, player.currentItem === item else { return }
+                if let onPlaybackEnded = self.onPlaybackEnded {
+                    if onPlaybackEnded() {
+                        self.wantsPlayback = false
+                    }
+                } else if PlaybackSleepTimer.shared.handleCurrentItemCompleted() {
+                    self.wantsPlayback = false
+                }
+            }
+        }
         refresh()
     }
     func detach() {
         if let observer { player?.removeTimeObserver(observer) }
-        observer = nil; player = nil; observedItem = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        chapterLoadTask?.cancel(); chapterLoadTask = nil
+        observer = nil; endObserver = nil; player = nil; observedItem = nil
+        chapters = serverChapters
         seekState.invalidate()
         audioGroup = nil; subtitleGroup = nil
     }
@@ -86,9 +125,79 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
                 subtitleGroup = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
                 audio = audioGroup?.options.enumerated().map { Track(id: $0.offset, name: $0.element.displayName) } ?? []
                 subtitles = subtitleGroup?.options.enumerated().map { Track(id: $0.offset, name: $0.element.displayName) } ?? []
+                if let audioID = preferredAudioTrackID,
+                   let audioGroup,
+                   audioGroup.options.indices.contains(audioID) {
+                    item.select(audioGroup.options[audioID], in: audioGroup)
+                }
+                if let subtitleGroup {
+                    if preferredSubtitlesDisabled {
+                        item.select(nil, in: subtitleGroup)
+                    } else if let subID = preferredSubtitleTrackID,
+                              subtitleGroup.options.indices.contains(subID) {
+                        item.select(subtitleGroup.options[subID], in: subtitleGroup)
+                    }
+                }
             }
             selectedAudio = selectedIndex(item, group: audioGroup)
             selectedSubtitle = selectedIndex(item, group: subtitleGroup)
+            loadChapters(for: item)
+        }
+    }
+
+    private func loadChapters(for item: AVPlayerItem) {
+        chapterLoadTask?.cancel()
+        let baseChapters = serverChapters
+        let durationHint = duration > 0 ? duration : nil
+        let asset = item.asset
+        chapterLoadTask = Task { @MainActor [weak self, weak item] in
+            guard let self, let item, self.player?.currentItem === item else { return }
+            let locales: [Locale]
+            do {
+                locales = try await asset.load(.availableChapterLocales)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, self.player?.currentItem === item else { return }
+            let preferred = locales.isEmpty ? Locale.preferredLanguages : locales.map(\.identifier)
+            let groups: [AVTimedMetadataGroup]
+            do {
+                groups = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: preferred)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, self.player?.currentItem === item else { return }
+            var extracted: [PlaybackChapter] = []
+            extracted.reserveCapacity(groups.count)
+            for (index, group) in groups.enumerated() {
+                let start = group.timeRange.start.seconds
+                guard start.isFinite, start >= 0 else { continue }
+                let len = group.timeRange.duration.seconds
+                let end: Double? = (len.isFinite && len > 0) ? (start + len) : nil
+                var rawTitle = ""
+                let titleItems = AVMetadataItem.metadataItems(
+                    from: group.items,
+                    filteredByIdentifier: .commonIdentifierTitle
+                )
+                if let titleItem = titleItems.first,
+                   let loaded = try? await titleItem.load(.stringValue) {
+                    rawTitle = loaded
+                }
+                guard !Task.isCancelled, self.player?.currentItem === item else { return }
+                extracted.append(PlaybackChapter(
+                    id: "tv-av-\(index)-\(Int((start * 1000).rounded()))",
+                    title: rawTitle,
+                    startSeconds: start,
+                    endSeconds: end
+                ))
+            }
+            let normalized = PlaybackChapterCatalogPolicy.normalize(
+                baseChapters + extracted,
+                totalDuration: durationHint
+            )
+            if self.chapters != normalized {
+                self.chapters = normalized
+            }
         }
     }
     private func selectedIndex(_ item: AVPlayerItem, group: AVMediaSelectionGroup?) -> Int {
@@ -117,8 +226,13 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
     func seek(delta: Double) {
         guard let player,
               let target = seekState.target(relative: delta, clock: player.currentTime().seconds,
-                  fallback: seconds, duration: duration),
-              let request = seekState.begin(absolute: target, duration: duration) else { return }
+                  fallback: seconds, duration: duration) else { return }
+        seek(toSeconds: target)
+    }
+
+    func seek(toSeconds rawSeconds: Double) {
+        guard let player, rawSeconds.isFinite,
+              let request = seekState.begin(absolute: rawSeconds, duration: duration) else { return }
         // A new remote press belongs to the user's pending target, not a stale
         // decoder clock. Older AV seek callbacks must not clear a newer intent.
         seconds = request.target; intentRevision += 1

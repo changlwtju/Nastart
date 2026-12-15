@@ -109,10 +109,33 @@ extension KSVideoPlayer: UIViewRepresentable {
             }
         }
 
+        private var isSyncingContentMode = false
+
+        @Published
+        public var videoContentMode: UIViewContentMode = .scaleAspectFit {
+            didSet {
+                if !isSyncingContentMode {
+                    isSyncingContentMode = true
+                    let fills = videoContentMode == .scaleAspectFill
+                    if isScaleAspectFill != fills {
+                        isScaleAspectFill = fills
+                    }
+                    isSyncingContentMode = false
+                }
+                playerLayer?.player.contentMode = videoContentMode
+            }
+        }
+
         @Published
         public var isScaleAspectFill = false {
             didSet {
-                playerLayer?.player.contentMode = isScaleAspectFill ? .scaleAspectFill : .scaleAspectFit
+                guard !isSyncingContentMode else { return }
+                isSyncingContentMode = true
+                let target: UIViewContentMode = isScaleAspectFill ? .scaleAspectFill : .scaleAspectFit
+                if videoContentMode != target {
+                    videoContentMode = target
+                }
+                isSyncingContentMode = false
             }
         }
 
@@ -170,15 +193,18 @@ extension KSVideoPlayer: UIViewRepresentable {
             }
             if let playerLayer {
                 if playerLayer.url == url {
+                    playerLayer.player.contentMode = videoContentMode
                     return playerLayer.player.view ?? UIView()
                 }
                 playerLayer.delegate = nil
                 playerLayer.set(url: url, options: options)
                 playerLayer.delegate = self
+                playerLayer.player.contentMode = videoContentMode
                 return playerLayer.player.view ?? UIView()
             } else {
                 let playerLayer = KSPlayerLayer(url: url, options: options, delegate: self)
                 self.playerLayer = playerLayer
+                playerLayer.player.contentMode = videoContentMode
                 return playerLayer.player.view ?? UIView()
             }
         }

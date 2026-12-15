@@ -1,8 +1,179 @@
 import XCTest
 import CloudKit
 import Get
+import Security
 import SwiftUI
+import UIKit
+@testable import NetworkMedia
 @testable import Nastart
+
+final class NetworkLibraryScanFailureTests: XCTestCase {
+    @MainActor func testAnotherLibrariesFailureKeepsTheOriginalWebDAVRecoveryAction() throws {
+        let scope = try WebDAVScope(address: "http://127.0.0.1:1/")
+        let movies = NetworkStorageConnection(name: "Movies", scope: scope)
+        let series = NetworkStorageConnection(name: "Series", scope: scope)
+        let movieLibrary = NetworkLibrary(name: "Movies", scope: scope, root: try DAVPath("Movies"), connectionID: movies.id)
+        let seriesLibrary = NetworkLibrary(name: "Series", scope: scope, root: try DAVPath("Series"), connectionID: series.id)
+        let model = NetworkLibrariesModel(offlineLibraries: [movieLibrary, seriesLibrary], connections: [movies, series])
+
+        model.recordScanFailure(NetworkMediaError.http(401), for: movieLibrary)
+        model.recordScanFailure(NetworkMediaError.http(403), for: seriesLibrary)
+
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movieLibrary)?.id, movies.id)
+        XCTAssertNil(model.webDAVCredentialRecovery(for: seriesLibrary))
+
+        model.recordScanFailure(NetworkMediaError.http(401), for: seriesLibrary)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movieLibrary)?.id, movies.id)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: seriesLibrary)?.id, series.id)
+    }
+
+    @MainActor func testCancelledRefreshKeepsItsFailureAndSuccessfulRefreshClearsOnlyItsOwn() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NetworkLibraryStore(directory: directory)
+        let scope = try WebDAVScope(address: "http://127.0.0.1:1/")
+        let connection = NetworkStorageConnection(name: "Movies", scope: scope)
+        let movies = NetworkLibrary(name: "Movies", scope: scope, root: try DAVPath("Movies"), connectionID: connection.id)
+        var series = NetworkLibrary(name: "Series", scope: scope, root: try DAVPath("Series"), fileStationAccount: "fixture")
+        let original = RemoteMediaEntry(path: try series.root.appendingLiteralName("Original.mkv"), isDirectory: false, size: 10)
+        let replacement = RemoteMediaEntry(path: try series.root.appendingLiteralName("Replacement.mkv"), isDirectory: false, size: 20)
+        series.files = [original]
+        try await store.addConnection(connection, library: movies)
+        try await store.add(series)
+
+        let source = ScanSource(entry: replacement)
+        let model = NetworkLibrariesModel(tmdbDefaults: nil, store: store)
+        model.nas = NetworkNASContext(name: "Fixture", address: series.address, account: "fixture") { source }
+        await model.refresh()
+        model.recordScanFailure(NetworkMediaError.http(401), for: movies)
+        model.recordScanFailure(NetworkMediaError.http(403), for: series)
+        let originalFailure = try XCTUnwrap(model.scanFailure(for: series.id)?.message)
+
+        model.scan(series)
+        defer { model.cancel() }
+        try await waitForScanState { await source.started }
+        XCTAssertEqual(model.latestScanFailure?.libraryID, movies.id)
+        model.cancel()
+        try await waitForScanState { !model.canCancelScan }
+
+        XCTAssertEqual(model.scanFailure(for: series.id)?.message, originalFailure)
+        XCTAssertEqual(model.libraries.first { $0.id == series.id }?.files, [original])
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movies)?.id, connection.id)
+
+        await source.allowListing()
+        model.scan(series)
+        try await waitForScanState { !model.canCancelScan }
+
+        XCTAssertNil(model.scanFailure(for: series.id))
+        XCTAssertEqual(model.libraries.first { $0.id == series.id }?.files.map(\.path), [replacement.path])
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movies)?.id, connection.id)
+    }
+
+    @MainActor private func waitForScanState(_ ready: @MainActor () async -> Bool) async throws {
+        for _ in 0..<300 {
+            if await ready() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw ScanWaitFailure.timeout
+    }
+
+    private enum ScanWaitFailure: Error { case timeout }
+
+    private actor ScanSource: ReadOnlyDirectorySource {
+        let entry: RemoteMediaEntry
+        private(set) var started = false
+        private var ready = false
+
+        init(entry: RemoteMediaEntry) { self.entry = entry }
+
+        func allowListing() { ready = true }
+
+        func list(_ directory: DAVPath) async throws -> [RemoteMediaEntry] {
+            started = true
+            if !ready { try await Task.sleep(nanoseconds: 60_000_000_000) }
+            return [entry]
+        }
+    }
+}
+
+final class HostedTMDBCredentialVaultTests: XCTestCase {
+    func testLiveKeychainSaveReplaceAndRemove() throws {
+        let store = TMDBCredentialVault.Store(service: "tests.tmdb.host.\(UUID().uuidString)")
+        let initial = try XCTUnwrap(TMDBCredential(String(repeating: "a1", count: 16)))
+        let replacement = try XCTUnwrap(TMDBCredential(String(repeating: "b2", count: 16)))
+        defer { store.remove() }
+
+        XCTAssertNil(store.load())
+        try store.save(initial)
+        XCTAssertEqual(store.load()?.value, initial.value)
+        try store.save(replacement)
+        XCTAssertEqual(store.load()?.value, replacement.value)
+        store.remove()
+        XCTAssertNil(store.load())
+    }
+}
+
+final class CertificatePinStoreTests: XCTestCase {
+    func testChangedCertificatePreservesTheOriginalPinUntilExplicitReset() {
+        let store = CertificatePinStore(servicePrefix: "tests.certificates.\(UUID().uuidString)")
+        defer { store.clearAll() }
+        let first = Data("fixture-certificate".utf8)
+        let changed = Data("fixture-renewed-certificate".utf8)
+        let host = "certificate.example.test"
+
+        XCTAssertTrue(store.acceptPresentedCertificate(first, host: host, port: 5443, systemTrusted: false))
+        XCTAssertTrue(store.acceptPresentedCertificate(first, host: host.uppercased(), port: 5443, systemTrusted: false))
+        XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host, port: 5443, systemTrusted: false))
+        XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host, port: 5443, systemTrusted: true))
+        XCTAssertEqual(store.trustedCertificateData(host: host, port: 5443), first)
+        XCTAssertNil(store.trustedCertificateData(host: host, port: 443))
+
+        store.clearAll()
+        XCTAssertTrue(store.acceptPresentedCertificate(changed, host: host, port: 5443, systemTrusted: false))
+        XCTAssertEqual(store.trustedCertificateData(host: host, port: 5443), changed)
+    }
+
+    func testUnreadableFingerprintRecordDoesNotEnrollAnAnchor() {
+        let prefix = "tests.certificates.\(UUID().uuidString)"
+        let store = CertificatePinStore(servicePrefix: prefix)
+        defer { store.clearAll() }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: prefix + ".certificate-pins",
+            kSecAttrAccount as String: "trusted-hosts"
+        ]
+        let corrupted = Data("corrupted-fixture".utf8)
+        var item = query
+        item[kSecValueData as String] = corrupted
+        XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+
+        let host = "certificate.example.test"
+        XCTAssertFalse(store.acceptPresentedCertificate(Data([1, 2, 3]), host: host, port: 443,
+                                                        systemTrusted: false))
+        XCTAssertNil(store.trustedCertificateData(host: host, port: 443))
+        var read = query
+        read[kSecReturnData as String] = true
+        var data: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(read as CFDictionary, &data), errSecSuccess)
+        XCTAssertEqual(data as? Data, corrupted)
+    }
+
+    func testConcurrentAnchorReadsAndCertificateChallengesKeepTheOriginalPin() {
+        let store = CertificatePinStore(servicePrefix: "tests.certificates.\(UUID().uuidString)")
+        defer { store.clearAll() }
+        let host = "certificate.example.test"
+        let original = Data([1, 2, 3])
+        XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 5443, systemTrusted: false))
+
+        DispatchQueue.concurrentPerform(iterations: 12) { _ in
+            XCTAssertFalse(store.acceptPresentedCertificate(Data([4, 5, 6]), host: host, port: 5443,
+                                                            systemTrusted: false))
+            XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 5443,
+                                                           systemTrusted: false))
+            XCTAssertEqual(store.trustedCertificateData(host: host, port: 5443), original)
+        }
+    }
+}
 
 final class LaunchpadAgentHealthTests: XCTestCase {
     func testFreshSnapshotUsesConnectedCopy() {
@@ -53,14 +224,59 @@ final class LaunchpadAgentHealthTests: XCTestCase {
     }
 
     @MainActor
-    func testNilSnapshotRendersNoRow() {
+    func testOnlyStaleAndFailedSnapshotsRenderRows() {
         let empty = UIHostingController(rootView: LaunchpadAgentHealthRow(health: nil, repair: {}))
         let connected = UIHostingController(rootView: LaunchpadAgentHealthRow(
             health: Self.healthySnapshot(seenAt: Date()), repair: {}
         ))
+        let stale = UIHostingController(rootView: LaunchpadAgentHealthRow(
+            health: Self.healthySnapshot(seenAt: Date().addingTimeInterval(-AgentHealthSnapshot.staleInterval - 1)),
+            repair: {}
+        ))
+        let failed = UIHostingController(rootView: LaunchpadAgentHealthRow(
+            health: Self.failedSnapshot(.unauthorized), repair: {}
+        ))
         let proposedSize = CGSize(width: 360, height: 640)
         XCTAssertEqual(empty.sizeThatFits(in: proposedSize).height, 0)
-        XCTAssertGreaterThan(connected.sizeThatFits(in: proposedSize).height, 0)
+        XCTAssertEqual(connected.sizeThatFits(in: proposedSize).height, 0)
+        XCTAssertGreaterThan(stale.sizeThatFits(in: proposedSize).height, 0)
+        XCTAssertGreaterThan(failed.sizeThatFits(in: proposedSize).height, 0)
+    }
+
+    func testCandidateURLsAddVerifiedPrivateLANFallbackForHTTPOnly() {
+        let httpMDNS = StoredAgentConnection(
+            baseURLString: "http://ds918.local:8787",
+            agentID: "agent-1",
+            token: "fixture-token",
+            hostIdentity: "ds918",
+            providerHint: "synology",
+            capabilities: [],
+            allowsSelfSignedCertificates: false,
+            pairedAt: Date()
+        )
+        let endpoints = DSMConnectionEndpoints(
+            primaryDomain: URL(string: "https://nas.example.com:5001")!,
+            lanAddress: URL(string: "http://192.168.10.25:5000")!
+        )
+        XCTAssertEqual(
+            AgentClient.candidateURLs(for: httpMDNS, sessionEndpoints: endpoints).map(\.absoluteString),
+            ["http://ds918.local:8787", "http://192.168.10.25:8787"]
+        )
+
+        let httpsDomain = StoredAgentConnection(
+            baseURLString: "https://nas.example.com:8787",
+            agentID: "agent-1",
+            token: "fixture-token",
+            hostIdentity: "ds918",
+            providerHint: "synology",
+            capabilities: [],
+            allowsSelfSignedCertificates: false,
+            pairedAt: Date()
+        )
+        XCTAssertEqual(
+            AgentClient.candidateURLs(for: httpsDomain, sessionEndpoints: endpoints).map(\.absoluteString),
+            ["https://nas.example.com:8787"]
+        )
     }
 
     private static func healthySnapshot(seenAt: Date) -> AgentHealthSnapshot {
@@ -75,6 +291,136 @@ final class LaunchpadAgentHealthTests: XCTestCase {
                                                token: "fixture-token", hostIdentity: "test-host", providerHint: "fixture",
                                                capabilities: [], allowsSelfSignedCertificates: false, pairedAt: Date())
         return AgentHealthSnapshot(connection: connection, failure: error)
+    }
+}
+
+final class DSMRememberedLoginTests: XCTestCase {
+    private enum KeychainFailure: Error { case unavailable }
+
+    private let credential = StoredNASCredential(
+        baseURLString: "https://fixture.example.test:5443/dsm",
+        account: "fixture-account", password: "fixture-password", useAgent: false,
+        usesOnlyConfiguredAddress: true
+    )
+
+    func testDiscardingDraftKeepsSavedChoicesAndLegacyCanRememberOnlyAddress() {
+        let saved = DSMRememberedLoginDraft()
+        var draft = saved
+        draft.rememberPassword = false
+        XCTAssertTrue(draft.rememberFilledDetails)
+        draft.rememberFilledDetails = false
+        draft.rememberPassword = true
+        XCTAssertFalse(draft.rememberPassword)
+        draft.rememberFilledDetails = true
+        XCTAssertFalse(draft.rememberPassword)
+        XCTAssertTrue(saved.rememberFilledDetails)
+        XCTAssertTrue(saved.rememberPassword)
+
+        let legacy = DSMRememberedLoginDraft(rememberNAS: true, rememberAccount: false, rememberPassword: true)
+        XCTAssertTrue(legacy.rememberNAS)
+        XCTAssertFalse(legacy.rememberAccount)
+        XCTAssertFalse(legacy.rememberPassword)
+    }
+
+    func testSuccessfulConnectCommitsKeychainBeforePreferences() throws {
+        var events: [String] = []
+        var draft = DSMRememberedLoginDraft()
+        try draft.commit(credential: credential, saveCredential: { value in
+            XCTAssertEqual(value.baseURLString, credential.baseURLString)
+            XCTAssertTrue(value.usesOnlyConfiguredAddress)
+            events.append("save")
+        }, removeCredential: {
+            XCTFail("Saving the password must not delete the previous item")
+        }, savePreferences: {
+            events.append("preferences")
+        })
+        XCTAssertEqual(events, ["save", "preferences"])
+
+        for rememberFilled in [true, false] {
+            events.removeAll()
+            draft.rememberFilledDetails = rememberFilled
+            draft.rememberPassword = false
+            try draft.commit(credential: credential, saveCredential: { _ in
+                XCTFail("Opting out must not save the password")
+            }, removeCredential: {
+                events.append("remove")
+            }, savePreferences: {
+                events.append("preferences")
+            })
+            XCTAssertEqual(events, ["remove", "preferences"])
+        }
+    }
+
+    func testFailedKeychainSaveOrRemovalDoesNotCommitPreferences() {
+        for shouldRememberPassword in [true, false] {
+            let draft = DSMRememberedLoginDraft(rememberPassword: shouldRememberPassword)
+            var operations: [String] = []
+            XCTAssertThrowsError(try draft.commit(credential: credential, saveCredential: { _ in
+                operations.append("save")
+                throw KeychainFailure.unavailable
+            }, removeCredential: {
+                operations.append("remove")
+                throw KeychainFailure.unavailable
+            }, savePreferences: {
+                XCTFail("A failed Keychain operation cannot change login preferences")
+            }))
+            XCTAssertEqual(operations, [shouldRememberPassword ? "save" : "remove"])
+        }
+    }
+
+    #if targetEnvironment(simulator)
+    func testSuccessfulOptOutRemovesCredentialFromLiveKeychainBeforeCommittingChoices() throws {
+        let store = KeychainStore.shared
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.nastart.app.nas"
+        ]
+        try XCTSkipUnless(SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound,
+                          "Run the live DSM opt-out test with an empty simulator Keychain")
+        defer { try? store.removeNASCredentials() }
+
+        for keepFilledDetails in [true, false] {
+            try store.saveNASCredential(credential)
+            XCTAssertEqual(store.loadNASCredential()?.baseURLString, credential.baseURLString)
+
+            var draft = DSMRememberedLoginDraft()
+            if keepFilledDetails {
+                draft.rememberPassword = false
+            } else {
+                draft.rememberFilledDetails = false
+            }
+            var committed = false
+            try draft.commit(credential: credential, saveCredential: store.saveNASCredential,
+                             removeCredential: store.removeNASCredentials) {
+                XCTAssertNil(store.loadNASCredential())
+                XCTAssertEqual(draft.rememberNAS, keepFilledDetails)
+                XCTAssertEqual(draft.rememberAccount, keepFilledDetails)
+                XCTAssertFalse(draft.rememberPassword)
+                committed = true
+            }
+            XCTAssertTrue(committed)
+            XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, nil), errSecItemNotFound)
+        }
+    }
+    #endif
+
+    func testCancelledConnectDoesNotTouchKeychainOrPreferences() async {
+        let credential = credential
+        let outcome = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                try DSMRememberedLoginDraft(rememberPassword: false).commit(
+                    credential: credential,
+                    saveCredential: { _ in XCTFail("Cancelled connection wrote credentials") },
+                    removeCredential: { XCTFail("Cancelled connection removed credentials") },
+                    savePreferences: { XCTFail("Cancelled connection changed preferences") }
+                )
+                return false
+            } catch {
+                return error is CancellationError
+            }
+        }.value
+        XCTAssertTrue(outcome)
     }
 }
 
@@ -768,6 +1114,18 @@ final class NonPlaybackPolicyTests: XCTestCase {
         let session = try await client.login(account: "fixture-account", password: "fixture-password")
         XCTAssertEqual(session.sid, "compatible-session")
         XCTAssertEqual(fixture.loginAttempts, 2)
+    }
+
+    func testReleasedDSMClientLeavesInjectedSessionUsable() async throws {
+        let fixture = AuthenticationAPIFixture()
+        var first: DSMClient? = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session)
+        weak var released = first
+        first = nil
+        XCTAssertNil(released)
+
+        let second = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session)
+        _ = try await second.login(account: "fixture-account", password: "fixture-password")
+        XCTAssertEqual(fixture.loginAttempts, 1)
     }
 
     @MainActor
@@ -1670,6 +2028,43 @@ final class NonPlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(fixture.listAttempts, 2)
     }
 
+    func testDirectoryQueryEscapesLiteralPlusInFolderPath() async throws {
+        let path = "/video/downloads/第一弹+第二弹/literal%2B"
+        let fixture = FolderAPIFixture(codes: [nil])
+        let session = folderSession()
+        let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+        _ = try await client.listFolder(session: session, folderPath: path)
+
+        let query = try XCTUnwrap(fixture.lastListQuery)
+        XCTAssertTrue(query.contains("%2B"), "Expected %2B in the File Station GET query")
+        XCTAssertFalse(query.contains("+"), "File Station treats a literal + as a space")
+        let decoded = URLComponents(string: "https://fixture.test/?" + query.replacingOccurrences(of: "+", with: "%20"))?
+            .queryItems?.first(where: { $0.name == "folder_path" })?.value
+        XCTAssertEqual(decoded, path)
+    }
+
+    func testDirectoryQueryPreservesFolderPathWithoutPlus() async throws {
+        let fixture = FolderAPIFixture(codes: [nil])
+        let session = folderSession()
+        let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+        _ = try await client.listFolder(session: session, folderPath: "/video/ordinary folder")
+
+        let query = try XCTUnwrap(fixture.lastListQuery)
+        XCTAssertTrue(query.split(separator: "&").contains("folder_path=/video/ordinary%20folder"))
+        XCTAssertFalse(query.contains("%2B"))
+    }
+
+    func testAuthenticationFormEscapesLiteralPlusInAllFields() async throws {
+        let fixture = AuthenticationAPIFixture()
+        let client = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session)
+        _ = try await client.login(account: "fixture+account", password: "fixture+ password%2B")
+
+        let fields = try XCTUnwrap(fixture.lastCredentialForm).split(separator: "&")
+        XCTAssertTrue(fields.contains("account=fixture%2Baccount"), "Expected %2B in the account field")
+        XCTAssertTrue(fields.contains("passwd=fixture%2B%20password%252B"), "Expected %2B and a singly encoded percent sign")
+        XCTAssertFalse(fields.contains(where: { $0.contains("+") }), "Form encoding must escape every literal +")
+    }
+
     func testDirectoryTransportFailureStopsCompatibilityFallbackAndRetainsItsError() async throws {
         for code in [URLError.Code.timedOut, .cannotFindHost, .cannotConnectToHost,
                      .dnsLookupFailed, .networkConnectionLost, .notConnectedToInternet,
@@ -1942,6 +2337,42 @@ final class NonPlaybackPolicyTests: XCTestCase {
         let publicOnly = DSMClient.endpointCandidates(for: container, baseURL: domain, lanHosts: [])
         XCTAssertNil(DSMClient.unverifiedFallbackEndpoint(for: container, candidates: publicOnly),
                      "An unverified Docker port is not a configured public service endpoint")
+
+        let jellyfin = DockerContainer(id: UUID(), name: "jellyfin", image: "jellyfin/jellyfin:latest",
+                                       status: .online, cpu: nil, memoryText: "-", memoryBytes: nil, memoryPercent: nil, ports: ["8096->8096/tcp"])
+        let jellyfinCandidates = DSMClient.endpointCandidates(for: jellyfin, baseURL: domain, lanHosts: ["192.168.1.20"])
+        XCTAssertEqual(DSMClient.unverifiedFallbackEndpoint(for: jellyfin, candidates: jellyfinCandidates)?.host, "192.168.1.20")
+    }
+
+    func testInformationPageWidthUsesAvailableViewportAndCapsWideWindows() {
+        XCTAssertEqual(MediaInformationPageLayout.margin(for: 390), 16)
+        XCTAssertEqual(MediaInformationPageLayout.contentWidth(for: 390), 358)
+        XCTAssertEqual(MediaInformationPageLayout.margin(for: 550), 16)
+        XCTAssertEqual(MediaInformationPageLayout.contentWidth(for: 820), 788)
+        XCTAssertEqual(MediaInformationPageLayout.margin(for: 1180), 50)
+        XCTAssertEqual(MediaInformationPageLayout.contentWidth(for: 1366), 1080)
+    }
+
+    func testJellyfinContainerDefaultsToMediaGroupAndHiddenSortSurfacesManuallyHiddenFirst() throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://192.168.1.20:8096"))
+        let jellyfin = DSMClient.mapContainerService(
+            DockerContainer(id: UUID(), name: "jellyfin", image: "nyanmisaka/jellyfin:latest",
+                            status: .online, cpu: nil, memoryText: "-", memoryBytes: nil, memoryPercent: nil, ports: ["8096->8096/tcp"]),
+            endpoint: endpoint
+        )
+        let backend = DSMClient.mapContainerService(
+            DockerContainer(id: UUID(), name: "ddns-go", image: "jeessy/ddns-go:latest",
+                            status: .online, cpu: nil, memoryText: "-", memoryBytes: nil, memoryPercent: nil, ports: []),
+            endpoint: nil
+        )
+        XCTAssertEqual(jellyfin.category, .media)
+        XCTAssertTrue(jellyfin.isLaunchpadVisible)
+        XCTAssertEqual(LaunchpadDefaultVisibilityPolicy.reason(for: jellyfin), .recognizedWebUI)
+
+        let overrides = [jellyfin.launchpadVisibilityKey: false]
+        XCTAssertTrue(LaunchpadDefaultVisibilityPolicy.isManuallyHidden(jellyfin, overrides: overrides))
+        let sorted = LaunchpadDefaultVisibilityPolicy.sortedHiddenServices([backend, jellyfin], overrides: overrides)
+        XCTAssertEqual(sorted.map(\.name), ["Jellyfin", "ddns-go"])
     }
 
     func testLANOnlyServiceRemainsLANOnlyWithDomainLoginAndManualURLsRemainExplicit() throws {
@@ -2190,9 +2621,11 @@ final class NonPlaybackPolicyTests: XCTestCase {
     }
 
     func testMediaRangePolicyDoesNotTurnMalformedRangesIntoAnOpenResponse() {
+        XCTAssertNil(MediaRangePolicy.boundedRange("invalid"))
+        XCTAssertNil(MediaRangePolicy.boundedRange("bytes=-500"))
         XCTAssertEqual(
-            MediaRangePolicy.boundedRange("invalid"),
-            "bytes=0-33554431"
+            MediaRangePolicy.boundedRange("bytes=-500", totalLength: 1_000),
+            "bytes=500-999"
         )
         XCTAssertEqual(
             MediaRangePolicy.boundedRange("bytes=12-999", maximumLength: 128),
@@ -2687,6 +3120,131 @@ final class NonPlaybackPolicyTests: XCTestCase {
         ).services
         XCTAssertTrue(publicAgentServices.allSatisfy { $0.endpoint == nil },
                       "Agent discovery must not invent externally exposed Docker ports")
+
+        // When DSM already resolved primary volume storage (e.g. 6%), container disk_usage("/") (4%) must not overwrite it.
+        let dsmWithStorage = DSMDataSnapshot(
+            device: NASDevice(
+                id: UUID(), name: "DS918+", subtitle: "DSM", model: "DS918+", dsmVersion: "DSM 7.2",
+                mode: .dsmOnly, cpu: 0.15, memory: 0.21, memoryUsedText: "3.4 GB", memoryTotalText: "16 GB",
+                storageUsed: 0.058, storageUsedText: "446 GB", storageTotalText: "7.7 TB", storageFreeText: "7.25 TB",
+                uptimeMinutes: 100, temperatureText: nil, certificate: nil, sshStatus: .disabled
+            ),
+            services: [], containers: [], files: [], tasks: [],
+            videoLibraryItems: [], audioLibraryItems: [], discoveredDevices: [],
+            containerInventoryAvailable: true, packageInventoryAvailable: true, reverseProxyInventoryAvailable: true,
+            agentHealth: nil
+        )
+        let mergedOverDSM = AgentSnapshotMerger.merge(
+            dsm: dsmWithStorage,
+            agent: agent,
+            agentBaseURL: URL(string: "http://192.168.1.20:8787")!,
+            health: AgentHealthSnapshot(handshake: AgentHandshake(
+                agentId: "agent-1", apiVersion: 1, agentVersion: "0.5.0",
+                hostIdentity: "nas", providerHint: "synology", permissionLevel: "read",
+                capabilities: ["docker.containers.read"], containerCount: 0, timestamp: 1_800_000_000
+            ))
+        )
+        XCTAssertEqual(mergedOverDSM.device.storageUsed ?? -1, 0.058, accuracy: 0.0001)
+        XCTAssertEqual(mergedOverDSM.device.storageTotalText, "7.7 TB")
+        XCTAssertEqual(mergedOverDSM.device.storageUsedText, "446 GB")
+    }
+
+    func testAutoSniffedWebUIAndDockerLabelsPromoteUnknownContainersSafely() async throws {
+        let agent = AgentSnapshot(
+            agentId: "agent-1",
+            apiVersion: 1,
+            agentVersion: "0.2.0",
+            timestamp: 1_800_000_000,
+            host: AgentSnapshot.Host(
+                hostname: "nas",
+                platform: "linux",
+                platformRelease: "7.2",
+                architecture: "x86_64",
+                loadAverage: [0.1, 0.2, 0.3],
+                memory: nil,
+                storage: AgentSnapshot.Host.Storage(totalBytes: 16_000, usedBytes: 8_000, freeBytes: 8_000)
+            ),
+            containers: [
+                AgentSnapshot.Container(
+                    id: "custom-wiki",
+                    name: "team-wiki-1",
+                    image: "ghcr.io/custom/my-wiki:latest",
+                    state: "running",
+                    status: "Up",
+                    ports: ["3080:3000/tcp"],
+                    endpoints: [AgentSnapshot.Container.Endpoint(scheme: "http", port: 3080)]
+                ),
+                AgentSnapshot.Container(
+                    id: "labeled-portal",
+                    name: "portal-app",
+                    image: "acme/internal-portal:1.0",
+                    state: "running",
+                    status: "Up",
+                    ports: ["9090:9090/tcp"],
+                    endpoints: [AgentSnapshot.Container.Endpoint(scheme: "http", port: 9090)],
+                    labels: [
+                        "nastart.name": "Media Request Hub",
+                        "nastart.category": "media",
+                        "nastart.visible": "true",
+                    ]
+                ),
+                AgentSnapshot.Container(
+                    id: "redis-cache",
+                    name: "redis",
+                    image: "redis:7-alpine",
+                    state: "running",
+                    status: "Up",
+                    ports: ["6379:6379/tcp"],
+                    endpoints: [AgentSnapshot.Container.Endpoint(scheme: "http", port: 6379)]
+                ),
+            ],
+            inventory: AgentSnapshot.Inventory(dockerAvailable: true, dockerError: nil)
+        )
+
+        let merged = AgentSnapshotMerger.merge(
+            dsm: Self.emptyDSMSnapshot(),
+            agent: agent,
+            agentBaseURL: URL(string: "http://192.168.1.20:8787")!,
+            health: AgentHealthSnapshot(handshake: AgentHandshake(
+                agentId: "agent-1",
+                apiVersion: 1,
+                agentVersion: "0.2.0",
+                hostIdentity: "nas",
+                providerHint: "generic-linux",
+                permissionLevel: "read",
+                capabilities: ["docker.containers.read", "services.detect"],
+                containerCount: 3,
+                timestamp: 1_800_000_000
+            ))
+        )
+
+        let labeled = try XCTUnwrap(merged.services.first { $0.name == "Media Request Hub" })
+        XCTAssertEqual(labeled.category, .media)
+        XCTAssertTrue(labeled.isLaunchpadVisible)
+        XCTAssertEqual(LaunchpadDefaultVisibilityPolicy.reason(for: labeled), .sniffedWebUI)
+
+        let sniffedSnapshot = await AgentSnapshotMerger.sniffUnknownServices(in: merged) { request in
+            if request.url?.port == 3080 {
+                return ServiceWebUIProber.HTTPResponseSnapshot(
+                    statusCode: 200,
+                    contentType: "text/html; charset=utf-8",
+                    finalURL: request.url,
+                    bodyPrefix: Data("<html><head><title>Team Cinema Portal</title></head></html>".utf8)
+                )
+            }
+            throw URLError(.cannotConnectToHost)
+        }
+
+        let wiki = try XCTUnwrap(sniffedSnapshot.services.first { $0.name == "team-wiki-1" })
+        XCTAssertTrue(wiki.isWebUISniffed)
+        XCTAssertEqual(wiki.sniffedWebTitle, "Team Cinema Portal")
+        XCTAssertTrue(wiki.isLaunchpadVisible)
+        XCTAssertEqual(wiki.category, .media)
+        XCTAssertEqual(LaunchpadDefaultVisibilityPolicy.reason(for: wiki), .sniffedWebUI)
+
+        let redis = try XCTUnwrap(sniffedSnapshot.services.first { $0.name == "redis" })
+        XCTAssertFalse(redis.isLaunchpadVisible)
+        XCTAssertFalse(redis.isWebUISniffed)
     }
 
     func testServiceCategoryOrderingRestoresMissingCategories() {
@@ -3388,6 +3946,111 @@ final class NonPlaybackPolicyTests: XCTestCase {
         XCTAssertFalse(decoded.services.contains { $0.source == .manual }, "manual services use their own store")
     }
 
+    func testP2NoteColorMeetsWCAGAAAcrossLightAndDarkCanvas() {
+        func luminance(_ c: UIColor) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            XCTAssertTrue(c.getRed(&r, green: &g, blue: &b, alpha: &a))
+            func lin(_ v: CGFloat) -> Double {
+                let d = Double(v)
+                return d <= 0.03928 ? d / 12.92 : pow((d + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        func contrast(_ a: UIColor, _ b: UIColor) -> Double {
+            let l1 = luminance(a), l2 = luminance(b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let note = UIColor(DeviceInformationStyle.note)
+        let lightNote = note.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        let lightCanvas = UIColor(red: 0.976, green: 0.976, blue: 0.969, alpha: 1)
+        let lightSurface = UIColor.white
+        XCTAssertGreaterThanOrEqual(contrast(lightNote, lightCanvas), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(lightNote, lightSurface), 4.5)
+
+        let darkNote = note.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        let darkCanvas = UIColor(red: 0.071, green: 0.071, blue: 0.078, alpha: 1)
+        let darkSurface = UIColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1)
+        XCTAssertGreaterThanOrEqual(contrast(darkNote, darkCanvas), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(darkNote, darkSurface), 4.5)
+
+        for semanticColor in [AppTheme.secondaryInk, AppTheme.accentDeep] {
+            let resolvedLight = UIColor(semanticColor).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+            let resolvedDark = UIColor(semanticColor).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+            XCTAssertGreaterThanOrEqual(contrast(resolvedLight, lightCanvas), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(resolvedLight, lightSurface), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(resolvedDark, darkCanvas), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(resolvedDark, darkSurface), 4.5)
+        }
+    }
+
+    func testP2MediaInformationPageLayoutThresholds() {
+        for narrow in [CGFloat(390), 440, 820, 899] {
+            XCTAssertFalse(MediaInformationPageLayout.usesStackedColumns(width: narrow, accessibilitySize: false),
+                           "width \(narrow) must stay single column")
+        }
+        for wide in [CGFloat(900), 1024, 1180, 1366] {
+            XCTAssertTrue(MediaInformationPageLayout.usesStackedColumns(width: wide, accessibilitySize: false),
+                          "width \(wide) at standard text must split into 2 columns")
+            XCTAssertFalse(MediaInformationPageLayout.usesStackedColumns(width: wide, accessibilitySize: true),
+                           "width \(wide) at accessibility text must collapse to single column")
+            let leading = MediaInformationPageLayout.stackedLeadingWidth(for: wide)
+            XCTAssertGreaterThanOrEqual(leading, 248)
+            XCTAssertLessThanOrEqual(leading, 320)
+        }
+    }
+
+    func testP2MigratedViewsKeepContinuousCanvasAndInlineTitleContract() throws {
+        let appRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Nastart")
+
+        let migratedBatch2And3Files = [
+            "Features/Devices/DeviceStatusViews.swift",
+            "Features/Launchpad/EmbyLibraryView.swift",
+            "Features/Launchpad/PlexLibraryView.swift",
+            "Features/Launchpad/NavidromeLibraryView.swift",
+            "Features/Launchpad/AudioStationLibraryView.swift",
+            "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
+            "Features/Launchpad/LaunchpadDirectMediaSetupView.swift",
+            "Features/Launchpad/LaunchpadServiceDetailViews.swift",
+            "Features/Tasks/TasksView.swift",
+        ]
+        for rel in migratedBatch2And3Files {
+            let source = try String(contentsOf: appRoot.appendingPathComponent(rel), encoding: .utf8)
+            XCTAssertFalse(source.contains(".nastartPageTheme()"),
+                           "\(rel) regressed to non-continuous .nastartPageTheme()")
+        }
+
+        // Strict functional-text files must not silently drop back to dimmed .secondary outside system icons.
+        for rel in [
+            "Features/Devices/DeviceStatusViews.swift",
+            "Features/Launchpad/LaunchpadDirectMediaSetupView.swift",
+            "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
+        ] {
+            let source = try String(contentsOf: appRoot.appendingPathComponent(rel), encoding: .utf8)
+            XCTAssertFalse(source.contains(".foregroundStyle(.secondary)"),
+                           "\(rel) should use DeviceInformationStyle.note instead of .secondary for functional copy")
+        }
+
+        // Every inline stacked list with a direct .navigationTitle must enforce .inline to prevent AX10 large-title overlap.
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: appRoot, includingPropertiesForKeys: nil))
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let lines = try String(contentsOf: fileURL, encoding: .utf8).components(separatedBy: .newlines)
+            for (idx, line) in lines.enumerated() where line.contains(".nastartInlineStackedPageList()") {
+                let window = lines[max(0, idx - 3)...min(lines.count - 1, idx + 8)].joined(separator: "\n")
+                if window.contains(".navigationTitle(") {
+                    let hasInline = window.contains(".navigationBarTitleDisplayMode(.inline)")
+                        || window.contains(".nastartPaneNavigationTitle(")
+                        || window.contains(".nastartRootNavigationTitle(")
+                    XCTAssertTrue(hasInline,
+                                  "\(fileURL.lastPathComponent):\(idx + 1) uses .nastartInlineStackedPageList() + .navigationTitle without .inline display mode")
+                }
+            }
+        }
+    }
+
     private static func inventoryService(id: UUID = UUID(), source: LaunchpadServiceSource,
                                          endpoint: String = "https://inventory.example.test") -> LaunchpadService {
         LaunchpadService(id: id, name: "Fixture", iconText: "F", category: .media, status: .online,
@@ -3707,8 +4370,10 @@ private final class AuthenticationAPIFixture {
     private let lock = NSLock()
     private var targets: [String: String] = [:]
     private var credentialPosts = 0
+    private var credentialForm: String?
     var logoutTargets: [String: String] { lock.lock(); defer { lock.unlock() }; return targets }
     var loginAttempts: Int { lock.lock(); defer { lock.unlock() }; return credentialPosts }
+    var lastCredentialForm: String? { lock.lock(); defer { lock.unlock() }; return credentialForm }
 
     init(failFileStation: Bool = false, loginResponses: [String]? = nil, loginHTTPStatus: Int = 200) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -3743,7 +4408,9 @@ private final class AuthenticationAPIFixture {
                     body.append(contentsOf: buffer.prefix(count))
                 }
             }
-            let form = URLComponents(string: "https://fixture.test/?" + String(decoding: body, as: UTF8.self))?.queryItems ?? []
+            let encodedForm = String(decoding: body, as: UTF8.self)
+            self?.lock.lock(); self?.credentialForm = encodedForm; self?.lock.unlock()
+            let form = URLComponents(string: "https://fixture.test/?" + encodedForm)?.queryItems ?? []
             XCTAssertEqual(form.first(where: { $0.name == "format" })?.value, "sid")
             if let loginResponses, !loginResponses.isEmpty {
                 return Data(loginResponses[min(attempt - 1, loginResponses.count - 1)].utf8)
@@ -3766,7 +4433,9 @@ private final class FolderAPIFixture {
     private let malformedFirstResponse: Bool
     private let transportErrorAttempts: Int
     private var attempts = 0
+    private var listQuery: String?
     var listAttempts: Int { lock.lock(); defer { lock.unlock() }; return attempts }
+    var lastListQuery: String? { lock.lock(); defer { lock.unlock() }; return listQuery }
 
     init(codes: [Int?], firstTransportError: URLError.Code? = nil,
          transportErrorAttempts: Int = 1, malformedFirstResponse: Bool = false) {
@@ -3787,13 +4456,15 @@ private final class FolderAPIFixture {
         FolderAPIProtocol.remove(id: id)
     }
     private func response(for request: URLRequest) throws -> Data {
-        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+        let query = components?.queryItems ?? []
         if query.first(where: { $0.name == "api" })?.value == "SYNO.API.Info" {
             return Data(#"{"success":true,"data":{"SYNO.FileStation.List":{"path":"entry.cgi","minVersion":1,"maxVersion":2}}}"#.utf8)
         }
         lock.lock()
         let code = codes[min(attempts, codes.count - 1)]
         attempts += 1
+        listQuery = components?.percentEncodedQuery
         let attempt = attempts
         lock.unlock()
         XCTAssertEqual(query.first(where: { $0.name == "_sid" })?.value, "file")
@@ -3823,16 +4494,342 @@ private final class FolderAPIProtocol: URLProtocol {
         let data: Data
         do { data = try handler(request) }
         catch { client?.urlProtocol(self, didFailWithError: error); return }
-        let status = request.httpMethod == "POST"
+        let defaultStatus = request.httpMethod == "POST"
             ? Int(request.value(forHTTPHeaderField: "X-Login-Fixture-Status") ?? "200") ?? 200
             : 200
+        let status = request.value(forHTTPHeaderField: "X-Fixture-Response-Status").flatMap(Int.init) ?? defaultStatus
+        let contentType = request.value(forHTTPHeaderField: "X-Fixture-Content-Type") ?? "application/json"
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                       headerFields: ["Content-Type": "application/json"])!
+                                       headerFields: ["Content-Type": contentType])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+final class FileStationPlaybackURLTests: XCTestCase {
+    func testDownloadURLsPreserveLiteralPlusAfterDSMFormDecoding() throws {
+        try assertDownloadURLs(path: "/video/第一弹+第二弹/片段 100%2B.MP4", sid: "fixture+sid")
+    }
+
+    func testDownloadURLsPreserveOrdinaryPaths() throws {
+        try assertDownloadURLs(path: "/photo/Private/video/普通文件 01.MP4", sid: "fixture-sid")
+    }
+
+    private func assertDownloadURLs(path: String, sid: String) throws {
+        let baseURL = try XCTUnwrap(URL(string: "https://dsm.example.test/prefix"))
+        let lanURL = try XCTUnwrap(URL(string: "https://192.168.1.8:5001"))
+        let endpoints = DSMConnectionEndpoints(primaryDomain: baseURL, lanAddress: lanURL, publicAddress: baseURL)
+        let session = DSMSession(baseURL: baseURL, sid: "main", fileStationSID: sid, account: "fixture",
+                                 allowsSelfSignedCertificates: false, deviceID: nil, endpoints: endpoints)
+        let direct = try XCTUnwrap(session.fileStationOpenURL(path: path))
+        XCTAssertEqual(direct.path, "/prefix/webapi/entry.cgi")
+        let candidates = session.fileStationOpenURLs(path: path)
+        XCTAssertTrue(candidates.contains(direct))
+        XCTAssertTrue(candidates.contains { $0.host == lanURL.host })
+        for url in Set(candidates + [direct]) {
+            var components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let rawQuery = try XCTUnwrap(components.percentEncodedQuery)
+            // DSM normalizes plus signs as HTML form spaces before percent decoding.
+            components.percentEncodedQuery = rawQuery.replacingOccurrences(of: "+", with: "%20")
+            let items = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            let rawPaths = try XCTUnwrap(items["path"])
+            XCTAssertEqual(try JSONDecoder().decode([String].self, from: Data(rawPaths.utf8)), [path])
+            XCTAssertEqual(items["_sid"], sid)
+            XCTAssertEqual(items["api"], "SYNO.FileStation.Download")
+            XCTAssertEqual(items["version"], "2")
+            XCTAssertEqual(items["method"], "download")
+            XCTAssertEqual(items["mode"], #""open""#)
+        }
+    }
+}
+
+final class FileThumbnailTests: XCTestCase {
+    private static let jpegOrPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4byAAQQxwFgBQcgd7NmAizwAAAABJRU5ErkJggg==")!
+    private let endpoint = URL(string: "https://thumbnail.example.test/prefix")!
+    private let sessionID = UUID()
+
+    func testThumbRequestUsesFileStationSessionAndEncodesPlus() async throws {
+        let path = "/photo/第一弹+第二弹 %2B.png"
+        let data = try await thumbnailResponse(path: path, status: 200, mime: "image/png", body: Self.jpegOrPNG) { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/prefix/webapi/entry.cgi")
+            let url = try XCTUnwrap(request.url)
+            let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let rawQuery = try XCTUnwrap(components.percentEncodedQuery)
+            XCTAssertTrue(rawQuery.contains("%2B"))
+            XCTAssertFalse(rawQuery.contains("+"))
+            let fields = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(fields["api"], "SYNO.FileStation.Thumb")
+            XCTAssertEqual(fields["version"], "2")
+            XCTAssertEqual(fields["method"], "get")
+            XCTAssertEqual(fields["size"], "small")
+            XCTAssertEqual(fields["_sid"], "file+sid")
+            let encodedPath = try XCTUnwrap(fields["path"])
+            XCTAssertEqual(try JSONDecoder().decode(String.self, from: Data(encodedPath.utf8)), path)
+        }
+        XCTAssertEqual(data, Self.jpegOrPNG)
+    }
+
+    func testThumbRequestTreatsServerErrorsAndEmptyResponsesAsUnavailable() async throws {
+        for (status, mime, body) in [(404, "image/png", Self.jpegOrPNG),
+                                    (200, "application/json", Data(#"{"success":false,"error":{"code":119}}"#.utf8)),
+                                    (200, "image/png", Data())] {
+            let result = try await thumbnailResponse(path: "/photo/movie.mp4", status: status, mime: mime, body: body)
+            XCTAssertNil(result)
+        }
+    }
+
+#if DEBUG
+    func testVideoThumbnailDiagnosticsSummarizeResponsesWithoutRecordingPayload() throws {
+        let url = try XCTUnwrap(URL(string: "https://thumbnail.example.test/webapi/entry.cgi?_sid=fixture-secret"))
+        let inputs: [(Int, String, Data, String, String?)] = [
+            (404, "text/html", Data("fixture-private-body".utf8), "other", nil),
+            (200, "application/json", Data(#"{"success":false,"error":{"code":119,"sid":"fixture-secret"}}"#.utf8),
+             "jsonObject", "119"),
+            (200, "application/octet-stream", Self.jpegOrPNG, "png", nil),
+            (204, "image/jpeg", Data(), "empty", nil)
+        ]
+        for (status, mime, body, format, code) in inputs {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status,
+                httpVersion: nil, headerFields: ["Content-Type": mime]))
+            let fields = DSMClient.thumbnailDiagnosticFields(data: body, response: response)
+            XCTAssertEqual(fields["httpStatus"], String(status))
+            XCTAssertEqual(fields["mime"], mime)
+            XCTAssertEqual(fields["bodyBytes"], String(body.count))
+            XCTAssertEqual(fields["bodyFormat"], format)
+            XCTAssertEqual(fields["apiCode"], code)
+            XCTAssertFalse(fields.values.contains { $0.contains("fixture") })
+        }
+    }
+#endif
+
+    func testMemoryAndDiskCacheReuseTheDecodedThumbnail() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = FileThumbnailCache(directory: directory)
+        let probe = FetchProbe(data: Self.jpegOrPNG)
+        let key = cacheKey()
+        let initial = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+        let memory = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+        let disk = await FileThumbnailCache(directory: directory)
+            .image(for: key, sessionID: UUID(), fetch: { throw URLError(.notConnectedToInternet) })
+        XCTAssertNotNil(initial)
+        XCTAssertNotNil(memory)
+        XCTAssertNotNil(disk)
+        let count = await probe.count
+        XCTAssertEqual(count, 1)
+        try await cache.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testConcurrentRowsShareOneFetch() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let probe = FetchProbe(data: Self.jpegOrPNG, delayed: true)
+        let key = cacheKey()
+        async let first = cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+        async let second = cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+        let images = await (first, second)
+        XCTAssertNotNil(images.0)
+        XCTAssertNotNil(images.1)
+        let count = await probe.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testLeavingTheLastThumbnailSubscriberCancelsFetchWithoutCooldown() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let key = cacheKey()
+        let started = expectation(description: "thumbnail fetch started")
+        let cancelled = expectation(description: "offscreen fetch cancelled")
+        let row = Task {
+            await cache.image(for: key, sessionID: sessionID) {
+                started.fulfill()
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch {
+                    cancelled.fulfill()
+                    throw error
+                }
+                return nil
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        row.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        let abandoned = await row.value
+        XCTAssertNil(abandoned)
+        let visible = await cache.image(for: key, sessionID: sessionID) { Self.jpegOrPNG }
+        XCTAssertNotNil(visible)
+    }
+
+    func testMissingVideoThumbSharesFrameGenerationAndPersistsTheResult() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = FileThumbnailCache(directory: directory)
+        let key = cacheKey(path: "/photo/movie.mp4")
+        let probe = VideoFrameProbe(succeeds: true)
+        let generate: @Sendable () async -> CGImage? = { await probe.next() }
+        let dsmData = try await thumbnailResponse(path: key.path, status: 404, mime: "text/html", body: Data())
+        async let first = cache.image(for: key, sessionID: sessionID, generate: generate) { dsmData }
+        async let second = cache.image(for: key, sessionID: sessionID, generate: generate) { dsmData }
+        let rows = await (first, second)
+        XCTAssertEqual(rows.0?.width, 7)
+        XCTAssertEqual(rows.1?.width, 7)
+
+        let memory = await cache.image(for: key, sessionID: sessionID, generate: generate) {
+            XCTFail("Memory hit must skip DSM")
+            return nil
+        }
+        let disk = await FileThumbnailCache(directory: directory).image(for: key, sessionID: UUID(), generate: generate) {
+            XCTFail("Disk hit must skip DSM")
+            return nil
+        }
+        XCTAssertEqual(memory?.width, 7)
+        XCTAssertEqual(disk?.width, 7)
+        let count = await probe.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testFailedVideoFrameUsesExistingRetryCooldown() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let key = cacheKey(path: "/photo/movie.mp4")
+        let dsm = FetchProbe(data: nil)
+        let probe = VideoFrameProbe(succeeds: false)
+        for _ in 0..<2 {
+            let result = await cache.image(for: key, sessionID: sessionID, generate: { await probe.next() }) {
+                try await dsm.next()
+            }
+            XCTAssertNil(result)
+        }
+        let dsmCount = await dsm.count
+        let frameCount = await probe.count
+        XCTAssertEqual(dsmCount, 1)
+        XCTAssertEqual(frameCount, 1)
+    }
+
+    func testDSMVideoThumbnailTakesPriorityOverLocalFrame() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let result = await cache.image(for: cacheKey(path: "/photo/movie.mp4"), sessionID: sessionID, generate: {
+            XCTFail("DSM thumbnail should suppress local generation")
+            return nil
+        }) { Self.jpegOrPNG }
+        XCTAssertNotNil(result)
+    }
+
+    func testVideoThumbnailDeadlineCancelsStreamPreparation() async {
+        let cancelled = expectation(description: "stream preparation cancelled")
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await FileVideoThumbnail.image(timeout: .milliseconds(50), openStream: {
+            do {
+                try await Task.sleep(for: .seconds(5))
+                throw URLError(.timedOut)
+            } catch is CancellationError {
+                cancelled.fulfill()
+                throw CancellationError()
+            }
+        }, closeStream: { _ in XCTFail("Stream did not open") })
+        XCTAssertNil(result)
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(2))
+        await fulfillment(of: [cancelled], timeout: 1)
+    }
+
+    func testUnavailableAndInvalidThumbnailsStayOnFallbackDuringScrolling() async {
+        for data in [nil, Data("not an image".utf8)] {
+            let cache = FileThumbnailCache(directory: nil)
+            let probe = FetchProbe(data: data)
+            let key = cacheKey()
+            let first = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+            let second = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+            XCTAssertNil(first)
+            XCTAssertNil(second)
+            let count = await probe.count
+            XCTAssertEqual(count, 1)
+        }
+    }
+
+    func testNetworkFailureKeepsFallbackAndDoesNotPoisonANewSession() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let probe = FetchProbe(data: nil, networkFailure: true)
+        let key = cacheKey()
+        let failed = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+        let suppressed = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+        let restored = await cache.image(for: key, sessionID: UUID(), fetch: { Self.jpegOrPNG })
+        XCTAssertNil(failed)
+        XCTAssertNil(suppressed)
+        XCTAssertNotNil(restored)
+        let count = await probe.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testCacheIsolatesAccountsAndFileVersions() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let probe = FetchProbe(data: Self.jpegOrPNG)
+        for key in [cacheKey(), cacheKey(account: "another-fixture"), cacheKey(size: 11)] {
+            let result = await cache.image(for: key, sessionID: sessionID, fetch: { try await probe.next() })
+            XCTAssertNotNil(result)
+        }
+        let count = await probe.count
+        XCTAssertEqual(count, 3)
+    }
+
+    private func cacheKey(account: String = "fixture", size: Int64 = 10, path: String = "/photo/test+file.png") -> FileThumbnailKey {
+        FileThumbnailKey(endpoint: endpoint, account: account, path: path, modifiedAt: nil, sizeBytes: size)
+    }
+
+    private func thumbnailResponse(path: String, status: Int, mime: String, body: Data,
+                                   inspect: @escaping (URLRequest) throws -> Void = { _ in }) async throws -> Data? {
+        let id = UUID().uuidString
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FolderAPIProtocol.self]
+        configuration.httpAdditionalHeaders = ["X-Folder-Fixture": id, "X-Fixture-Response-Status": String(status),
+                                               "X-Fixture-Content-Type": mime]
+        let transport = URLSession(configuration: configuration)
+        FolderAPIProtocol.install(id: id) { request in
+            try inspect(request)
+            return body
+        }
+        defer { transport.invalidateAndCancel(); FolderAPIProtocol.remove(id: id) }
+        let session = DSMSession(baseURL: endpoint, sid: "fixture-main", fileStationSID: "file+sid", account: "fixture",
+                                 allowsSelfSignedCertificates: false, deviceID: nil)
+        return try await DSMClient(baseURL: endpoint, urlSession: transport).fileThumbnail(session: session, path: path)
+    }
+
+    private actor FetchProbe {
+        let data: Data?
+        let delayed: Bool
+        let networkFailure: Bool
+        private(set) var count = 0
+
+        init(data: Data?, delayed: Bool = false, networkFailure: Bool = false) {
+            self.data = data
+            self.delayed = delayed
+            self.networkFailure = networkFailure
+        }
+
+        func next() async throws -> Data? {
+            count += 1
+            if delayed { try await Task.sleep(nanoseconds: 30_000_000) }
+            if networkFailure { throw URLError(.notConnectedToInternet) }
+            return data
+        }
+    }
+
+    private actor VideoFrameProbe {
+        let succeeds: Bool
+        private(set) var count = 0
+
+        init(succeeds: Bool) { self.succeeds = succeeds }
+
+        func next() async -> CGImage? {
+            count += 1
+            try? await Task.sleep(for: .milliseconds(30))
+            guard succeeds else { return nil }
+            return CGContext(data: nil, width: 7, height: 5, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpaceCreateDeviceRGB(),
+                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage()
+        }
+    }
 }
 
 @MainActor
@@ -3954,6 +4951,16 @@ private final class DroppingResumeDefaults: UserDefaults {
 
 // MARK: - 第八批：可注入偏好域与缓存清理步骤
 
+final class LaunchpadThemePreviewLayoutTests: XCTestCase {
+    func testOnlyStackedPreviewSplitsWhenActualWidthAllowsIt() {
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .commandCenter, width: 559, accessibility: false))
+        XCTAssertTrue(LaunchpadThemePreviewLayout.usesSplit(theme: .commandCenter, width: 560, accessibility: false))
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .commandCenter, width: 1000, accessibility: true))
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .cleanGrid, width: 1000, accessibility: false))
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .glassDeck, width: 1000, accessibility: false))
+    }
+}
+
 final class AppearanceStoreInjectionTests: XCTestCase {
     private func makeSuite() -> UserDefaults {
         let name = "nastart.tests.appearance.\(UUID().uuidString)"
@@ -4015,6 +5022,73 @@ final class AppearanceStoreInjectionTests: XCTestCase {
         suite.set(false, forKey: AppearancePreferenceKeys.compactMetrics)
         store.reloadFromDefaults()
         XCTAssertFalse(store.compactMetrics)
+    }
+
+    @MainActor
+    func testDebugPlusOverrideTogglesHasPlusInIsolatedDefaultsOnly() {
+        let suite = makeSuite()
+        let standardBefore = UserDefaults.standard.object(forKey: EntitlementStore.debugPlusOverrideKey)
+        let store = EntitlementStore(offlineFixtureStatus: .free, debugPlusDefaults: suite)
+
+        XCTAssertFalse(store.isDebugPlusActive)
+        XCTAssertFalse(store.hasPlus)
+        XCTAssertFalse(store.canUse(.advancedThemes))
+
+        store.isDebugPlusOverrideEnabled = true
+
+        XCTAssertTrue(store.isDebugPlusActive)
+        XCTAssertTrue(store.hasPlus)
+        XCTAssertTrue(store.canUse(.advancedThemes))
+        XCTAssertEqual(suite.object(forKey: EntitlementStore.debugPlusOverrideKey) as? Bool, true)
+        XCTAssertEqual(
+            UserDefaults.standard.object(forKey: EntitlementStore.debugPlusOverrideKey) as? Bool,
+            standardBefore as? Bool
+        )
+
+        store.isDebugPlusOverrideEnabled = false
+
+        XCTAssertFalse(store.isDebugPlusActive)
+        XCTAssertFalse(store.hasPlus)
+        XCTAssertFalse(store.canUse(.advancedThemes))
+    }
+
+    @MainActor
+    func testBatch1CommandCenterIsFreeWhileGlassDeckAndCloudSyncPauseNonDestructivelyOnExpiry() {
+        XCTAssertFalse(LaunchpadTheme.cleanGrid.isPremium)
+        XCTAssertFalse(LaunchpadTheme.commandCenter.isPremium)
+        XCTAssertTrue(LaunchpadTheme.glassDeck.isPremium)
+
+        let suite = makeSuite()
+        let appearance = AppearanceStore(defaults: suite, noteChange: {})
+        appearance.launchpadTheme = .commandCenter
+
+        let freeStore = EntitlementStore(offlineFixtureStatus: .free, debugPlusDefaults: suite)
+        XCTAssertEqual(freeStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .commandCenter)
+        XCTAssertFalse(freeStore.canUse(.iCloudSync))
+        XCTAssertFalse(freeStore.canUse(.advancedThemes))
+
+        let expiredStore = EntitlementStore(offlineFixtureStatus: .expired, debugPlusDefaults: suite)
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .commandCenter)
+        XCTAssertFalse(expiredStore.canUse(.iCloudSync))
+
+        // Saved Glass Deck preset falls back cleanly on expiry and restores when Plus becomes active again.
+        appearance.launchpadTheme = .glassDeck
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .cleanGrid)
+        XCTAssertEqual(suite.string(forKey: LaunchpadTheme.storageKey), LaunchpadTheme.glassDeck.rawValue)
+        XCTAssertEqual(appearance.launchpadTheme, .glassDeck)
+
+        expiredStore.isDebugPlusOverrideEnabled = true
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .glassDeck)
+        expiredStore.isDebugPlusOverrideEnabled = false
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .cleanGrid)
+        XCTAssertEqual(suite.string(forKey: LaunchpadTheme.storageKey), LaunchpadTheme.glassDeck.rawValue)
+
+        // CloudSync pause on expiry keeps local tasks, history, and user's enabled preference intact.
+        suite.set(true, forKey: "sync.icloud.enabled.v1")
+        let syncStore = CloudSyncStore(defaults: suite, database: MockCloudSyncDatabase())
+        syncStore.pauseForEntitlementExpiration()
+        XCTAssertTrue(syncStore.isEnabled)
+        XCTAssertEqual(syncStore.status, .disabled)
     }
 }
 
@@ -4888,6 +5962,86 @@ final class CloudSyncStatusTests: XCTestCase {
         XCTAssertEqual(Self.presentation(status: .syncing).syncNow, .syncing)
     }
 
+    func testPartialSyncFailureDoesNotAdvanceLastSuccessfulSyncAt() async {
+        let fixture = CloudSyncFixture()
+        defer { fixture.cleanUp() }
+        fixture.database.failingWrites = [CloudSyncDomain.tasks.recordID.recordName]
+
+        await fixture.sync()
+
+        XCTAssertNil(fixture.store.lastSuccessfulSyncAt)
+        XCTAssertNotNil(fixture.store.lastSuccessfulSyncAt(for: .services))
+        XCTAssertNil(fixture.store.lastSuccessfulSyncAt(for: .tasks))
+        guard case .failed = fixture.store.status else {
+            return XCTFail("Expected .failed status, got \(fixture.store.status)")
+        }
+    }
+
+    func testBindSchedulesSyncOnChangesAndBlocksWhenPlusExpires() async throws {
+        let fixture = CloudSyncFixture(observesDataStoreChanges: true)
+        defer { fixture.cleanUp() }
+
+        var plusEntitled = true
+        fixture.store.bind(
+            dataStore: fixture.dataStore,
+            appearanceStore: fixture.appearanceStore,
+            isSyncEntitled: { plusEntitled }
+        )
+
+        fixture.defaults.set("noise", forKey: "unrelated.debug.key")
+        XCTAssertFalse(fixture.store.observePreferencesChange())
+
+        fixture.defaults.set(AppThemeMode.dark.rawValue, forKey: AppThemeMode.storageKey)
+        XCTAssertTrue(fixture.store.observePreferencesChange())
+        try await Task.sleep(nanoseconds: 1_150_000_000)
+        XCTAssertFalse(fixture.database.writes.isEmpty)
+
+        let writesBeforeExpiry = fixture.database.writes.count
+        plusEntitled = false
+        fixture.store.pauseForEntitlementExpiration()
+        XCTAssertTrue(fixture.store.isEnabled)
+        XCTAssertEqual(fixture.store.status, .disabled)
+
+        fixture.defaults.set(AppThemeMode.light.rawValue, forKey: AppThemeMode.storageKey)
+        XCTAssertTrue(fixture.store.observePreferencesChange())
+        await fixture.store.syncNow(dataStore: fixture.dataStore, appearanceStore: fixture.appearanceStore)
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        XCTAssertEqual(fixture.database.writes.count, writesBeforeExpiry)
+        XCTAssertEqual(fixture.store.status, .disabled)
+    }
+
+    func testSyncNowQueuesFollowUpSyncForEditDuringInFlightWrite() async throws {
+        let fixture = CloudSyncFixture(observesDataStoreChanges: true)
+        defer { fixture.cleanUp() }
+
+        fixture.store.bind(
+            dataStore: fixture.dataStore,
+            appearanceStore: fixture.appearanceStore,
+            isSyncEntitled: { true }
+        )
+        var injectedDuringFirstWrite = false
+        fixture.database.beforeStore = { _ in
+            guard !injectedDuringFirstWrite else { return }
+            injectedDuringFirstWrite = true
+            Task { @MainActor in
+                await fixture.store.syncNow(
+                    dataStore: fixture.dataStore,
+                    appearanceStore: fixture.appearanceStore
+                )
+            }
+        }
+        fixture.dataStore.addManualService(
+            name: "Initial",
+            endpoint: URL(string: "https://initial.example.test")!,
+            category: .media,
+            iconText: "I"
+        )
+        await fixture.sync()
+        XCTAssertTrue(injectedDuringFirstWrite)
+        try await Task.sleep(nanoseconds: 1_150_000_000)
+        XCTAssertGreaterThan(fixture.database.reads.count, 3)
+    }
+
     private static func task(_ title: String) -> TaskItem {
         TaskItem(id: UUID(), title: title, subtitle: "", symbol: "bell", isUrgent: false)
     }
@@ -5079,5 +6233,145 @@ private final class MockCloudSyncDatabase: CloudSyncDatabase {
         records[name] = record.copy() as? CKRecord
         writes.append(name)
         afterStore?(name)
+    }
+}
+
+@MainActor
+final class DSONEAudioAndPhotoTests: XCTestCase {
+    func testNavidromeEstimatedHomeSongCountText() {
+        XCTAssertEqual(NavidromeLibraryView.estimatedHomeSongCountText(albums: [], hasMoreAlbums: false), "搜索")
+
+        let a1 = SubsonicAlbum(id: "a1", name: "Album 1", songCount: 10)
+        let a2 = SubsonicAlbum(id: "a2", name: "Album 2", songCount: 14)
+        let a3 = SubsonicAlbum(id: "a3", name: "Album 3", songCount: nil)
+        XCTAssertEqual(NavidromeLibraryView.estimatedHomeSongCountText(albums: [a1, a2, a3], hasMoreAlbums: false), "24")
+        XCTAssertEqual(NavidromeLibraryView.estimatedHomeSongCountText(albums: [a1, a2, a3], hasMoreAlbums: true), "24+")
+    }
+
+    func testAudioStationStoreHasMoreDefaultsAndDisconnectReset() {
+        let store = AudioStationStore()
+        for tab in AudioStationTab.allCases {
+            XCTAssertFalse(store.hasMore(for: tab))
+        }
+        store.disconnect()
+        XCTAssertTrue(store.albums.isEmpty)
+        XCTAssertTrue(store.songs.isEmpty)
+        XCTAssertTrue(store.artists.isEmpty)
+        XCTAssertTrue(store.playlists.isEmpty)
+        XCTAssertTrue(store.folderEntries.isEmpty)
+    }
+
+    func testVinylShelfRendersOpaqueCoverOverRecord() throws {
+        let view = AudioVinylAlbumShelfCard(title: "Album", subtitle: nil) { Color.clear }
+            .environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.cgImage)
+        let context = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let center = (66 * image.width + 75) * 4
+        XCTAssertGreaterThan(pixels[center], 190, "A transparent cover must show its light backing")
+        XCTAssertEqual(pixels[center + 3], 255)
+    }
+
+    func testMultiTrackSpecsWrapByPillAtCompactWidth() {
+        let tracks = "Mandarin AC3 5.1 / Cantonese AC3 5.1"
+        let single = UIHostingController(rootView: MediaEditorialSpecStrip(pills: [tracks]))
+        let all = UIHostingController(rootView: MediaEditorialSpecStrip(
+            pills: ["1080p HEVC", tracks, "MKV", "5.63 GB", "我的媒体库"]))
+        let proposal = CGSize(width: 350, height: 1000)
+        let singleHeight = single.sizeThatFits(in: proposal).height
+        let allSize = all.sizeThatFits(in: proposal)
+        XCTAssertLessThanOrEqual(allSize.width, proposal.width)
+        XCTAssertLessThan(singleHeight, 54, "The long track pill should use at most two compact lines")
+        XCTAssertGreaterThan(allSize.height, singleHeight, "Wrap whole pills to a new row")
+        XCTAssertLessThan(allSize.height, 100, "The specification strip should remain compact")
+    }
+
+    func testFileBrowserViewModeToggleAndMediaFilter() {
+        XCTAssertEqual(FileBrowserViewMode.list.toggled, .grid)
+        XCTAssertEqual(FileBrowserViewMode.grid.toggled, .list)
+        XCTAssertEqual(FileBrowserViewMode.list.symbolName, "list.bullet")
+        XCTAssertEqual(FileBrowserViewMode.grid.symbolName, "square.grid.2x2")
+
+        let folder = FileItem(id: UUID(), name: "旅行照片", subtitle: "/photos", kind: .folder, sizeText: nil, children: [])
+        let image = FileItem(id: UUID(), name: "IMG_001.JPG", subtitle: "2.4 MB", path: "/photos/IMG_001.JPG", kind: .image, sizeText: "2.4 MB", children: [])
+        let video = FileItem(id: UUID(), name: "CLIP_002.MOV", subtitle: "42 MB", path: "/photos/CLIP_002.MOV", kind: .video, sizeText: "42 MB", children: [])
+        let audio = FileItem(id: UUID(), name: "BGM.FLAC", subtitle: "30 MB", path: "/photos/BGM.FLAC", kind: .audio, sizeText: "30 MB", children: [])
+        let doc = FileItem(id: UUID(), name: "notes.txt", subtitle: "4 KB", path: "/photos/notes.txt", kind: .text, sizeText: "4 KB", children: [])
+
+        let items = [folder, image, video, audio, doc]
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .all).map(\.name),
+                       ["旅行照片", "IMG_001.JPG", "CLIP_002.MOV", "BGM.FLAC", "notes.txt"])
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .media).map(\.name),
+                       ["IMG_001.JPG", "CLIP_002.MOV"])
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .images).map(\.name),
+                       ["IMG_001.JPG"])
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .videos).map(\.name),
+                       ["CLIP_002.MOV"])
+    }
+
+    func testFileBrowserReturnResolverPreservesExactAndAdjacentTargets() {
+        let folderA = FileItem(id: UUID(), name: "A", subtitle: "/A", path: "/A", kind: .folder, sizeText: nil, children: [])
+        let folderB = FileItem(id: UUID(), name: "B", subtitle: "/B", path: "/B", kind: .folder, sizeText: nil, children: [])
+        let file1 = FileItem(id: UUID(), name: "1.txt", subtitle: "Text", path: "/1.txt", kind: .text, sizeText: "1 KB", children: [])
+        let file2 = FileItem(id: UUID(), name: "2.txt", subtitle: "Text", path: "/2.txt", kind: .text, sizeText: "2 KB", children: [])
+        let file3 = FileItem(id: UUID(), name: "3.txt", subtitle: "Text", path: "/3.txt", kind: .text, sizeText: "3 KB", children: [])
+        let initial = [folderA, folderB, file1, file2, file3]
+
+        // 1. Refresh changes UUIDs but keeps matching path -> exact item preserved.
+        let file2Refreshed = FileItem(id: UUID(), name: "2.txt", subtitle: "Text", path: "/2.txt", kind: .text, sizeText: "4 KB", children: [])
+        if case .exact(let matched) = FileBrowserReturnResolver.resolve(
+            targetPath: "/2.txt", wasFolder: false, previousItems: initial,
+            updatedItems: [folderA, folderB, file1, file2Refreshed, file3]
+        ) {
+            XCTAssertEqual(matched.id, file2Refreshed.id)
+            XCTAssertEqual(matched.sizeText, "4 KB")
+        } else {
+            XCTFail("Expected exact match when path still exists")
+        }
+
+        // 2. Removing middle file falls back to next file in the same group (not folders).
+        if case .adjacent(let nextSibling) = FileBrowserReturnResolver.resolve(
+            targetPath: "/2.txt", wasFolder: false, previousItems: initial,
+            updatedItems: [folderA, folderB, file1, file3]
+        ) {
+            XCTAssertEqual(nextSibling.path, "/3.txt")
+        } else {
+            XCTFail("Expected next adjacent file")
+        }
+
+        // 3. Removing last file falls back to previous file in the same group.
+        if case .adjacent(let prevSibling) = FileBrowserReturnResolver.resolve(
+            targetPath: "/3.txt", wasFolder: false, previousItems: initial,
+            updatedItems: [folderA, folderB, file1, file2]
+        ) {
+            XCTAssertEqual(prevSibling.path, "/2.txt")
+        } else {
+            XCTFail("Expected previous adjacent file")
+        }
+
+        // 4. Removing last remaining file falls back to groupRoot even while folders remain.
+        if case .groupRoot = FileBrowserReturnResolver.resolve(
+            targetPath: "/1.txt", wasFolder: false, previousItems: [folderA, file1],
+            updatedItems: [folderA]
+        ) {
+            // Expected.
+        } else {
+            XCTFail("Expected groupRoot fallback when no items remain in the file group")
+        }
+
+        // 5. Removing target folder falls back to adjacent folder, not files.
+        if case .adjacent(let folderFallback) = FileBrowserReturnResolver.resolve(
+            targetPath: "/A", wasFolder: true, previousItems: initial,
+            updatedItems: [folderB, file1, file2]
+        ) {
+            XCTAssertEqual(folderFallback.path, "/B")
+        } else {
+            XCTFail("Expected adjacent folder fallback")
+        }
     }
 }

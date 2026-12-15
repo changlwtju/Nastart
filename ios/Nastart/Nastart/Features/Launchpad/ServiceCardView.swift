@@ -1,4 +1,5 @@
 import SwiftUI
+import NetworkMedia
 
 struct ServiceCardView: View {
     let service: LaunchpadService
@@ -10,31 +11,43 @@ struct ServiceCardView: View {
                 ServiceIconView(service: service, size: 34)
 
                 Spacer()
-                StatusDot(status: service.status)
+                StatusDot(status: dataStore.displayedStatus(for: service))
             }
 
             Spacer(minLength: 2)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(service.name)
-                    .font(.headline.weight(.semibold))
-                    .lineLimit(1)
-                Text(LocalizedStringKey(service.subtitle))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(service.name)
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(1)
+                    if service.isWebUISniffed {
+                        Text("launchpad.service.sniffed_badge")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(AppTheme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppTheme.accent.opacity(0.12), in: Capsule())
+                    }
+                }
+                if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
+                    Text(sniffedTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                } else {
+                    Text(LocalizedStringKey(service.subtitle))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: service.isMedia ? 126 : 108)
-        .background(cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
+        .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .contextMenu {
             Button(role: .destructive) {
                 dataStore.setService(service, visibleOnLaunchpad: false)
@@ -43,29 +56,24 @@ struct ServiceCardView: View {
             }
         }
     }
-
-    private var cardBackground: some ShapeStyle {
-        AnyShapeStyle(Color(.secondarySystemGroupedBackground))
-    }
-
 }
 
 struct ServiceIconView: View {
     let service: LaunchpadService
-    var size: CGFloat = 36
+    var size: CGFloat = AppTheme.iconBadgeSize
 
     private var iconColor: Color { AppTheme.accent }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Image(systemName: service.symbolName)
-                .font(.system(size: size * 0.4, weight: .medium))
+                .font(.system(size: size * 0.44, weight: .medium))
                 .foregroundStyle(iconColor)
                 .frame(width: size, height: size)
-                .background(iconColor.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+                .background(iconColor.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous)
                         .stroke(AppTheme.hairline, lineWidth: 1)
                 }
 
@@ -147,7 +155,43 @@ extension LaunchpadService {
         return normalizedName.contains("code-server") || normalizedName.contains("codex-server")
     }
 
+    var isEmby: Bool {
+        MediaServiceProduct.hint(name: name, detail: detail) == .emby
+    }
+
+    var isAudioStation: Bool {
+        MediaServiceProduct.hint(name: name, detail: detail) == .audioStation
+    }
+
+    var isNavidrome: Bool {
+        MediaServiceProduct.hint(name: name, detail: detail) == .navidrome
+    }
+
+    var isPlex: Bool {
+        MediaServiceProduct.hint(name: name, detail: detail) == .plex
+    }
+
+    var isSubsonic: Bool {
+        let product = MediaServiceProduct.hint(name: name, detail: detail)
+        if product == .navidrome || product == .subsonic { return true }
+        let fingerprint = [
+            name,
+            subtitle,
+            detail,
+            endpoint?.absoluteString ?? "",
+            alternateEndpoint?.absoluteString ?? ""
+        ]
+        .joined(separator: " ")
+        .lowercased()
+        return fingerprint.contains("navidrome")
+            || fingerprint.contains("subsonic")
+            || fingerprint.contains("opensubsonic")
+            || fingerprint.contains("gonic")
+            || fingerprint.contains("airsonic")
+    }
+
     var isJellyfin: Bool {
+        guard !isEmby else { return false }
         let fingerprint = [
             name,
             subtitle,

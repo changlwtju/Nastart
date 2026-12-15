@@ -53,6 +53,7 @@ enum CloudSyncMergePolicy {
 /// shared by iOS and tvOS; only iOS chooses the tasks and preferences records.
 struct CloudSyncRecord {
     static let services = Self(recordType: "NastartServices", recordName: "services-workspace")
+    static let tasks = Self(recordType: "NastartTasks", recordName: "tasks-workspace")
     static let schemaVersion = 2
     static let payloadField = "payload"
     private static let updatedAtField = "updatedAt"

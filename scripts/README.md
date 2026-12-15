@@ -8,6 +8,7 @@
 | --- | --- |
 | 项目与文档检查 | `preflight.sh`、`preflight.py`、`check_documentation.py` |
 | Xcode 构建与链接检查 | `xcodebuild_nastart.sh`、`verify_playback_linkage.py`、`embed_swift_compat_span.sh` |
+| iOS Release 开发签名归档与 IPA 导出 | `release_build.sh` · [构建与版本规则](../docs/development/IOS-RELEASE-BUILD.md) |
 | 已配对无线设备与安装 | `discover_paired_wireless_device.py`、`install_paired_wireless_app.py`；先读[无线操作规范](../docs/development/IPHONE18-WIFI-UPDATE.md) |
 | WDA 与原生界面操作 | `prepare_wda_recovery.sh`、`start_wda_iphone.sh`、`wda_capture.py`、`wda_native_actions.py`、`wda_command_guard.py`、`wda_usb_session.py` |
 | 真机诊断与采样 | `download_device_diagnostics.py`、`device_graphics_probe.py`、`device_packet_budget.py`、`ui_scroll_probe.py`、`tidevice_private.py` |

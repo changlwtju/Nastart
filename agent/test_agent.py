@@ -29,12 +29,14 @@ from nastart_agent import (
     AgentState,
     advertise_agent,
     discovery_agent_version,
+    docker_containers,
     handshake,
     host_snapshot,
     main,
     pairing_view_authorization,
     pairing_view_key,
     sample_interval_seconds,
+    sanitize_docker_labels,
     valid_pairing_code,
 )
 
@@ -181,6 +183,9 @@ class AgentStateTests(unittest.TestCase):
         body = json.dumps({"code": code}).encode()
         status, paired = request(state, "POST", "/v1/pair", body=body)
         self.assertEqual(status, 200)
+        self.assertEqual(paired["apiVersion"], 1)
+        self.assertFalse(state.authenticates(None))
+        self.assertFalse(state.authenticates("Bearer   "))
         self.assertEqual(request(state, "POST", "/v1/pair", body=body)[0], 401)
         restarted, new_code = start()
         self.assertNotIn(new_code, {"123456", code})
@@ -736,6 +741,72 @@ class DockerSocketProxyTests(unittest.TestCase):
         with DockerSocketProxy(str(stale_path), self.proxy.docker_socket_path):
             self.assertTrue(stale_path.is_socket())
             self.assertEqual(stat.S_IMODE(stale_path.stat().st_mode), 0o666)
+
+
+class DockerLabelSanitizationTests(unittest.TestCase):
+    def test_sanitize_docker_labels_keeps_presentation_keys_and_strips_secrets(self):
+        cleaned = sanitize_docker_labels(
+            {
+                "nastart.name": "Alist Hub",
+                "nastart.url": "https://user:secret@nas.local:5244/dav?token=123#frag",
+                "homepage.group": "media",
+                "org.opencontainers.image.title": "AList",
+                "com.docker.compose.project": "media-stack",
+                "POSTGRES_PASSWORD": "secret",
+                "traefik.http.middlewares.auth.basicauth.users": "admin:hash",
+            }
+        )
+        self.assertEqual(
+            cleaned,
+            {
+                "nastart.name": "Alist Hub",
+                "nastart.url": "https://nas.local:5244/dav",
+                "homepage.group": "media",
+                "org.opencontainers.image.title": "AList",
+                "com.docker.compose.project": "media-stack",
+            },
+        )
+
+    def test_docker_containers_includes_sanitized_labels(self):
+        sample_payload = json.dumps(
+            [
+                {
+                    "Id": "1234567890abcdef",
+                    "Names": ["/custom-wiki"],
+                    "Image": "ghcr.io/example/wiki:latest",
+                    "State": "running",
+                    "Status": "Up 2 hours",
+                    "Ports": [{"Type": "tcp", "PublicPort": 3080, "PrivatePort": 3000}],
+                    "Labels": {
+                        "nastart.name": "Team Wiki",
+                        "nastart.category": "tools",
+                        "SECRET_TOKEN": "drop-me",
+                    },
+                }
+            ]
+        ).encode("utf-8")
+
+        class FakeConnection:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def request(self, *_args, **_kwargs):
+                pass
+
+            def getresponse(self):
+                return SimpleNamespace(status=200, read=lambda: sample_payload)
+
+            def close(self):
+                pass
+
+        with patch("nastart_agent.UnixHTTPConnection", FakeConnection):
+            containers, err = docker_containers()
+        self.assertIsNone(err)
+        self.assertEqual(len(containers), 1)
+        self.assertEqual(
+            containers[0]["labels"],
+            {"nastart.name": "Team Wiki", "nastart.category": "tools"},
+        )
 
 
 if __name__ == "__main__":

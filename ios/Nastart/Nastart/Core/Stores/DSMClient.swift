@@ -316,11 +316,28 @@ private enum DSMFormatters {
     }
 }
 
+enum DSMReachabilityProbeResult: Equatable, Sendable {
+    case reachable
+    case certificateUntrusted
+    case unreachable
+}
+
 final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
     private let trustedHost: String?
+    private let stage: String
+    private let fallbackRequestID: String?
+    private let pinStore: CertificatePinStore
 
-    init(trustedHost: String? = nil) {
+    init(
+        trustedHost: String? = nil,
+        stage: String = "dsmClient",
+        fallbackRequestID: String? = nil,
+        pinStore: CertificatePinStore = .shared
+    ) {
         self.trustedHost = trustedHost
+        self.stage = stage
+        self.fallbackRequestID = fallbackRequestID
+        self.pinStore = pinStore
     }
 
     func urlSession(
@@ -339,9 +356,16 @@ final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
             return
         }
 
-        guard let credential = CertificatePinStore.shared.credential(
+        let taskRequestID = task.taskDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestID = (taskRequestID?.isEmpty == false) ? taskRequestID : fallbackRequestID
+        guard let credential = pinStore.credential(
             for: challenge,
-            expectedHost: expectedHost
+            expectedHost: expectedHost,
+            context: TLSPinDiagnosticsContext(
+                stage: stage,
+                requestID: requestID,
+                targetURL: task.currentRequest?.url ?? task.originalRequest?.url
+            )
         ) else {
             let disposition: URLSession.AuthChallengeDisposition =
                 challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
@@ -369,7 +393,8 @@ final class DSMClient {
     private let baseURL: URL
     private let urlSession: URLSession
     private let allowsSelfSignedCertificates: Bool
-    private let sessionDelegate: URLSessionDelegate?
+    private let pinStore: CertificatePinStore
+    private let ownsURLSession: Bool
     private let apiInfoCacheLock = NSLock()
     private var cachedFileStationAPIInfo: DSMJSONValue?
     private let diagnosticClientID = String(UUID().uuidString.prefix(8))
@@ -377,17 +402,23 @@ final class DSMClient {
     init(
         baseURL: URL,
         allowsSelfSignedCertificates: Bool = false,
-        urlSession: URLSession? = nil
+        urlSession: URLSession? = nil,
+        pinStore: CertificatePinStore = .shared
     ) {
         self.baseURL = baseURL
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
+        self.pinStore = pinStore
+        ownsURLSession = urlSession == nil
 
         if let urlSession {
             self.urlSession = urlSession
-            self.sessionDelegate = nil
         } else if allowsSelfSignedCertificates {
-            let delegate = DSMCertificateTrustDelegate(trustedHost: baseURL.host)
-            self.sessionDelegate = delegate
+            let delegate = DSMCertificateTrustDelegate(
+                trustedHost: baseURL.host,
+                stage: "dsmClient",
+                fallbackRequestID: diagnosticClientID,
+                pinStore: pinStore
+            )
             self.urlSession = URLSession(
                 configuration: Self.sessionConfiguration(),
                 delegate: delegate,
@@ -395,8 +426,66 @@ final class DSMClient {
             )
         } else {
             self.urlSession = URLSession(configuration: Self.sessionConfiguration())
-            self.sessionDelegate = nil
         }
+    }
+
+    static func makeRequestID() -> String {
+        String(UUID().uuidString.prefix(8))
+    }
+
+    static func data(
+        for request: URLRequest,
+        on session: URLSession,
+        requestID: String = makeRequestID()
+    ) async throws -> (Data, URLResponse) {
+        final class TaskBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var task: URLSessionDataTask?
+            private var isCancelled = false
+
+            func start(_ task: URLSessionDataTask) {
+                lock.lock()
+                let shouldCancel = isCancelled
+                self.task = task
+                lock.unlock()
+                if shouldCancel {
+                    task.cancel()
+                } else {
+                    task.resume()
+                }
+            }
+
+            func cancel() {
+                lock.lock()
+                isCancelled = true
+                let current = task
+                lock.unlock()
+                current?.cancel()
+            }
+        }
+
+        let box = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request) { data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let data, let response {
+                        continuation.resume(returning: (data, response))
+                    } else {
+                        continuation.resume(throwing: URLError(.unknown))
+                    }
+                }
+                task.taskDescription = requestID
+                box.start(task)
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
+    deinit {
+        if ownsURLSession { urlSession.finishTasksAndInvalidate() }
     }
 
     private static func sessionConfiguration() -> URLSessionConfiguration {
@@ -848,18 +937,77 @@ final class DSMClient {
         )
     }
 
+    static func isCertificateTrustError(_ error: Error, targetURL: URL? = nil) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .serverCertificateUntrusted,
+                 .serverCertificateHasBadDate,
+                 .serverCertificateNotYetValid,
+                 .serverCertificateHasUnknownRoot,
+                 .clientCertificateRejected:
+                return true
+            case .cancelled:
+                if let targetURL,
+                   CertificatePinStore.shared.hasUntrustedCertificate(
+                       host: targetURL.host,
+                       port: targetURL.port ?? (targetURL.scheme?.lowercased() == "https" ? 443 : nil)
+                   ) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            let trustErrorCodes: Set<Int> = [
+                NSURLErrorServerCertificateUntrusted,
+                NSURLErrorServerCertificateHasBadDate,
+                NSURLErrorServerCertificateNotYetValid,
+                NSURLErrorServerCertificateHasUnknownRoot,
+                NSURLErrorClientCertificateRejected,
+            ]
+            if trustErrorCodes.contains(nsError.code) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func probeDSMEndpoint() async -> DSMReachabilityProbeResult {
+        do {
+            let data = try await callWithAbsoluteTimeout(
+                path: "/webapi/query.cgi",
+                queryItems: [
+                    URLQueryItem(name: "api", value: "SYNO.API.Info"),
+                    URLQueryItem(name: "version", value: "1"),
+                    URLQueryItem(name: "method", value: "query"),
+                    URLQueryItem(name: "query", value: "SYNO.API.Auth,SYNO.Core.System")
+                ],
+                timeout: 4
+            )
+            if data.objectValue?["SYNO.API.Auth"] != nil {
+                CertificatePinStore.shared.clearUntrustedCertificate(
+                    host: baseURL.host,
+                    port: baseURL.port ?? (baseURL.scheme?.lowercased() == "https" ? 443 : nil)
+                )
+                return .reachable
+            }
+            return .unreachable
+        } catch {
+            if Self.isCertificateTrustError(error, targetURL: baseURL) {
+                CertificatePinStore.shared.noteUntrustedCertificate(
+                    host: baseURL.host,
+                    port: baseURL.port ?? (baseURL.scheme?.lowercased() == "https" ? 443 : nil)
+                )
+                return .certificateUntrusted
+            }
+            return .unreachable
+        }
+    }
+
     func isDSMEndpoint() async -> Bool {
-        let data = try? await callWithAbsoluteTimeout(
-            path: "/webapi/query.cgi",
-            queryItems: [
-                URLQueryItem(name: "api", value: "SYNO.API.Info"),
-                URLQueryItem(name: "version", value: "1"),
-                URLQueryItem(name: "method", value: "query"),
-                URLQueryItem(name: "query", value: "SYNO.API.Auth,SYNO.Core.System")
-            ],
-            timeout: 4
-        )
-        return data?.objectValue?["SYNO.API.Auth"] != nil
+        await probeDSMEndpoint() == .reachable
     }
 
     func loadSnapshot(session: DSMSession, useAgent _: Bool) async -> DSMDataSnapshot {
@@ -885,6 +1033,7 @@ final class DSMClient {
                         "SYNO.Core.Certificate.CRT",
                         "SYNO.Core.Terminal",
                         "SYNO.FileStation.List",
+                        "SYNO.AudioStation.Info",
                         "SYNO.Core.Package",
                         "SYNO.Core.AppPortal.ReverseProxy",
                         "SYNO.Core.Network.Interface",
@@ -1059,6 +1208,10 @@ final class DSMClient {
     }
 
     func listFolder(session: DSMSession, folderPath: String) async throws -> [FileItem] {
+        try await listFolderListing(session: session, folderPath: folderPath).items
+    }
+
+    func listFolderListing(session: DSMSession, folderPath: String) async throws -> DSMFolderListing {
         let normalizedPath = folderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : folderPath
         let folderContext = DSMFolderDiagnosticContext(
             origin: normalizedPath == "/" ? .browserRoot : .browserFolder,
@@ -1099,20 +1252,23 @@ final class DSMClient {
                     "pathDepth": "0",
                     "items": "\(items.count)",
                     "pages": "1",
+                    "truncated": "false",
                     "apiInfo": cachedAPIInfo == nil ? "network" : "cache",
                     "durationMs": "\(Int(max(Date().timeIntervalSince(startedAt), 0) * 1_000))"
                 ]
             )
-            return items
+            return DSMFolderListing(items: items, isTruncated: false)
         }
         let encodedAdditional = Self.jsonQueryValue(["real_path", "size", "type", "time"])
             ?? "[\"real_path\",\"size\",\"type\",\"time\"]"
         let pageSize = 500
+        let maxListedItems = 25_000
         var offset = 0
         var allItems: [FileItem] = []
         var pageCount = 0
+        var isTruncated = false
 
-        while offset < 25_000 {
+        while offset < maxListedItems {
             let common = [
                 URLQueryItem(name: "limit", value: "\(pageSize)"),
                 URLQueryItem(name: "offset", value: "\(offset)"),
@@ -1144,6 +1300,9 @@ final class DSMClient {
             if page.isEmpty || page.count < pageSize || (total > 0 && offset >= total) {
                 break
             }
+            if offset >= maxListedItems {
+                isTruncated = true
+            }
         }
 
         let items = Dictionary(grouping: allItems, by: \FileItem.path)
@@ -1157,11 +1316,122 @@ final class DSMClient {
                 "pathDepth": "\(normalizedPath.split(separator: "/").count)",
                 "items": "\(items.count)",
                 "pages": "\(pageCount)",
+                "truncated": isTruncated ? "true" : "false",
                 "apiInfo": cachedAPIInfo == nil ? "network" : "cache",
                 "durationMs": "\(Int(max(Date().timeIntervalSince(startedAt), 0) * 1_000))"
             ]
         )
-        return items
+        return DSMFolderListing(items: items, isTruncated: isTruncated)
+    }
+
+    func fileThumbnail(
+        session: DSMSession,
+        path: String,
+        size: String = "small",
+        videoBytesForDiagnostics: Int64? = nil
+    ) async throws -> Data? {
+        guard let encodedPath = Self.jsonQueryValue(path) else {
+            return nil
+        }
+        guard
+            let requestURL = DSMURLBuilder.url(baseURL: baseURL, appending: "/webapi/entry.cgi"),
+            var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false)
+        else {
+            throw DSMClientError.invalidAddress
+        }
+        let items = sessionItems(
+            session,
+            api: "SYNO.FileStation.Thumb",
+            version: "2",
+            method: "get",
+            extra: [
+                URLQueryItem(name: "size", value: size),
+                URLQueryItem(name: "path", value: encodedPath),
+            ]
+        )
+        components.percentEncodedQuery = DSMURLBuilder.formEncodedQuery(items)
+        guard let url = components.url else {
+            throw DSMClientError.invalidAddress
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+
+        let (data, response) = try await dataWithAbsoluteTimeout(for: request, timeout: 4)
+        #if DEBUG
+        if let videoBytesForDiagnostics,
+           ProcessInfo.processInfo.environment["NASTART_FILE_THUMBNAIL_DIAGNOSTICS"] == "1" {
+            var details = Self.thumbnailDiagnosticFields(data: data, response: response)
+            details["videoBytes"] = String(videoBytesForDiagnostics)
+            record(
+                .info,
+                categoryKey: "diagnostics.category.dsm_api",
+                messageKey: "diagnostics.files.thumbnail_response",
+                details: details
+            )
+        }
+        #endif
+
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200..<300).contains(httpResponse.statusCode),
+              !data.isEmpty,
+              data.count <= 2_097_152 else {
+            return nil
+        }
+        let mime = httpResponse.value(forHTTPHeaderField: "Content-Type")?
+            .split(separator: ";")
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        guard mime.hasPrefix("image/") || mime == "application/octet-stream" || mime.isEmpty else {
+            return nil
+        }
+        if data.first == UInt8(ascii: "{") {
+            return nil
+        }
+        return data
+    }
+
+    static func thumbnailDiagnosticFields(data: Data, response: URLResponse?) -> [String: String] {
+        var fields: [String: String] = [
+            "bodyBytes": String(data.count),
+        ]
+        if let httpResponse = response as? HTTPURLResponse {
+            fields["httpStatus"] = String(httpResponse.statusCode)
+            if let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?
+                .split(separator: ";")
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) {
+                fields["mime"] = contentType
+            }
+        }
+        let bodyFormat: String
+        var apiCode: String?
+        if data.isEmpty {
+            bodyFormat = "empty"
+        } else if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
+            bodyFormat = "png"
+        } else if data.starts(with: [0xFF, 0xD8, 0xFF]) {
+            bodyFormat = "jpeg"
+        } else if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            bodyFormat = "jsonObject"
+            if let error = object["error"] as? [String: Any],
+               let code = error["code"] {
+                if let intCode = code as? Int {
+                    apiCode = String(intCode)
+                } else if let numCode = code as? NSNumber {
+                    apiCode = numCode.stringValue
+                }
+            }
+        } else {
+            bodyFormat = "other"
+        }
+        fields["bodyFormat"] = bodyFormat
+        if let apiCode {
+            fields["apiCode"] = apiCode
+        }
+        return fields
     }
 
     private static func jsonQueryValue<T: Encodable>(_ value: T) -> String? {
@@ -1185,13 +1455,14 @@ final class DSMClient {
         else {
             throw DSMClientError.invalidAddress
         }
-        components.queryItems = queryItems
+        components.percentEncodedQuery = DSMURLBuilder.formEncodedQuery(queryItems)
         guard let url = components.url else { throw DSMClientError.invalidAddress }
 
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await idempotentData(for: request)
+        let requestID = Self.makeRequestID()
+        let (data, response) = try await idempotentData(for: request, requestID: requestID)
         try Task.checkCancellation()
         return try DSMAPIResponseDecoder.decode(data, response: response) { fields in
             // File-list failures used to collapse into invalidResponse after
@@ -1201,6 +1472,7 @@ final class DSMClient {
             if let folderContext {
                 details.merge(folderContext.fields(attempt: folderAttempt)) { _, new in new }
                 details["diagnosticClientID"] = diagnosticClientID
+                details["requestID"] = requestID
             }
             if let version = queryItems.first(where: { $0.name == "version" })?.value,
                let number = Int(version), number > 0 { details["apiVersion"] = String(number) }
@@ -1212,12 +1484,16 @@ final class DSMClient {
         }
     }
 
-    private func idempotentData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    private func idempotentData(
+        for request: URLRequest,
+        requestID: String = DSMClient.makeRequestID()
+    ) async throws -> (Data, URLResponse) {
         var attempt = 0
         while true {
             try Task.checkCancellation()
+            let attemptRequestID = attempt == 0 ? requestID : "\(requestID)-\(attempt + 1)"
             do {
-                return try await urlSession.data(for: request)
+                return try await Self.data(for: request, on: urlSession, requestID: attemptRequestID)
             } catch {
                 guard attempt < 1, Self.isTransientNetworkError(error), !Task.isCancelled else {
                     throw error
@@ -1275,9 +1551,7 @@ final class DSMClient {
         guard let url = DSMURLBuilder.url(baseURL: baseURL, appending: path) else {
             throw DSMClientError.invalidAddress
         }
-        var formComponents = URLComponents()
-        formComponents.queryItems = formItems
-        guard let body = formComponents.percentEncodedQuery?.data(using: .utf8) else {
+        guard let body = DSMURLBuilder.formEncodedQuery(formItems)?.data(using: .utf8) else {
             throw DSMClientError.invalidAddress
         }
 
@@ -1307,10 +1581,14 @@ final class DSMClient {
 
     /// Credential POSTs use a wall deadline, not URLSession's inactivity timer.
     /// Cancellation also cancels the underlying data task; POST is never retried here.
-    func dataWithAbsoluteTimeout(for request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+    func dataWithAbsoluteTimeout(
+        for request: URLRequest,
+        timeout: TimeInterval,
+        requestID: String = DSMClient.makeRequestID()
+    ) async throws -> (Data, URLResponse) {
         try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
             defer { group.cancelAll() }
-            group.addTask { try await self.urlSession.data(for: request) }
+            group.addTask { try await Self.data(for: request, on: self.urlSession, requestID: requestID) }
             group.addTask {
                 try await Task.sleep(nanoseconds: Self.nanoseconds(for: timeout))
                 throw URLError(.timedOut)
@@ -1905,27 +2183,32 @@ final class DSMClient {
         utilization: DSMJSONValue?
     ) -> (progress: Double?, usedText: String?, totalText: String?, freeText: String) {
         let storageCandidates = storageVolumeItems(storageData).compactMap {
-            storageUsage(from: $0, assumesBytes: true)
+            storageVolumeSample(from: $0, assumesBytes: true)
         }
-        let utilizationCandidates: [(Double, Double)] = {
+        let utilizationCandidates: [DSMStorageVolumeSample] = {
             guard let storageRoot = utilization?.firstValue(for: ["space", "volume", "storage"]) else {
                 return []
             }
-            let items = storageRoot.firstDirectArray(for: ["total", "volumes", "items"])
-                ?? allObjects(in: storageRoot)
-            return items.compactMap { storageUsage(from: $0, assumesBytes: false) }
+            let items: [DSMJSONValue]
+            if let directVolumes = storageRoot.firstDirectArray(for: ["volume", "volumes", "items"]) {
+                items = directVolumes
+            } else if let totalEntry = storageRoot.firstDirectValue(for: ["total"]) {
+                items = [totalEntry]
+            } else {
+                items = allObjects(in: storageRoot)
+            }
+            return items.compactMap { storageVolumeSample(from: $0, assumesBytes: false) }
         }()
         let candidates = storageCandidates.isEmpty ? utilizationCandidates : storageCandidates
-        guard !candidates.isEmpty else { return (nil, nil, nil, "-") }
+        guard let summary = DSMStorageMetrics.selectPrimarySummary(from: candidates) else {
+            return (nil, nil, nil, "-")
+        }
 
-        let totalBytes = candidates.reduce(0) { $0 + $1.0 }
-        let usedBytes = candidates.reduce(0) { $0 + $1.1 }
-        let freeBytes = max(totalBytes - usedBytes, 0)
         return (
-            min(max(usedBytes / totalBytes, 0), 1),
-            DSMFormatters.bytes(usedBytes),
-            DSMFormatters.bytes(totalBytes),
-            DSMFormatters.bytes(freeBytes) ?? "-"
+            summary.usedRatio,
+            DSMFormatters.bytes(summary.usedBytes),
+            DSMFormatters.bytes(summary.totalBytes),
+            DSMFormatters.bytes(summary.freeBytes) ?? "-"
         )
     }
 
@@ -1945,14 +2228,14 @@ final class DSMClient {
                 in: item,
                 keys: ["id", "volume_id", "volumeId", "path", "volume_path"]
             )?.lowercased() ?? ""
-            return identity.contains("volume") && storageUsage(from: item, assumesBytes: true) != nil
+            return identity.contains("volume") && storageVolumeSample(from: item, assumesBytes: true) != nil
         }
     }
 
-    private static func storageUsage(
+    private static func storageVolumeSample(
         from item: DSMJSONValue,
         assumesBytes: Bool
-    ) -> (Double, Double)? {
+    ) -> DSMStorageVolumeSample? {
         let size = item.firstDirectValue(for: ["size", "usage", "space"])
         let totalKeys = [
             "size_total", "total_size", "total", "capacity",
@@ -1975,10 +2258,18 @@ final class DSMClient {
         guard let totalRaw, totalRaw > 0 else { return nil }
         let resolvedUsed = usedRaw ?? freeRaw.map { max(totalRaw - $0, 0) }
         guard let resolvedUsed, resolvedUsed >= 0, resolvedUsed <= totalRaw else { return nil }
-        if assumesBytes {
-            return (totalRaw, resolvedUsed)
-        }
-        return (normalizedStorageBytes(totalRaw), normalizedStorageBytes(resolvedUsed))
+        let totalBytes = assumesBytes ? totalRaw : normalizedStorageBytes(totalRaw)
+        let usedBytes = assumesBytes ? resolvedUsed : normalizedStorageBytes(resolvedUsed)
+        let id = directTextValue(in: item, keys: ["id", "volume_id", "volumeId", "device"])
+        let name = directTextValue(in: item, keys: ["display_name", "displayName", "volume_path", "volumePath", "mount_path", "mountPath", "path"])
+        let status = directTextValue(in: item, keys: ["status", "state"])
+        return DSMStorageVolumeSample(
+            id: id,
+            name: name,
+            status: status,
+            totalBytes: totalBytes,
+            usedBytes: usedBytes
+        )
     }
 
     private static func normalizedMemoryBytes(_ value: Double) -> Double {
@@ -2396,15 +2687,24 @@ final class DSMClient {
         let url: URL
         let source: LaunchpadServiceSource
         let alternateURL: URL?
+        let verifiedWebUI: Bool
+        let sniffedTitle: String?
+        let inferredCategory: NASServiceCategory?
 
         init(
             url: URL,
             source: LaunchpadServiceSource,
-            alternateURL: URL? = nil
+            alternateURL: URL? = nil,
+            verifiedWebUI: Bool = false,
+            sniffedTitle: String? = nil,
+            inferredCategory: NASServiceCategory? = nil
         ) {
             self.url = url
             self.source = source
             self.alternateURL = alternateURL
+            self.verifiedWebUI = verifiedWebUI
+            self.sniffedTitle = sniffedTitle
+            self.inferredCategory = inferredCategory
         }
     }
 
@@ -2462,8 +2762,13 @@ final class DSMClient {
         services += containers.map { container in
             let resolvedEndpoint = containerEndpoints[container.id]
             return Self.mapContainerService(
-                container, endpoint: resolvedEndpoint?.url, alternateEndpoint: resolvedEndpoint?.alternateURL,
-                source: resolvedEndpoint?.source ?? .container
+                container,
+                endpoint: resolvedEndpoint?.url,
+                alternateEndpoint: resolvedEndpoint?.alternateURL,
+                source: resolvedEndpoint?.source ?? .container,
+                verifiedWebUI: resolvedEndpoint?.verifiedWebUI ?? false,
+                sniffedTitle: resolvedEndpoint?.sniffedTitle,
+                inferredCategory: resolvedEndpoint?.inferredCategory
             )
         }
 
@@ -2513,17 +2818,33 @@ final class DSMClient {
         _ container: DockerContainer,
         endpoint: URL? = nil,
         alternateEndpoint: URL? = nil,
-        source: LaunchpadServiceSource = .container
+        source: LaunchpadServiceSource = .container,
+        verifiedWebUI: Bool = false,
+        sniffedTitle: String? = nil,
+        inferredCategory: NASServiceCategory? = nil
     ) -> LaunchpadService {
+        let knownIdentity = ServiceIconRegistry.identity(
+            name: container.name,
+            subtitle: container.image
+        )
+        let resolvedCategory: ServiceCategory
+        if let knownCategory = knownIdentity.category {
+            resolvedCategory = knownCategory
+        } else if let inferredCategory,
+                  let mapped = ServiceCategory(rawValue: inferredCategory.rawValue) {
+            resolvedCategory = mapped
+        } else {
+            resolvedCategory = Self.category(for: container.name)
+        }
         return LaunchpadService(
             id: StableIdentifier.uuid("service|container|\(container.id.uuidString.lowercased())"),
             name: DSMServiceIdentity.containerDisplayName(name: container.name, image: container.image),
             iconText: Self.iconText(for: container.name),
-            category: Self.category(for: container.name),
+            category: resolvedCategory,
             status: container.status,
             subtitle: Self.subtitle(for: container),
             detail: container.image,
-            isMedia: Self.isMedia(container.name),
+            isMedia: Self.isMedia(container.name) || resolvedCategory == .media,
             cpu: container.cpu,
             memoryText: container.memoryText,
             memory: container.memoryPercent,
@@ -2533,8 +2854,11 @@ final class DSMClient {
             source: source,
             isLaunchpadVisible: Self.shouldAutomaticallyShowContainerService(
                 container,
-                endpoint: endpoint
-            )
+                endpoint: endpoint,
+                verifiedWebUI: verifiedWebUI
+            ),
+            sniffedWebTitle: sniffedTitle,
+            isWebUISniffed: verifiedWebUI
         )
     }
 
@@ -2588,7 +2912,34 @@ final class DSMClient {
                         baseURL: baseURL,
                         lanHosts: lanHosts
                     )
+                    let isKnownContainer = NASServiceCategory.defaultVisibleContainer(
+                        name: container.name,
+                        image: container.image,
+                        hasAddress: true
+                    )
+                    let isInfra = LaunchpadDefaultVisibilityPolicy.isInfrastructureContainer(image: container.image)
+                    let shouldSniffUnknown = !isKnownContainer && !isInfra
+                    let reverseProxyURL = Self.reverseProxyEndpoint(
+                        for: container,
+                        rules: reverseProxyRules,
+                        baseURL: baseURL
+                    )
+
                     if Self.isPrivateNetworkHost(baseURL.host) {
+                        if shouldSniffUnknown,
+                           let sniffed = await self.firstSniffedWebUIEndpoint(candidates, container: container) {
+                            return (
+                                container.id,
+                                ResolvedContainerEndpoint(
+                                    url: sniffed.finalURL,
+                                    source: .container,
+                                    alternateURL: reverseProxyURL,
+                                    verifiedWebUI: true,
+                                    sniffedTitle: sniffed.pageTitle,
+                                    inferredCategory: sniffed.inferredCategory
+                                )
+                            )
+                        }
                         let reachableEndpoint = await self.firstReachableWebEndpoint(
                             candidates,
                             serviceName: container.name
@@ -2598,16 +2949,15 @@ final class DSMClient {
                         if let endpoint {
                             return (
                                 container.id,
-                                ResolvedContainerEndpoint(url: endpoint, source: .container,
-                                    alternateURL: Self.reverseProxyEndpoint(for: container, rules: reverseProxyRules, baseURL: baseURL))
+                                ResolvedContainerEndpoint(
+                                    url: endpoint,
+                                    source: .container,
+                                    alternateURL: reverseProxyURL
+                                )
                             )
                         }
                     }
-                    if let endpoint = Self.reverseProxyEndpoint(
-                        for: container,
-                        rules: reverseProxyRules,
-                        baseURL: baseURL
-                    ) {
+                    if let endpoint = reverseProxyURL {
                         let localCandidates = candidates.filter {
                             Self.isPrivateNetworkHost($0.host)
                                 && $0.scheme?.lowercased() == "http"
@@ -2623,12 +2973,31 @@ final class DSMClient {
                                 ? Self.originURL(for: discovered)
                                 : nil
                         }
+                        let sniffedProxy = shouldSniffUnknown
+                            ? await self.sniffWebUIEndpoint(endpoint, container: container)
+                            : nil
                         return (
                             container.id,
                             ResolvedContainerEndpoint(
-                                url: endpoint,
+                                url: sniffedProxy?.finalURL ?? endpoint,
                                 source: .reverseProxy,
-                                alternateURL: localEndpoint
+                                alternateURL: localEndpoint,
+                                verifiedWebUI: sniffedProxy?.isWebUI ?? false,
+                                sniffedTitle: sniffedProxy?.pageTitle,
+                                inferredCategory: sniffedProxy?.inferredCategory
+                            )
+                        )
+                    }
+                    if shouldSniffUnknown,
+                       let sniffed = await self.firstSniffedWebUIEndpoint(candidates, container: container) {
+                        return (
+                            container.id,
+                            ResolvedContainerEndpoint(
+                                url: sniffed.finalURL,
+                                source: .container,
+                                verifiedWebUI: true,
+                                sniffedTitle: sniffed.pageTitle,
+                                inferredCategory: sniffed.inferredCategory
                             )
                         )
                     }
@@ -2789,8 +3158,6 @@ final class DSMClient {
         for container: DockerContainer,
         candidates: [URL]
     ) -> URL? {
-        let name = container.name.lowercased()
-        guard !name.contains("jellyfin"), !name.contains("emby") else { return nil }
         // A published Docker port is a LAN observation, not evidence of a
         // router mapping or reverse proxy on the DSM login domain.
         return isLikelyWebContainer(container)
@@ -2888,11 +3255,14 @@ final class DSMClient {
 
     /// URLSession's request timeout measures inactivity. A service that keeps
     /// sending bytes (or waits for connectivity) must not hold up NAS discovery.
-    func endpointProbeResponse(for request: URLRequest) async throws -> URLResponse {
+    func endpointProbeResponse(
+        for request: URLRequest,
+        requestID: String = DSMClient.makeRequestID()
+    ) async throws -> URLResponse {
         try await withThrowingTaskGroup(of: URLResponse.self) { group in
             defer { group.cancelAll() }
             group.addTask {
-                let (_, response) = try await self.urlSession.data(for: request)
+                let (_, response) = try await Self.data(for: request, on: self.urlSession, requestID: requestID)
                 return response
             }
             group.addTask {
@@ -2927,6 +3297,78 @@ final class DSMClient {
             }
         }
         return nil
+    }
+
+    private func firstSniffedWebUIEndpoint(
+        _ candidates: [URL],
+        container: DockerContainer
+    ) async -> WebUIProbeResult? {
+        guard !candidates.isEmpty else { return nil }
+        return await withTaskGroup(
+            of: (Int, WebUIProbeResult?).self,
+            returning: WebUIProbeResult?.self
+        ) { group in
+            for (index, candidate) in candidates.prefix(6).enumerated() {
+                group.addTask {
+                    let result = await self.sniffWebUIEndpoint(candidate, container: container)
+                    return (index, result?.isWebUI == true ? result : nil)
+                }
+            }
+            var completed = Set<Int>()
+            var best: (Int, WebUIProbeResult)?
+            for await (index, result) in group {
+                completed.insert(index)
+                if let result, best == nil || index < best!.0 {
+                    best = (index, result)
+                }
+                if let best, (0..<best.0).allSatisfy({ completed.contains($0) }) {
+                    group.cancelAll()
+                    return best.1
+                }
+            }
+            return best?.1
+        }
+    }
+
+    private func sniffWebUIEndpoint(
+        _ endpoint: URL,
+        container: DockerContainer
+    ) async -> WebUIProbeResult? {
+        await ServiceWebUIProber.probeWebUI(
+            url: endpoint,
+            serviceName: container.name,
+            image: container.image,
+            timeout: 1.6,
+            transport: { [urlSession] request in
+                try await withThrowingTaskGroup(of: ServiceWebUIProber.HTTPResponseSnapshot.self) { group in
+                    defer { group.cancelAll() }
+                    group.addTask {
+                        let (data, response) = try await Self.data(
+                            for: request,
+                            on: urlSession,
+                            requestID: Self.makeRequestID()
+                        )
+                        guard let http = response as? HTTPURLResponse else {
+                            throw URLError(.badServerResponse)
+                        }
+                        return ServiceWebUIProber.HTTPResponseSnapshot(
+                            statusCode: http.statusCode,
+                            contentType: http.value(forHTTPHeaderField: "Content-Type"),
+                            finalURL: http.url ?? response.url,
+                            bodyPrefix: Data(data.prefix(ServiceWebUIProber.maxSniffBodyBytes))
+                        )
+                    }
+                    group.addTask {
+                        try await Task.sleep(nanoseconds: Self.nanoseconds(for: request.timeoutInterval))
+                        throw URLError(.timedOut)
+                    }
+                    guard let snapshot = try await group.next() else {
+                        throw CancellationError()
+                    }
+                    return snapshot
+                }
+            }
+        )
     }
 
     private static func isInstalledPackage(_ item: DSMJSONValue) -> Bool {
@@ -3007,13 +3449,16 @@ final class DSMClient {
 
     private static func shouldAutomaticallyShowContainerService(
         _ container: DockerContainer,
-        endpoint: URL?
+        endpoint: URL?,
+        verifiedWebUI: Bool = false
     ) -> Bool {
         guard container.status == .online, endpoint != nil else { return false }
         return LaunchpadDefaultVisibilityPolicy.shouldShowContainer(
             name: container.name,
             image: container.image,
-            hasEndpoint: true
+            hasEndpoint: true,
+            verifiedWebUI: verifiedWebUI,
+            dockerLabels: [:]
         )
     }
 

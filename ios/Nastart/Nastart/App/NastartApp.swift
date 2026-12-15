@@ -2,15 +2,72 @@ import SwiftUI
 import UIKit
 import CloudKit
 import NetworkMedia
+import UserNotifications
 
-final class NastartAppDelegate: NSObject, UIApplicationDelegate {
+extension Notification.Name {
+    static let nastartOpenTasksTab = Notification.Name("com.changliwen.nastart.openTasksTab")
+}
+
+final class NastartAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     static var supportedOrientations: UIInterfaceOrientationMask = defaultOrientations
+    @MainActor private static var pendingOpenTasksTab = false
+    @MainActor private static var pendingOpenTasksPendingSegment = false
+
+    @MainActor
+    static func consumePendingOpenTasksTab() -> Bool {
+        guard pendingOpenTasksTab else { return false }
+        pendingOpenTasksTab = false
+        return true
+    }
+
+    @MainActor
+    static func consumePendingOpenTasksPendingSegment() -> Bool {
+        guard pendingOpenTasksPendingSegment else { return false }
+        pendingOpenTasksPendingSegment = false
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
+        return true
+    }
 
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
         Self.supportedOrientations
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let id = response.notification.request.identifier
+        DispatchQueue.main.async {
+            Self.pendingOpenTasksTab = true
+            Self.pendingOpenTasksPendingSegment = true
+            NotificationCenter.default.post(
+                name: .nastartOpenTasksTab,
+                object: nil,
+                userInfo: ["identifier": id]
+            )
+        }
+        completionHandler()
     }
 
     private static var defaultOrientations: UIInterfaceOrientationMask {
@@ -45,9 +102,11 @@ enum PlayerOrientationMode: String, CaseIterable, Identifiable {
 @MainActor
 enum PlayerOrientationController {
     private static var updateRevision = 0
+    private(set) static var playerMode = PlayerOrientationMode.automatic
 
-    static func prepareForPresentation(_ mode: PlayerOrientationMode) {
-        let configuration = orientationConfiguration(for: initialMode(mode))
+    static func prepareForPresentation(_ mode: PlayerOrientationMode, restoring: Bool = false) {
+        playerMode = restoring ? mode : initialMode(mode)
+        let configuration = orientationConfiguration(for: playerMode)
         NastartAppDelegate.supportedOrientations = configuration.supported
         updateScenes(
             preferredOrientation: configuration.preferred,
@@ -67,6 +126,7 @@ enum PlayerOrientationController {
             applyPlayerOrientationMode(self.initialMode(initialMode))
             return
         }
+        playerMode = .automatic
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         NastartAppDelegate.supportedOrientations = isPad ? .all : .portrait
         updateScenes(
@@ -88,6 +148,7 @@ enum PlayerOrientationController {
     }
 
     static func applyPlayerOrientationMode(_ mode: PlayerOrientationMode) {
+        playerMode = mode
         let configuration = orientationConfiguration(for: mode)
         NastartAppDelegate.supportedOrientations = configuration.supported
         updateScenes(
@@ -161,10 +222,43 @@ enum PlayerOrientationController {
 @main
 struct NastartApp: App {
     @UIApplicationDelegateAdaptor(NastartAppDelegate.self) private var appDelegate
+
+    init() {
+        Self.configureNetworkMediaTransports()
+    }
+
+    static func configureNetworkMediaTransports() {
+        NetworkMediaTLSAnchorRegistry.register { url in
+            let defaultPort: Int
+            switch url.scheme?.lowercased() {
+            case "ftps": defaultPort = 990
+            case "ftpes", "ftp": defaultPort = 21
+            case "https": defaultPort = 443
+            default: defaultPort = 80
+            }
+            return CertificatePinStore.shared.trustedCertificateData(host: url.host, port: url.port ?? defaultPort)
+        }
+        SFTPTransportRegistry.register(
+            connector: NIOSSHSFTPTransport.openSubsystem,
+            loadTrustedHostKey: { SFTPHostKeyStore.shared.trustedHostKey(for: $0) },
+            saveTrustedHostKey: { try SFTPHostKeyStore.shared.saveTrustedHostKey($0, for: $1) }
+        )
+    }
+
     var body: some Scene {
         WindowGroup {
 #if DEBUG
-            if let configuration = OfflineUIConfiguration.requested(arguments: ProcessInfo.processInfo.arguments) {
+            if ProcessInfo.processInfo.arguments.contains("--debug-airplay-audio-compare") {
+                #if canImport(MobileVLCKit)
+                NavigationStack {
+                    AudioAirPlayComparisonScene()
+                }
+                #else
+                Text("VLC is unavailable")
+                #endif
+            } else if ProcessInfo.processInfo.arguments.contains("--debug-webdav-directory") {
+                WebDAVDebugDiagnosticRoot()
+            } else if let configuration = OfflineUIConfiguration.requested(arguments: ProcessInfo.processInfo.arguments) {
                 NastartOfflineUIRoot(configuration: configuration)
             } else { NastartApplicationContent() }
 #else
@@ -226,6 +320,13 @@ private struct NastartApplicationContent: View {
 #if DEBUG
                     guard playbackLabRequest == nil else { return }
 #endif
+                    cloudSyncStore.bind(
+                        dataStore: appDataStore,
+                        appearanceStore: appearanceStore,
+                        isSyncEntitled: { [weak entitlementStore] in
+                            entitlementStore?.canUse(.iCloudSync) ?? false
+                        }
+                    )
                     guard !didAttemptRestore else { return }
                     didAttemptRestore = true
                     // Render the last known NAS state immediately. The login and
@@ -239,12 +340,14 @@ private struct NastartApplicationContent: View {
                     Task { @MainActor in
                         await appDataStore.restoreDSMConnection(using: connectionStore)
                         didCompleteRestore = true
-                        if cloudSyncStore.isEnabled {
+                        if cloudSyncStore.isEnabled && entitlementStore.canUse(.iCloudSync) {
                             await cloudSyncStore.syncNow(
                                 dataStore: appDataStore,
                                 appearanceStore: appearanceStore
                             )
                         }
+                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
+                        await appDataStore.reconcileReminders(requestsAuthorization: false)
                     }
 
                     guard !hasCachedSnapshot else { return }
@@ -272,25 +375,43 @@ private struct NastartApplicationContent: View {
                 .onChange(of: connectionStore.isConnected) { connected in
                     if connected { didCompleteRestore = true }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: .playbackNetworkDidChange)) { _ in
+                    guard scenePhase == .active, didCompleteRestore else { return }
+                    Task {
+                        await appDataStore.monitorConnectivity(using: connectionStore)
+                    }
+                }
                 .onChange(of: scenePhase) { phase in
                     guard phase == .active, didCompleteRestore else { return }
                     Task {
                         await appDataStore.refreshForForeground(using: connectionStore)
-                        if cloudSyncStore.isEnabled {
+                        if cloudSyncStore.isEnabled && entitlementStore.canUse(.iCloudSync) {
                             await cloudSyncStore.syncNow(
                                 dataStore: appDataStore,
                                 appearanceStore: appearanceStore
                             )
                         }
+                        appDataStore.runTaskAutoDetection(connectionStore: connectionStore)
+                        await appDataStore.reconcileReminders(requestsAuthorization: false)
+                    }
+                }
+                .onChange(of: entitlementStore.hasPlus) { hasPlus in
+                    if !hasPlus {
+                        cloudSyncStore.pauseForEntitlementExpiration()
+                    } else if cloudSyncStore.isEnabled {
+                        cloudSyncStore.scheduleSync(
+                            dataStore: appDataStore,
+                            appearanceStore: appearanceStore
+                        )
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
                     .receive(on: RunLoop.main)) { _ in
-                    cloudSyncStore.observePreferencesChange()
+                    _ = cloudSyncStore.observePreferencesChange()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
                     cloudSyncStore.invalidateMigrationCheck()
-                    guard cloudSyncStore.isEnabled else { return }
+                    guard cloudSyncStore.isEnabled && entitlementStore.canUse(.iCloudSync) else { return }
                     Task {
                         await cloudSyncStore.syncNow(
                             dataStore: appDataStore,
@@ -591,9 +712,9 @@ private struct DSMConnectionRestoreView: View {
         VStack(spacing: 18) {
             Image(systemName: "server.rack")
                 .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.invertedForeground)
                 .frame(width: 58, height: 58)
-                .background(AppTheme.primaryAction)
+                .background(AppTheme.invertedBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             ProgressView("connect.review.loading")

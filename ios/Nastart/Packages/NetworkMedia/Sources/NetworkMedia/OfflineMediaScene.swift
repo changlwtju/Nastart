@@ -7,13 +7,58 @@ import SwiftUI
 public struct OfflineMediaScene: View {
     let configuration: OfflineUIConfiguration
     let appearance: NetworkMediaAppearance
-    @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var refreshes = 0
+    @State private var stackedAccessibilityText = false
     public init(configuration: OfflineUIConfiguration, appearance: NetworkMediaAppearance) {
         self.configuration = configuration; self.appearance = appearance
     }
     public var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Group {
+                if configuration.scenario == .stackedSeriesPath {
+                    OfflineStackedSeriesNavigationHost(appearance: appearance)
+                } else {
+                    OfflineMediaNavigationScene(configuration: configuration, appearance: appearance)
+                }
+            }
+            .environment(\.dynamicTypeSize, (configuration.textSize == .large || stackedAccessibilityText) ? .accessibility2 : typeSize)
+            #if os(iOS)
+            if configuration.scenario == .stackedSeriesPath,
+               ProcessInfo.processInfo.arguments.contains("--offline-ui-live-text-toggle") {
+                Button(stackedAccessibilityText ? "恢复标准字号" : "切换大字号") {
+                    stackedAccessibilityText.toggle()
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(16)
+                .accessibilityIdentifier("offline.series.toggleTextSize")
+                .accessibilityValue(stackedAccessibilityText ? "large" : "standard")
+            }
+            #endif
+        }
+    }
+}
+
+private struct OfflineStackedSeriesNavigationHost: View {
+    let appearance: NetworkMediaAppearance
+    var body: some View {
+        NavigationStack {
+            OfflineStackedSeriesPathScene()
+                .background { appearance.background.ignoresSafeArea() }
+        }
+        .tint(appearance.accent)
+        .modifier(NetworkPageStyle())
+        .environment(\.networkAppearance, appearance)
+        .accessibilityIdentifier("offline.ui.stacked-series-path")
+    }
+}
+
+private struct OfflineMediaNavigationScene: View {
+    let configuration: OfflineUIConfiguration
+    let appearance: NetworkMediaAppearance
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var refreshes = 0
+    var body: some View {
         NavigationStack {
             Group {
                 switch configuration.scenario {
@@ -39,6 +84,8 @@ public struct OfflineMediaScene: View {
                     OfflineCorrectionFormScene(configuration: configuration)
                 case .connections, .connectionsEmpty, .connectionsStorage:
                     OfflineConnectionsScene(configuration: configuration)
+                case .connectionRemoval, .connectionRemovalLinked:
+                    OfflineConnectionRemovalScene(hasLinkedLibraries: configuration.scenario == .connectionRemovalLinked)
                 case .sourceAdd, .sourceAddEmpty, .sourceAddConnection:
                     OfflineSourceAddScene(configuration: configuration)
                 case .existingPreparing, .existingError, .existingUnavailable:
@@ -50,6 +97,10 @@ public struct OfflineMediaScene: View {
                 case .wallScanning, .wallUpdating, .wallNotice, .wallReadError, .wallReadLoading,
                      .wallReadIdle, .wallReadCombined, .wallReadReady, .wallReadScanning:
                     OfflineWallStatusScene(configuration: configuration)
+                case .wallWebDAVRecovery:
+                    OfflineWebDAVRecoveryScene()
+                case .wallWebDAVArtwork:
+                    OfflineWebDAVArtworkScene()
                 case .readLoading, .readError, .readMissing, .readIdle:
                     OfflineLibraryAccessStateScene(configuration: configuration)
                 case .homeReadError, .homeReadLoading, .homeReadIdle, .homeReadCombined, .homeReadReady:
@@ -83,6 +134,16 @@ public struct OfflineMediaScene: View {
                     #else
                     state(title: "电视内容变化测试", symbol: "tv", message: "该隔离场景仅在电视模拟器提供，无网络请求。")
                     #endif
+                case .networkSeasonFocus:
+                    #if os(tvOS)
+                    OfflineNetworkSeasonScene()
+                    #else
+                    state(title: "此场景仅适用于 Apple TV", symbol: "tv", message: "隔离界面测试")
+                    #endif
+                case .stackedSeriesPath:
+                    OfflineStackedSeriesPathScene()
+                case .tvAudioStationFocus, .audioStationScroll, .audioNowPlaying:
+                    state(title: "此场景仅适用于 Apple TV", symbol: "tv", message: "隔离界面测试")
                 case .networkFocusFiles, .networkFocusReadOnly:
                     #if os(tvOS)
                     OfflineNetworkDetailFocusScene(readOnly: configuration.scenario == .networkFocusReadOnly, accent: appearance.accent)
@@ -112,17 +173,21 @@ public struct OfflineMediaScene: View {
             .navigationTitle("离线媒体测试")
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .automatic) {
-                MediaLibraryMenu {
-                    Button("模拟刷新") { refreshes += 1 }
-                    Text("仅更新内存，不发送网络请求")
+            .toolbar {
+                if configuration.scenario != .wallWebDAVArtwork {
+                    ToolbarItem(placement: .automatic) {
+                        MediaLibraryMenu {
+                            Button("模拟刷新") { refreshes += 1 }
+                            Text("仅更新内存，不发送网络请求")
+                        }
+                    }
                 }
-            } }
-        }
-        .tint(appearance.accent)
-        .modifier(NetworkPageStyle())
-        .environment(\.networkAppearance, appearance)
-        .accessibilityIdentifier("offline.ui." + configuration.scenario.rawValue)
+            }
+            }
+            .tint(appearance.accent)
+            .modifier(NetworkPageStyle())
+            .environment(\.networkAppearance, appearance)
+            .accessibilityIdentifier("offline.ui." + configuration.scenario.rawValue)
     }
     private var banner: some View {
         Text("离线界面测试 · 合成资料" + (refreshes > 0 ? " · 已模拟刷新 \(refreshes) 次" : ""))
@@ -658,7 +723,85 @@ private struct OfflineFixtureArtwork: View {
 }
 #endif
 
+#if DEBUG && (os(iOS) || os(tvOS))
+@MainActor private struct OfflineWebDAVRecoveryScene: View {
+    private let affected: UUID
+    private let other: UUID
+    private let healthy: UUID
+    @StateObject private var model: NetworkLibrariesModel
+
+    init() {
+        let scope = try! WebDAVScope(address: "http://127.0.0.1:1/")
+        let affectedConnection = NetworkStorageConnection(name: "待验证连接", scope: scope)
+        let otherConnection = NetworkStorageConnection(name: "另一连接", scope: scope)
+        let healthyConnection = NetworkStorageConnection(name: "正常连接", scope: scope)
+        func library(_ name: String, folder: String, connection: NetworkStorageConnection) -> NetworkLibrary {
+            let root = try! DAVPath(folder)
+            var result = NetworkLibrary(name: name, scope: scope, root: root, connectionID: connection.id)
+            let path = try! root.appendingLiteralName("Fixture.2024.mkv")
+            result.files = [RemoteMediaEntry(path: path, isDirectory: false, size: 1024)]
+            result.lastCompletedScan = Date(timeIntervalSince1970: 1)
+            result.artworkScanVersion = 5
+            return result
+        }
+        let failed = library("受影响的媒体库", folder: "Movies", connection: affectedConnection)
+        let denied = library("另一媒体库", folder: "Other", connection: otherConnection)
+        let unchanged = library("正常媒体库", folder: "Healthy", connection: healthyConnection)
+        let fixture = NetworkLibrariesModel(offlineLibraries: [failed, denied, unchanged],
+            connections: [affectedConnection, otherConnection, healthyConnection])
+        fixture.seedOfflineCredential(.init(username: "fixture-reader", password: "preview-only"), for: affectedConnection.id)
+        fixture.recordScanFailure(NetworkMediaError.http(401), for: failed)
+        fixture.recordScanFailure(NetworkMediaError.http(403), for: denied)
+        affected = failed.id
+        other = denied.id
+        healthy = unchanged.id
+        _model = StateObject(wrappedValue: fixture)
+    }
+
+    var body: some View {
+        VStack(spacing: 20) {
+            NavigationLink("受影响的媒体库") { NetworkLibraryFilesView(id: affected, model: model) }
+                .accessibilityIdentifier("offline.webdav.affected")
+            NavigationLink("另一媒体库") { NetworkLibraryFilesView(id: other, model: model) }
+                .accessibilityIdentifier("offline.webdav.other")
+            NavigationLink("正常媒体库") { NetworkLibraryFilesView(id: healthy, model: model) }
+                .accessibilityIdentifier("offline.webdav.healthy")
+        }
+    }
+}
+#endif
+
 #if DEBUG && os(tvOS)
+/// Exercise real series and season navigation with a read-only in-memory catalog.
+private struct OfflineNetworkSeasonScene: View {
+    private let library: NetworkLibrary
+    @StateObject private var model: NetworkLibrariesModel
+
+    init() {
+        let root = try! DAVPath("Series")
+        var library = NetworkLibrary(name: "合成剧集库",
+            scope: try! WebDAVScope(address: "http://127.0.0.1:1/"), root: root,
+            fileStationAccount: "offline-fixture")
+        library.files = (1...3).flatMap { season in
+            (1...2).map { episode in
+                let path = try! DAVPath("Series/Review/Season \(season)/Review.S0\(season)E0\(episode).mkv")
+                var file = RemoteMediaEntry(path: path, isDirectory: false, size: 1024)
+                file.metadata = LocalMediaMetadata(title: "夹具 S\(season)E\(episode)",
+                    kind: .episode, season: season, episode: episode, showTitle: "合成剧集")
+                return file
+            }
+        }
+        self.library = library
+        _model = StateObject(wrappedValue: NetworkLibrariesModel(offlineLibraries: [library]))
+    }
+
+    var body: some View {
+        if let series = model.catalogs[library.id]?.compactMap(\.series).first {
+            NetworkSeriesPage(library: library, series: series, model: model)
+        }
+    }
+}
+
 /// Uses the production focus scope and file/person/disclosure controls; no source model.
 private struct OfflineNetworkDetailFocusScene: View {
     let readOnly: Bool
@@ -870,4 +1013,139 @@ private struct OfflineDetailPresentationDestination: View {
     }
 }
 
+#endif
+
+#if DEBUG && (os(iOS) || os(tvOS))
+/// Full poster wall -> series detail -> season selection -> episode detail -> back to original poster.
+private struct OfflineStackedSeriesPathScene: View {
+    @StateObject private var model: NetworkLibrariesModel
+    private let libraryID: UUID
+
+    init() {
+        let root = try! DAVPath("StackedFixture")
+        let scope = try! WebDAVScope(address: "http://127.0.0.1:1/")
+        var library = NetworkLibrary(
+            name: "合成影剧合集",
+            scope: scope,
+            root: root,
+            fileStationAccount: "offline-fixture"
+        )
+        let seriesA: [RemoteMediaEntry] = [
+            {
+                let path = try! DAVPath("StackedFixture/SeriesA/Season 1/SeriesA.S01E01.mkv")
+                var file = RemoteMediaEntry(path: path, isDirectory: false, size: 1024)
+                file.metadata = LocalMediaMetadata(
+                    title: "合成剧集 A S1E1",
+                    year: 2024,
+                    kind: .episode,
+                    season: 1,
+                    episode: 1,
+                    showTitle: "合成剧集 A"
+                )
+                return file
+            }()
+        ]
+
+        func fixturePNG(_ color: UIColor, _ mark: UIColor) -> Data {
+            let size = CGSize(width: 320, height: 180)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: format).pngData { ctx in
+                color.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                mark.setFill()
+                ctx.cgContext.fillEllipse(in: CGRect(x: 90, y: 35, width: 140, height: 110))
+            }
+        }
+        var artworkFiles: [DAVPath: Data] = [:]
+        var season2Specs: [(Int, String, Bool)] = [
+            (1, "S2E1 短题", false),
+            (2, "合成剧集 B S2E2 庆余年第二季超长中文标题上沿裁切与两行折行验证", true),
+            (3, "合成剧集 B S2E3 御前对峙长标题（2019）第二季第3集测试", true),
+            (4, "S2E4", false),
+            (5, "合成剧集 B S2E5 Joy.of.Life.2019.S02E05.2160p.WEB-DL 超长多行中文标题截断与上沿防裁切完整回归测试", true),
+            (6, "合成剧集 B S2E6 尾声短标题", false),
+        ]
+        if ProcessInfo.processInfo.arguments.contains("--offline-stacked-series-long-season") {
+            season2Specs[1] = (2, "S2E2 宫门夜话合成短题", true)
+            season2Specs[2] = (3, "S2E3 灯下对谈合成短题", true)
+            season2Specs += (7...36).map { ($0, "合成长季第 \($0) 集", false) }
+        }
+        let season1Files: [RemoteMediaEntry] = (1...2).map { episode in
+            let path = try! DAVPath("StackedFixture/SeriesB/Season 1/SeriesB.S01E0\(episode).mkv")
+            var file = RemoteMediaEntry(path: path, isDirectory: false, size: 2048)
+            file.metadata = LocalMediaMetadata(
+                title: "合成剧集 B S1E\(episode)",
+                year: 2025,
+                kind: .episode,
+                season: 1,
+                episode: episode,
+                plot: "用于离线验证媒体库到剧集详情、选季与返回原海报路径的合成剧情简介。",
+                showTitle: "合成剧集 B"
+            )
+            return file
+        }
+        let season2Files: [RemoteMediaEntry] = season2Specs.map { episode, title, hasPoster in
+            let episodeCode = String(format: "%02d", episode)
+            let path = try! DAVPath("StackedFixture/SeriesB/Season 2/SeriesB.S02E\(episodeCode).mkv")
+            var artworkRef: LocalArtworkReference? = nil
+            if hasPoster {
+                let posterPath = try! DAVPath("StackedFixture/SeriesB/Season 2/SeriesB.S02E\(episodeCode)-thumb.png")
+                let data = fixturePNG(episode.isMultiple(of: 2) ? .systemIndigo : .systemTeal, .systemYellow)
+                artworkFiles[posterPath] = data
+                let posterEntry = RemoteMediaEntry(path: posterPath, isDirectory: false, size: Int64(data.count), modified: "1")
+                artworkRef = LocalArtworkReference(posterEntry)
+            }
+            var file = RemoteMediaEntry(path: path, isDirectory: false, size: 2048)
+            file.metadata = LocalMediaMetadata(
+                title: title,
+                year: 2025,
+                kind: .episode,
+                season: 2,
+                episode: episode,
+                plot: "用于离线验证媒体库到剧集详情、选季与返回原海报路径的合成剧情简介。",
+                artwork: artworkRef,
+                showTitle: "合成剧集 B"
+            )
+            return file
+        }
+        library.files = seriesA + season1Files + season2Files
+        library.lastCompletedScan = Date(timeIntervalSince1970: 1)
+        library.artworkScanVersion = NetworkLibrary.indexedBackdropVersion
+        self.libraryID = library.id
+        let offlineModel = NetworkLibrariesModel(offlineLibraries: [library])
+        if !artworkFiles.isEmpty {
+            let source = WebDAVClient(
+                scope: scope,
+                credential: WebDAVCredential(username: "fixture", password: "preview-only"),
+                transport: StackedSeriesArtworkTransport(files: artworkFiles)
+            )
+            offlineModel.seedOfflineSource(source, for: library.id)
+        }
+        _model = StateObject(wrappedValue: offlineModel)
+    }
+
+    var body: some View {
+        if let library = model.libraries.first(where: { $0.id == libraryID }) {
+            NetworkLibraryPosterWall(library: library, model: model) { _ in }
+        }
+    }
+}
+
+private struct StackedSeriesArtworkTransport: WebDAVArtworkTransport {
+    let files: [DAVPath: Data]
+    func propfind(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
+        Data("<d:multistatus xmlns:d=\"DAV:\"></d:multistatus>".utf8)
+    }
+    func readArtwork(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
+        guard let url = request.url, url.host == "127.0.0.1",
+              let rawPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else {
+            throw NetworkMediaError.invalidAddress
+        }
+        let path = try DAVPath(encodedPath: rawPath)
+        guard let data = files[path], !data.isEmpty else { throw NetworkMediaError.http(404) }
+        return data
+    }
+}
 #endif

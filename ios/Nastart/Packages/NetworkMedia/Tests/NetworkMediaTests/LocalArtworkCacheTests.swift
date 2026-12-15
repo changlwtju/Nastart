@@ -67,6 +67,24 @@ final class LocalArtworkCacheTests: XCTestCase {
         do { _ = try await cache.data(library: library, file: self.file(), source: Source(Data("login".utf8))); XCTFail() } catch { }
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
+    func testRemovingLibraryInvalidatesArtworkAlreadyBeingRead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = LocalArtworkCache(directory: folder), source = Source(Self.image()), library = try library()
+        let file = try file()
+        let load = Task { try await cache.data(library: library, file: file, source: source) }
+        for _ in 0..<50 {
+            if await source.count > 0 { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        let started = await source.count
+        XCTAssertEqual(started, 1)
+        await cache.remove(library.id)
+        do { _ = try await load.value; XCTFail("A discarded request cannot write artwork") }
+        catch is CancellationError { }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     func testTransfersAreBoundedAndCancellationLeavesNoImage() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

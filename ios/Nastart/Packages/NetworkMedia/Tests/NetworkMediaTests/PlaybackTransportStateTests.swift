@@ -7,6 +7,9 @@ final class PlaybackTransportStateTests: XCTestCase {
         XCTAssertEqual(PlaybackSeekState.target(absolute: 115, duration: 100), 99.9)
         XCTAssertEqual(PlaybackSeekState.target(absolute: 1, duration: 0.05), 0)
         XCTAssertEqual(PlaybackSeekState.target(absolute: 128.125, duration: 7_535), 128.125)
+        XCTAssertNil(PlaybackSeekState.target(absolute: 15, duration: 0))
+        XCTAssertEqual(PlaybackSeekState.target(absolute: 15, duration: 0, allowUnboundedWhenUnknown: true), 15)
+        XCTAssertEqual(PlaybackSeekState.target(absolute: -5, duration: 0, allowUnboundedWhenUnknown: true), 0)
     }
 
     func testRapidCommandsExtendPendingTargetInsteadOfLateClock() throws {

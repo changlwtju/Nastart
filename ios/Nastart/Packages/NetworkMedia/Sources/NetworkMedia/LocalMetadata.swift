@@ -17,20 +17,35 @@ public struct LocalMediaMetadata: Codable, Equatable, Sendable {
     public var providerIDs: [String: String]
     public var origin: Origin
     public var nfoPath: DAVPath?
+    public var nfoFingerprint: String?
     public var notice: Notice?
     public var artwork: LocalArtworkReference?
+    public var backdrop: LocalArtworkReference?
+    public var seasonArtwork: LocalArtworkReference?
+    public var seasonBackdrop: LocalArtworkReference?
     public var showTitle: String?
     public var series: LocalSeriesMetadata?
     public var details: LocalMediaDetails?
     public init(title: String, year: Int? = nil, kind: Kind = .unknown, season: Int? = nil, episode: Int? = nil,
                 episodeEnd: Int? = nil, plot: String? = nil, providerIDs: [String: String] = [:],
-                origin: Origin = .filename, nfoPath: DAVPath? = nil, notice: Notice? = nil,
+                origin: Origin = .filename, nfoPath: DAVPath? = nil, nfoFingerprint: String? = nil, notice: Notice? = nil,
                 artwork: LocalArtworkReference? = nil, showTitle: String? = nil, series: LocalSeriesMetadata? = nil, details: LocalMediaDetails? = nil) {
         self.title = title; self.year = year; self.kind = kind; self.season = season; self.episode = episode
         self.episodeEnd = episodeEnd; self.plot = plot; self.providerIDs = providerIDs
-        self.origin = origin; self.nfoPath = nfoPath; self.notice = notice
+        self.origin = origin; self.nfoPath = nfoPath; self.nfoFingerprint = nfoFingerprint; self.notice = notice
         self.artwork = artwork
         self.showTitle = showTitle; self.series = series; self.details = details
+    }
+
+    static func sidecarFingerprint(for entry: RemoteMediaEntry) -> String? {
+        let strongETag = entry.etag.flatMap { $0.hasPrefix("\"") && $0.hasSuffix("\"") ? $0 : nil }
+        guard strongETag != nil || entry.modified != nil else { return nil }
+        let parts = [
+            entry.etag.map { "e:\($0)" },
+            entry.size.map { "s:\($0)" },
+            entry.modified.map { "m:\($0)" }
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "|")
     }
 }
 
@@ -39,6 +54,12 @@ public struct LocalMediaDetails: Codable, Equatable, Sendable {
     public struct Person: Codable, Equatable, Sendable {
         public var name: String
         public var role: String
+        public var profilePath: String?
+        public init(name: String, role: String, profilePath: String? = nil) {
+            self.name = name
+            self.role = role
+            self.profilePath = profilePath
+        }
     }
     public var originalTitle: String?
     public var tagline: String?
@@ -48,6 +69,7 @@ public struct LocalMediaDetails: Codable, Equatable, Sendable {
     public var genres: [String] = []
     public var studios: [String] = []
     public var directors: [String] = []
+    public var directorProfiles: [String: String]?
     public var people: [Person] = []
     public var video: String?
     public var audio: String?
@@ -56,11 +78,17 @@ public struct LocalMediaDetails: Codable, Equatable, Sendable {
     /// multiple jobs keeps one card rather than moving between page sections.
     public var displayPeople: [Person] {
         var result: [Person] = []
-        for person in directors.map({ Person(name: $0, role: "导演") }) + people {
+        let directorItems = directors.map {
+            Person(name: $0, role: "导演", profilePath: directorProfiles?[$0.lowercased()])
+        }
+        for person in directorItems + people {
             if let index = result.firstIndex(where: { $0.name.caseInsensitiveCompare(person.name) == .orderedSame }) {
                 let roles = result[index].role.components(separatedBy: " · ")
                 if !person.role.isEmpty, !roles.contains(person.role) {
                     result[index].role = (roles.filter { !$0.isEmpty } + [person.role]).joined(separator: " · ")
+                }
+                if result[index].profilePath == nil, let profilePath = person.profilePath {
+                    result[index].profilePath = profilePath
                 }
             } else { result.append(person) }
         }
@@ -114,6 +142,42 @@ public enum MediaFilenameParser {
               let match = try? NSRegularExpression(pattern: #"^\[?(\p{Han}[^.\]\s]*)"#).firstMatch(in: folder, range: NSRange(folder.startIndex..., in: folder)),
               let range = Range(match.range(at: 1), in: folder) else { return nil }
         return String(folder[range])
+    }
+    /// Resolves human-friendly display titles when a media server uses a raw release filename as its item name.
+    public static func resolveDisplayTitles(rawTitle: String, originalTitle: String? = nil) -> (primary: String, secondary: String?) {
+        let trimmedRaw = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOriginal = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRaw.isEmpty else { return (rawTitle, originalTitle) }
+        guard looksLikeReleaseFilename(trimmedRaw) else {
+            return (trimmedRaw, trimmedOriginal?.isEmpty == false ? trimmedOriginal : nil)
+        }
+        if let trimmedOriginal, !trimmedOriginal.isEmpty, !looksLikeReleaseFilename(trimmedOriginal) {
+            return (trimmedOriginal, trimmedRaw)
+        }
+        let stem = trimmedRaw.replacingOccurrences(of: #"\.(mkv|mp4|mov|m4v|avi|ts|m2ts)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let parsed = ((try? DAVPath(trimmedRaw)) ?? (try? DAVPath(trimmedRaw + ".mkv"))).map { identify($0).title } ?? stem
+        if let hanPrefix = leadingLocalizedPrefix(in: stem) {
+            return (hanPrefix, trimmedRaw)
+        }
+        let clean = parsed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty, clean != trimmedRaw {
+            return (clean, trimmedRaw)
+        }
+        return (trimmedRaw, trimmedOriginal)
+    }
+
+    private static func looksLikeReleaseFilename(_ text: String) -> Bool {
+        let separators = text.filter { $0 == "." || $0 == "_" }.count
+        guard separators >= 2 else { return false }
+        let releaseTagPattern = #"(?:^|[._\-\[\( ])(?:2160p|1080p|720p|480p|4k|uhd|bluray|bdrip|remux|web[._-]?dl|webrip|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|avc|10bit|8bit|2audio|dts|truehd|atmos|aac|ddp?5\.?1)(?:$|[._\-\]\) ])"#
+        return text.range(of: releaseTagPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func leadingLocalizedPrefix(in stem: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"^\[?([\p{Han}][^.\]\s]{0,30})\]?\.[A-Za-z]"#),
+              let match = regex.firstMatch(in: stem, range: NSRange(stem.startIndex..., in: stem)),
+              let range = Range(match.range(at: 1), in: stem) else { return nil }
+        return String(stem[range])
     }
     /// What a release name states about its streams. Only used where no sidecar says otherwise.
     static func technicalDetails(_ path: DAVPath) -> LocalMediaDetails? {

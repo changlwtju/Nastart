@@ -2,7 +2,7 @@ import Foundation
 
 public struct WebDAVConnectionFields: Sendable {
     public enum Scheme: String, CaseIterable, Sendable {
-        case https, http, ftpes, ftps, ftp, smb
+        case https, http, ftpes, ftps, ftp, smb, sftp
         public var isFTP: Bool { [.ftpes, .ftps, .ftp].contains(self) }
     }
     public var scheme: Scheme
@@ -53,14 +53,22 @@ public struct WebDAVConnectionFields: Sendable {
 /// The one place a saved endpoint's scheme picks the protocol that reads it, so a
 /// credential only ever travels over the protocol its connection was saved with.
 func networkStorageSource(scope: WebDAVScope, credential: WebDAVCredential?) throws -> any ReadOnlyDirectorySource {
-    if scope.ftpSecurity != nil { return try FTPLibrarySource(scope: scope, credential: credential) }
+    let anchor = NetworkMediaTLSAnchorRegistry.anchor(for: scope.baseURL)
+    if scope.ftpSecurity != nil {
+        return try FTPLibrarySource(scope: scope, credential: credential, anchor: anchor)
+    }
     if scope.isSMB { return try SMBLibrarySource(scope: scope, credential: credential) }
+    if scope.isSFTP { return try SFTPLibrarySource(scope: scope, credential: credential) }
     return WebDAVClient(scope: scope, credential: credential)
 }
 
 func networkMediaReader(library: NetworkLibrary, file: RemoteMediaEntry, credential: WebDAVCredential?) throws -> any NetworkMediaByteReader {
     let scope = try WebDAVScope(storageAddress: library.address)
-    if scope.ftpSecurity != nil { return try FTPMediaResource(library: library, file: file, credential: credential) }
+    let anchor = NetworkMediaTLSAnchorRegistry.anchor(for: scope.baseURL)
+    if scope.ftpSecurity != nil {
+        return try FTPMediaResource(library: library, file: file, credential: credential, anchor: anchor)
+    }
     if scope.isSMB { return try SMBMediaResource(library: library, file: file, credential: credential) }
+    if scope.isSFTP { return try SFTPMediaResource(library: library, file: file, credential: credential) }
     return WebDAVMediaByteReader(resource: try WebDAVMediaResource(library: library, file: file), credential: credential)
 }

@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct DirectMediaPlayerSetupView: View {
+    @Environment(\.appPlaybackHost) private var playbackHost
     @State private var address: String
-    @State private var playbackRequest: MediaPlaybackRequest?
-    private let usesGreenfieldPlayer = true
+    @State private var audioFallbackRequest: MediaPlaybackRequest?
     @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
     @State private var showValidationError = false
 
@@ -16,7 +16,7 @@ struct DirectMediaPlayerSetupView: View {
             Section {
                 Text("player.direct.intro")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .fixedSize(horizontal: false, vertical: true)
             }.nastartListSection()
 
@@ -32,31 +32,33 @@ struct DirectMediaPlayerSetupView: View {
                         return
                     }
                     let request = MediaPlaybackRequest(url: url, title: url.lastPathComponent)
-                    if usesGreenfieldPlayer && !request.isAudioOnly {
+                    if request.isAudioOnly {
+                        if let playbackHost {
+                            playbackHost.openAudio(request)
+                        } else {
+                            audioFallbackRequest = request
+                        }
+                    } else {
+                        playbackHost?.stopAudio()
                         PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
                         greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
-                    } else {
-                        playbackRequest = request
                     }
                 } label: {
                     Label("player.play_in_app", systemImage: "play.fill")
                 }
             } footer: {
                 Text("player.direct.footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("player.open_stream")
         .navigationBarTitleDisplayMode(.inline)
         .alert("player.url.invalid", isPresented: $showValidationError) {
             Button("action.ok", role: .cancel) {}
         }
-        .fullScreenCover(item: $playbackRequest, onDismiss: {
-            PlayerOrientationController.setPlayerActive(false)
-        }) { request in
-            NavigationStack {
-                BuiltInMediaPlayerView(request: request)
-            }
+        .fullScreenCover(item: $audioFallbackRequest) { request in
+            StandaloneAudioPlayerView(request: request)
         }
         .greenfieldPlaybackCover(item: $greenfieldPlaybackRequest)
     }

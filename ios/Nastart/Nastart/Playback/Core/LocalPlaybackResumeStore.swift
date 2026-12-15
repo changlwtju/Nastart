@@ -116,6 +116,14 @@ final class LocalPlaybackResumeStore: ObservableObject {
         return entry
     }
 
+    func initialTimeline(for key: String?, playsFromBeginning: Bool) -> (initialPosition: Double?, durationSeconds: Double?) {
+        if playsFromBeginning { return (0, nil) }
+        guard let key, let saved = entry(for: key), saved.positionSeconds > 0, saved.durationSeconds > 0 else {
+            return (nil, nil)
+        }
+        return (min(max(saved.positionSeconds / saved.durationSeconds, 0), 1), saved.durationSeconds)
+    }
+
     static func recordingKey(server: URL, account: String, path: String, prefix: Data) -> String? {
         guard prefix.count == recordingSampleBytes else { return nil }
         let fileKey = key(server: server, account: account, path: path, byteLength: nil, modifiedAt: nil)

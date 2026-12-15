@@ -16,19 +16,24 @@ import KSPlayer
         options.nobuffer = plan.intent.networkContext.isExpensive || plan.intent.networkContext.isConstrained
         options.probesize = 5 * 1024 * 1024
         options.maxAnalyzeDuration = 2_000_000
-        options.forcedInputFormatName = ffmpegInputFormatName(for: plan.primaryRoute)
-        if shouldTreatAsTransportStream(plan.primaryRoute) {
-            let isSeekableFile = plan.primaryRoute.routeKind == .localRangeProxy
-                || plan.intent.contentKind == .discImage
-            options.prefersTimestampSeeking = plan.intent.contentKind == .discImage
-            options.isSeekImageSubtitle = false // Selection uses the shared seek lifecycle above.
+        let container = (plan.primaryRoute.containerHint ?? plan.primaryRoute.url.pathExtension)
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isDisc = plan.intent.contentKind == .discImage
+        let isSeekableFile = plan.primaryRoute.routeKind == .localRangeProxy || isDisc
+        options.forcedInputFormatName = ffmpegInputFormatName(for: container)
+        options.prefersTimestampSeeking = isDisc
+        options.formatContextOptions.removeValue(forKey: "seekable")
+        options.formatContextOptions.removeValue(forKey: "skip_estimate_duration_from_pts")
+        if ["ts", "m2ts", "mts"].contains(container) || (container == "vob" && isSeekableFile) {
+            options.isSeekImageSubtitle = false
             options.probesize = isSeekableFile ? 5 * 1024 * 1024 : 1 * 1024 * 1024
             options.maxAnalyzeDuration = isSeekableFile ? 3_000_000 : 1_000_000
             options.formatContextOptions["seekable"] = isSeekableFile ? 1 : 0
             options.formatContextOptions["skip_estimate_duration_from_pts"] = isSeekableFile ? 0 : 1
-        } else if plan.primaryRoute.routeKind == .localRangeProxy {
+        } else if isSeekableFile {
             options.formatContextOptions["seekable"] = 1
         }
+        if isDisc { options.isSeekImageSubtitle = false }
         if plan.primaryRoute.certificatePolicy == .allowPinnedSelfSigned {
             options.formatContextOptions["tls_verify"] = "0"
         }
@@ -44,13 +49,12 @@ import KSPlayer
         }
 
     }
-    private static func ffmpegInputFormatName(for route: PlaybackRoute) -> String? {
-        let container = (route.containerHint ?? route.url.pathExtension)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+    private static func ffmpegInputFormatName(for container: String) -> String? {
         switch container {
         case "ts", "m2ts", "mts":
             return "mpegts"
+        case "vob":
+            return "mpeg"
         case "mp4", "m4v", "mov":
             return "mov,mp4,m4a,3gp,3g2,mj2"
         case "avi":
@@ -66,13 +70,6 @@ import KSPlayer
         default:
             return nil
         }
-    }
-
-    private static func shouldTreatAsTransportStream(_ route: PlaybackRoute) -> Bool {
-        let container = (route.containerHint ?? route.url.pathExtension)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return container == "ts" || container == "m2ts" || container == "mts"
     }
 
     static func configureDefaultEngine() {

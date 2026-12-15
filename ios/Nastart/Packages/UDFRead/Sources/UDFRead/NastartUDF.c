@@ -8,7 +8,7 @@ static int read_blocks(udfread_block_input *base, uint32_t lba, void *buf, uint3
     Input *i = (Input *)base;
     return i->read(i->context, lba, buf, count);
 }
-int nastart_udf_scan(void *context, NAUDFRead read, NAUDFExtent emit) {
+int nastart_udf_scan(void *context, NAUDFRead read, NAUDFShouldStop should_stop, NAUDFExtent emit) {
     Input input = {{NULL, read_blocks, NULL}, context, read};
     udfread *udf = udfread_init();
     if (!udf) return -1;
@@ -18,6 +18,7 @@ int nastart_udf_scan(void *context, NAUDFRead read, NAUDFExtent emit) {
     struct udfread_dirent ent;
     int count = 0;
     while (count < 5000 && udfread_readdir(dir, &ent)) {
+        if (should_stop(context)) { count = -1; break; }
         const char *ext = strrchr(ent.d_name, '.');
         if (ent.d_type != UDF_DT_REG || !ext || strcasecmp(ext, ".m2ts")) continue;
         char path[1024];
@@ -28,8 +29,12 @@ int nastart_udf_scan(void *context, NAUDFRead read, NAUDFExtent emit) {
         uint32_t block = 0;
         int64_t start = -1, length = 0;
         while (remaining > 0) {
+            if (block == UINT32_MAX || (block % 256 == 0 && should_stop(context))) {
+                count = -1;
+                break;
+            }
             uint32_t lba = udfread_file_lba(file, block++);
-            if (!lba) { udfread_file_close(file); udfread_closedir(dir); udfread_close(udf); return -1; }
+            if (!lba) { count = -1; break; }
             int64_t offset = (int64_t)lba * 2048;
             int64_t bytes = remaining < 2048 ? remaining : 2048;
             if (length && start + length != offset) { emit(context, path, start, length); length = 0; }
@@ -37,8 +42,9 @@ int nastart_udf_scan(void *context, NAUDFRead read, NAUDFExtent emit) {
             length += bytes;
             remaining -= bytes;
         }
-        if (length) { emit(context, path, start, length); count++; }
         udfread_file_close(file);
+        if (count < 0) break;
+        if (length) { emit(context, path, start, length); count++; }
     }
     udfread_closedir(dir);
     udfread_close(udf);

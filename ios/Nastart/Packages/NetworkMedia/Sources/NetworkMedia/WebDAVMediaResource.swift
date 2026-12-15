@@ -7,7 +7,7 @@ public enum NetworkMediaPlaybackError: Error, LocalizedError, Equatable {
     case staleFile, versionUnavailable, invalidRange, invalidRangeResponse, unsupportedSource
     public var errorDescription: String? {
         switch self {
-        case .staleFile: return networkL("文件已变化，请重新整理此媒体库后播放。")
+        case .staleFile: return networkL("文件已变更或索引已过期。请返回媒体库，选择「更多」→「刷新」后再播放。")
         case .versionUnavailable: return networkL("服务器未提供可核对的文件版本，请重新整理或使用设备文件入口播放。")
         case .invalidRange: return networkL("播放读取范围无效，请返回后重新播放。")
         case .invalidRangeResponse: return networkL("服务器未返回有效的分段视频，已停止本次读取。")
@@ -83,9 +83,10 @@ public final class NetworkMediaReadTimingRecorder: @unchecked Sendable {
 struct WebDAVMediaByteReader: NetworkMediaByteReader {
     let resource: WebDAVMediaResource
     let credential: WebDAVCredential?
-    private let transport = DAVPlaybackTransport()
+    private let transport: DAVPlaybackTransport
     init(resource: WebDAVMediaResource, credential: WebDAVCredential?) {
         self.resource = resource; self.credential = credential
+        transport = DAVPlaybackTransport(certificateAnchor: DAVCertificateAnchor(resource.originURL))
     }
     var byteCount: Int64 { resource.byteCount }
     var fileName: String { resource.path.name }
@@ -115,6 +116,7 @@ public struct WebDAVMediaResource: Sendable {
     public let path: DAVPath
     public let byteCount: Int64
     private let scope: WebDAVScope
+    fileprivate var originURL: URL { scope.baseURL }
     private let version: Version
 
     enum Version: Sendable {
@@ -152,8 +154,10 @@ public struct WebDAVMediaResource: Sendable {
     func read(offset: Int64, count: Int, credential: WebDAVCredential?, transport: DAVPlaybackTransport?) async throws -> Data {
         try Task.checkCancellation()
         let request = try request(offset: offset, count: count)
+        let anchor = transport == nil ? DAVCertificateAnchor(originURL) : transport?.certificateAnchor
         let operation = DAVRequestOperation(request: request, credential: credential,
-            limit: count, status: 206, exactBodyLength: count, transport: transport, validateResponse: { response in
+            limit: count, status: 206, certificateAnchor: anchor,
+            exactBodyLength: count, transport: transport, validateResponse: { response in
                 try validate(response, offset: offset, count: count)
             })
         do {
@@ -176,9 +180,14 @@ public struct WebDAVMediaResource: Sendable {
     }
 
     func validate(_ response: HTTPURLResponse, offset: Int64, count: Int) throws {
-        guard response.url == scope.fileURL(path), response.statusCode == 206,
+        try Self.validateByteRange(response, url: scope.fileURL(path), offset: offset, count: count, total: byteCount)
+        guard version.accepts(response) else { throw NetworkMediaPlaybackError.staleFile }
+    }
+
+    static func validateByteRange(_ response: HTTPURLResponse, url: URL, offset: Int64, count: Int, total: Int64) throws {
+        guard response.url == url, response.statusCode == 206,
               let range = response.value(forHTTPHeaderField: "Content-Range"),
-              range == "bytes \(offset)-\(offset + Int64(count) - 1)/\(byteCount)",
+              range == "bytes \(offset)-\(offset + Int64(count) - 1)/\(total)",
               response.value(forHTTPHeaderField: "Content-Encoding").map({ $0.lowercased() == "identity" }) ?? true,
               response.value(forHTTPHeaderField: "Content-Type").map({ value in
                   let type = value.lowercased().split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -192,7 +201,6 @@ public struct WebDAVMediaResource: Sendable {
                 throw NetworkMediaPlaybackError.invalidRangeResponse
             }
         }
-        guard version.accepts(response) else { throw NetworkMediaPlaybackError.staleFile }
     }
 
     private static func isStrongETag(_ value: String) -> Bool {

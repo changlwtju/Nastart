@@ -61,7 +61,15 @@ public struct DAVPath: Codable, Hashable, Sendable {
         }
         encodedSegments = result
     }
-    public var displayPath: String { encodedSegments.map { $0.removingPercentEncoding ?? $0 }.joined(separator: "/") }
+    var decodedSegments: [String] { encodedSegments.map { $0.removingPercentEncoding ?? $0 } }
+    public var displayPath: String { decodedSegments.joined(separator: "/") }
+
+    /// FTP and SMB names are literal single segments, including percent signs.
+    func appendingLiteralName(_ name: String) throws -> DAVPath {
+        guard !name.isEmpty else { throw NetworkMediaError.outsideRoot }
+        let child = try DAVPath(rawSegments: [name], decode: false)
+        return DAVPath(validated: encodedSegments + child.encodedSegments)
+    }
     public var name: String { encodedSegments.last?.removingPercentEncoding ?? "" }
     public var parent: DAVPath? { encodedSegments.isEmpty ? nil : DAVPath(validated: Array(encodedSegments.dropLast())) }
     public var key: String { encodedSegments.joined(separator: "/") }
@@ -82,9 +90,9 @@ public struct WebDAVScope: Sendable {
     /// HTTP(S) only. Service discovery, File Station and WebDAV reads use this, so
     /// they can never be pointed at another protocol.
     public init(address: String) throws { try self.init(address: address, schemes: Self.httpSchemes) }
-    /// A saved network-library endpoint, which may also name the FTP family.
+    /// A saved network-library endpoint, which may also name FTP, SMB, or SFTP.
     public init(storageAddress: String) throws {
-        try self.init(address: storageAddress, schemes: Self.httpSchemes.union(FTPSecurity.schemes).union(["smb"]))
+        try self.init(address: storageAddress, schemes: Self.httpSchemes.union(FTPSecurity.schemes).union(["smb", "sftp"]))
     }
     private static let httpSchemes: Set<String> = ["http", "https"]
     private init(address: String, schemes: Set<String>) throws {
@@ -109,7 +117,7 @@ public struct WebDAVScope: Sendable {
     private static func lowercasingScheme(_ text: String) -> String? {
         guard let colon = text.firstIndex(of: ":") else { return nil }
         let scheme = text[..<colon].lowercased()
-        guard httpSchemes.union(FTPSecurity.schemes).union(["smb"]).contains(scheme) else { return nil }
+        guard httpSchemes.union(FTPSecurity.schemes).union(["smb", "sftp"]).contains(scheme) else { return nil }
         return scheme + String(text[colon...])
     }
     public func directoryURL(_ path: DAVPath) -> URL {
@@ -122,6 +130,7 @@ public struct WebDAVScope: Sendable {
     var basePathDisplay: String { basePath.displayPath }
     var ftpSecurity: FTPSecurity? { baseURL.scheme.flatMap { FTPSecurity(scheme: $0) } }
     var isSMB: Bool { baseURL.scheme?.lowercased() == "smb" }
+    var isSFTP: Bool { baseURL.scheme?.lowercased() == "sftp" }
     func fileURL(_ path: DAVPath) -> URL {
         var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         parts.percentEncodedPath = "/" + (basePath.encodedSegments + path.encodedSegments).joined(separator: "/")
@@ -132,6 +141,7 @@ public struct WebDAVScope: Sendable {
             if let port = url.port { return port }
             if let security = url.scheme.flatMap({ FTPSecurity(scheme: $0) }) { return security.defaultPort }
             if url.scheme?.lowercased() == "smb" { return 445 }
+            if url.scheme?.lowercased() == "sftp" { return 22 }
             return url.scheme?.lowercased() == "https" ? 443 : 80
         }
         return url.scheme?.lowercased() == baseURL.scheme?.lowercased() && url.host?.lowercased() == baseURL.host?.lowercased() && port(url) == port(baseURL)

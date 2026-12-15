@@ -147,6 +147,9 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     }
 
     private var lastPacketBytes = Int32(0)
+    #if DEBUG
+    private var diagnosticFrameSeekID: String?
+    #endif
     private var lastPacketSeconds = Double(-1)
     var bitrate = Double(0)
     fileprivate func doDecode(packet: Packet) {
@@ -170,6 +173,11 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         let decodeStart = CACurrentMediaTime()
 #if DEBUG
         let seekFrameToken = mediaType == .video ? seekFrameDiagnostics.token(now: decodeStart) : nil
+        if mediaType == .video, packet.audioSwitchSeekID != nil,
+           let delay = options.audioSwitchVideoDecodeDelayForTesting?(packet.assetTrack.trackID, packet.seconds - timestampOrigin.seconds),
+           delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
 #endif
         if mediaType == .video {
             options.videoStartupTiming.record(.decodeInvocation, time: decodeStart, pts: packet.seconds,
@@ -210,8 +218,22 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
                         self.options.videoStartupTiming.record(.acceptedFrame, time: CACurrentMediaTime(),
                             pts: frame.cmtime.seconds, path: "postSeekTypedDecodeCallback", generation: startupGeneration)
                     }
+                    if let audio = frame as? AudioFrame {
+                        audio.decodedTrackID = packet.assetTrack.trackID
+                        audio.audioSwitchSeekID = packet.audioSwitchSeekID
+                    } else if let video = frame as? VideoVTBFrame {
+                        video.audioSwitchSeekID = packet.audioSwitchSeekID
+                    }
 #if DEBUG
                     self.observeSeekFrame(frame, discarded: false, token: seekFrameToken)
+                    if self.mediaType != .subtitle, let id = packet.seekDiagnosticID, id != self.diagnosticFrameSeekID {
+                        self.diagnosticFrameSeekID = id
+                        self.options.seekDiagnostic?("firstFrameReady", ["id": id, "media": self.mediaType.rawValue,
+                            "generation": packet.seekDiagnosticGeneration.map(String.init) ?? "-",
+                            "track": String(packet.assetTrack.trackID), "time": String((frame.cmtime - self.timestampOrigin).seconds),
+                            "frameDuration": String(frame.timebase.cmtime(for: frame.duration).seconds),
+                            "presentable": String((frame as? VideoVTBFrame)?.corePixelBuffer != nil)])
+                    }
 #endif
                     self.outputRenderQueue.push(frame)
 #if DEBUG
@@ -221,6 +243,18 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
 #endif
                     self.outputRenderQueue.fps = packet.assetTrack.nominalFrameRate
                     if frame is SubtitleFrame {
+                        #if DEBUG
+                        if let subtitle = frame as? SubtitleFrame {
+                            self.options.embeddedSubtitleDisplaySetDecoded?(packet.assetTrack.trackID,
+                                subtitle.part.start, subtitle.part.image != nil, CACurrentMediaTime())
+                            if let id = packet.seekDiagnosticID {
+                                self.options.seekDiagnostic?("subtitleEnqueued", ["id": id,
+                                    "track": String(packet.assetTrack.trackID), "packetPTS": String(packet.seconds),
+                                    "start": String(subtitle.part.start), "end": String(subtitle.part.end),
+                                    "displaySet": subtitle.part.image == nil ? "clear" : "bitmap"])
+                            }
+                        }
+                        #endif
                         self.options.embeddedSubtitleFrameDecoded?(packet.assetTrack.trackID)
                     }
                 }

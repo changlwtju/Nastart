@@ -100,6 +100,10 @@ extension MediaPlaybackRequest {
             sourceKind = .dsmFile
         case .jellyfin:
             sourceKind = .jellyfin
+        case .emby:
+            sourceKind = .emby
+        case .plex:
+            sourceKind = .plex
         }
 
         let contentKind: PlaybackContentKind

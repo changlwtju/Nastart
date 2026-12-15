@@ -59,6 +59,47 @@ final class SavedConnectionTests: XCTestCase {
         let saved = try await recovered.libraries(), connections = try await recovered.connections()
         XCTAssertTrue(saved.isEmpty); XCTAssertEqual(connections, [connection])
     }
+
+    func testRemovingSavedConnectionClearsTheDurableCatalogAndLinkedLibraries() async throws {
+        let suite = "saved-connection-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (dir, store, connection, libraries) = try await fixture(catalog: defaults)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let otherScope = try WebDAVScope(address: connection.address)
+        let other = NetworkStorageConnection(name: "Another saved account", scope: otherScope)
+        let otherRoot = try DAVPath("other")
+        let otherLibrary = NetworkLibrary(name: "Other library", scope: otherScope, root: otherRoot, connectionID: other.id)
+        try await store.addConnection(other, library: otherLibrary)
+        try await store.scan(otherLibrary, source: Source(fails: false))
+        let before = try await store.libraries()
+        let retained = try XCTUnwrap(before.first { $0.id == otherLibrary.id })
+        let index = dir.appendingPathComponent("libraries-v1.json")
+        let oldCache = try Data(contentsOf: index)
+        let ids = Set(libraries.map(\.id))
+        do {
+            try await store.removeConnection(connection, libraryIDs: [])
+            XCTFail("An older confirmation must not delete additional libraries")
+        } catch { XCTAssertEqual(error as? NetworkMediaError, .staleCorrection) }
+        let afterStaleConfirmation = try await store.libraries()
+        XCTAssertEqual(afterStaleConfirmation, before)
+
+        let library = try XCTUnwrap(libraries.first)
+        let lateScanToken = try await store.beginScan(library.id)
+        try await store.removeConnection(connection, libraryIDs: ids)
+        do {
+            try await store.commit(library.id, token: lateScanToken, files: library.files)
+            XCTFail("A completed scan must not restore a deleted library")
+        } catch is CancellationError { }
+        let saved = try await store.libraries()
+        XCTAssertEqual(saved, [retained])
+        try oldCache.write(to: index, options: .atomic)
+        let recovered = NetworkLibraryStore(directory: dir, catalog: defaults)
+        let connections = try await recovered.connections()
+        let restoredLibraries = try await recovered.libraries()
+        XCTAssertEqual(connections, [other])
+        XCTAssertEqual(restoredLibraries, [retained])
+    }
     func testRenameDoesNotRenameFoldersOrInvalidateTheirIndex() async throws {
         let (dir, store, connection, libraries) = try await fixture()
         defer { try? FileManager.default.removeItem(at: dir) }

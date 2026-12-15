@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import NetworkMedia
 import OSLog
 
 /// Native tvOS API boundary. Range racing and iOS renderer code stay on mobile.
@@ -120,7 +121,7 @@ struct TVJellyfinClient {
         let count = try JSONDecoder().decode(Count.self, from: await bounded.send(request)).TotalRecordCount
         return count.flatMap { $0 >= 0 ? $0 : nil }
     }
-    func items(parent: String?, search: String = "", start: Int = 0) async throws -> [TVMediaItem] {
+    func items(parent: String?, search: String = "", favoritesOnly: Bool = false, start: Int = 0) async throws -> [TVMediaItem] {
         guard let userID else { throw TVClientError.invalidResponse }
         var query = [URLQueryItem(name: "Fields", value: "Overview,UserData"),
                      URLQueryItem(name: "SortBy", value: "SortName"),
@@ -130,9 +131,37 @@ struct TVJellyfinClient {
         if !search.isEmpty {
             query += [.init(name: "SearchTerm", value: search), .init(name: "Recursive", value: "true"),
                       .init(name: "IncludeItemTypes", value: "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio")]
-        } else if let parent { query.append(.init(name: "ParentId", value: parent)) }
+        } else {
+            if let parent { query.append(.init(name: "ParentId", value: parent)) }
+            if favoritesOnly {
+                query += [.init(name: "Filters", value: "IsFavorite"),
+                          .init(name: "Recursive", value: "true"),
+                          .init(name: "IncludeItemTypes", value: "Movie,Series,Episode,MusicAlbum,MusicArtist,Audio")]
+            }
+        }
         let data = try await send(request(["Users", userID, "Items"], query: query))
         return try JSONDecoder().decode(TVItemPage.self, from: data).Items
+    }
+    func episodes(seriesID: String) async throws -> [TVMediaItem] {
+        guard let userID, !seriesID.isEmpty else { return [] }
+        let query: [URLQueryItem] = [
+            .init(name: "ParentId", value: seriesID),
+            .init(name: "Recursive", value: "true"),
+            .init(name: "IncludeItemTypes", value: "Episode"),
+            .init(name: "SortBy", value: "ParentIndexNumber,IndexNumber,SortName"),
+            .init(name: "SortOrder", value: "Ascending"),
+            .init(name: "Fields", value: "Overview,UserData,MediaSources,Chapters")
+        ]
+        let data = try await send(request(["Users", userID, "Items"], query: query))
+        return try JSONDecoder().decode(TVItemPage.self, from: data).Items
+    }
+    func setFavorite(_ id: String, isFavorite: Bool) async throws {
+        guard let userID else { throw TVClientError.invalidResponse }
+        _ = try await send(request(["Users", userID, "FavoriteItems", id], method: isFavorite ? "POST" : "DELETE"))
+    }
+    func setPlayed(_ id: String, isPlayed: Bool) async throws {
+        guard let userID else { throw TVClientError.invalidResponse }
+        _ = try await send(request(["Users", userID, "PlayedItems", id], method: isPlayed ? "POST" : "DELETE"))
     }
     func detail(_ id: String) async throws -> TVMediaItem {
         guard let userID else { throw TVClientError.invalidResponse }
@@ -161,9 +190,56 @@ struct TVJellyfinClient {
             .init(name: "maxWidth", value: String(width)), .init(name: "quality", value: "92"),
             .init(name: "api_key", value: token)])
     }
-    func backdropURL(_ id: String, width: Int = 1920) -> URL {
-        endpoint(["Items", id, "Images", "Backdrop", "0"], query: [
+    func backdropURL(_ id: String, index: Int = 0, width: Int = 1920) -> URL {
+        endpoint(["Items", id, "Images", "Backdrop", String(index)], query: [
             .init(name: "maxWidth", value: String(width)), .init(name: "quality", value: "94"), .init(name: "api_key", value: token)])
+    }
+    func logoURL(for item: TVMediaItem, width: Int = 900) -> URL? {
+        guard let tag = item.ImageTags?["Logo"], !tag.isEmpty else { return nil }
+        return endpoint(["Items", item.Id, "Images", "Logo"], query: [
+            .init(name: "maxWidth", value: String(width)), .init(name: "tag", value: tag), .init(name: "api_key", value: token)])
+    }
+    /// Resolve a playable local trailer stream on this Jellyfin server when available.
+    /// Silent and bounded so missing trailers never affect detail presentation.
+    func localTrailerStreamURL(for id: String) async -> URL? {
+        guard let userID else { return nil }
+        let trailers: [TVMediaItem]
+        do {
+            let data = try await send(request(["Users", userID, "Items", id, "LocalTrailers"]))
+            trailers = try JSONDecoder().decode([TVMediaItem].self, from: data)
+        } catch {
+            return nil
+        }
+        guard let trailer = trailers.first else { return nil }
+        return try? await prepare(trailer.Id).url
+    }
+
+    /// Resolve a Hero live backdrop video source: prefers local trailers, then falls back on
+    /// unmetered Wi-Fi/wired links to a bounded 12-second 720p feature highlight loop.
+    func livePreviewSource(for item: TVMediaItem, allowClip: Bool) async -> MediaLivePreviewSource? {
+        if let trailerURL = await localTrailerStreamURL(for: item.Id) {
+            return MediaLivePreviewSource(url: trailerURL, kind: .trailer)
+        }
+        guard allowClip, !item.isFolder, item.kind != "Audio",
+              let durationTicks = item.RunTimeTicks,
+              let startSeconds = MediaLivePreviewSource.highlightStartSeconds(
+                  forDuration: Double(durationTicks) / 10_000_000
+              ) else {
+            return nil
+        }
+        let startTicks = Int64(startSeconds * 10_000_000)
+        let clipURL = endpoint(["Videos", item.Id, "master.m3u8"], query: [
+            .init(name: "MediaSourceId", value: item.Id),
+            .init(name: "VideoCodec", value: "h264"),
+            .init(name: "AudioCodec", value: "aac"),
+            .init(name: "VideoBitRate", value: "4000000"),
+            .init(name: "MaxWidth", value: "1280"),
+            .init(name: "MaxHeight", value: "720"),
+            .init(name: "StartTimeTicks", value: String(startTicks)),
+            .init(name: "TranscodingMaxAudioChannels", value: "2"),
+            .init(name: "api_key", value: token)
+        ])
+        return MediaLivePreviewSource(url: clipURL, kind: .highlightClip, clipDuration: 12)
     }
     func libraryArtwork(_ id: String) async throws -> TVMediaItem? {
         guard let userID else { return nil }
@@ -226,7 +302,8 @@ struct TVJellyfinClient {
         return url
     }
     func route(_ info: TVPlaybackInfo, itemID: String, isAudio: Bool = false, selection: TVSourceSelection? = nil,
-               originalStream: Bool = false) throws -> TVPlaybackRoute {
+               originalStream: Bool = false, allowDiscImage: Bool = false,
+               discImageHints: [TVDetailSource] = []) throws -> TVPlaybackRoute {
         for source in info.MediaSources {
             if let selection, source.Id != selection.sourceID { continue }
             let tracks = (source.MediaStreams ?? []).filter { $0.Index >= 0 && ["Audio", "Subtitle"].contains($0.kind) }
@@ -264,11 +341,16 @@ struct TVJellyfinClient {
             let nativeContainers = isAudio ? ["mp3", "aac", "m4a", "flac", "wav"] : ["mp4", "mov", "m4v"]
             let originalContainers = ["mkv", "mp4", "mov", "m4v", "m2ts", "ts", "avi", "webm", "mpg", "mpeg",
                 "mp3", "aac", "m4a", "flac", "wav", "ogg", "opus"]
-            let container = source.Container?.lowercased() ?? ""
-            if selection == nil,
-               (originalStream ? originalContainers.contains(container)
-                    : source.SupportsDirectPlay == true && nativeContainers.contains(container)) {
-                let url = endpoint([isAudio ? "Audio" : "Videos", itemID, "stream.\(source.Container!.lowercased())"], query: [
+            let container = source.Container?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let isDiscImage = TVDetailSource.isISO(container: container, path: source.Path) || discImageHints.contains {
+                $0.isDiscImage && ($0.Id == source.Id || ($0.Id == nil && info.MediaSources.count == 1 && discImageHints.count == 1))
+            }
+            let canDirectPlay = isDiscImage ? allowDiscImage && originalStream && !isAudio
+                : (originalStream ? originalContainers.contains(container)
+                    : source.SupportsDirectPlay == true && nativeContainers.contains(container))
+            if selection == nil, canDirectPlay {
+                let streamExtension = isDiscImage ? "iso" : container
+                let url = endpoint([isAudio ? "Audio" : "Videos", itemID, "stream.\(streamExtension)"], query: [
                     .init(name: "Static", value: "true"), .init(name: "MediaSourceId", value: source.Id),
                     .init(name: "PlaySessionId", value: info.PlaySessionId), .init(name: "DeviceId", value: deviceID),
                     .init(name: "api_key", value: token)])
@@ -287,10 +369,14 @@ struct TVJellyfinClient {
         throw TVClientError.noPlayableSource
     }
     func prepare(_ id: String, isAudio: Bool = false, selection: TVSourceSelection? = nil,
-                 originalStream: Bool = false) async throws -> TVPlaybackRoute {
+                 originalStream: Bool = false, allowDiscImage: Bool = false,
+                 discImageHints: [TVDetailSource] = []) async throws -> TVPlaybackRoute {
         let data = try await send(playbackRequest(id, selection: selection))
         let info = try JSONDecoder().decode(TVPlaybackInfo.self, from: data)
-        do { return try route(info, itemID: id, isAudio: isAudio, selection: selection, originalStream: originalStream) }
+        do {
+            return try route(info, itemID: id, isAudio: isAudio, selection: selection,
+                originalStream: originalStream, allowDiscImage: allowDiscImage, discImageHints: discImageHints)
+        }
         catch {
             if let session = info.PlaySessionId { try? await stopEncoding(session) }
             throw error

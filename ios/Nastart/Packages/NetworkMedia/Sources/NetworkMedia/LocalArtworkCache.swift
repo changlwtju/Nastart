@@ -1,8 +1,34 @@
 import Foundation
 import CryptoKit
+import OSLog
 #if canImport(ImageIO)
 import ImageIO
 #endif
+
+enum LocalArtworkTrace {
+    typealias Sink = @Sendable (_ identity: String, _ role: String, _ stage: String, _ result: String) -> Void
+    private static let logger = Logger(subsystem: "com.changliwen.nastart", category: "NetworkArtwork")
+    static let sink: Sink = { identity, role, stage, result in
+        logger.debug("id=\(identity, privacy: .public) role=\(role, privacy: .public) stage=\(stage, privacy: .public) result=\(result, privacy: .public)")
+    }
+    static func identity(library: UUID, path: DAVPath) -> String {
+        SHA256.hash(data: Data((library.uuidString + "|" + path.key).utf8)).prefix(8)
+            .map { String(format: "%02x", $0) }.joined()
+    }
+    static func record(_ identity: String, role: String, stage: String, result: String) {
+        sink(identity, role, stage, result)
+    }
+    static func outcome(_ error: Error) -> String {
+        switch error {
+        case NetworkMediaError.http(let status): return "http-\(status)"
+        case NetworkMediaError.invalidArtwork: return "invalid-artwork"
+        case NetworkMediaError.responseTooLarge: return "oversized"
+        case NetworkMediaError.outsideRoot: return "outside-root"
+        case is CancellationError: return "cancelled"
+        default: return "read-failed"
+        }
+    }
+}
 
 enum LocalArtworkDecoder {
     static func validate(_ data: Data) throws {
@@ -34,15 +60,19 @@ actor LocalArtworkCache {
     static let shared = LocalArtworkCache()
     private let directory: URL
     private let maximumBytes: Int
+    private let trace: LocalArtworkTrace.Sink
     private var active = 0
+    private var pending: [UUID: Set<UUID>] = [:]
     private init() {
         directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Nastart", isDirectory: true)
             .appendingPathComponent("NetworkMediaArtwork", isDirectory: true)
         maximumBytes = 64 * 1024 * 1024
+        trace = LocalArtworkTrace.sink
     }
-    init(directory: URL, maximumBytes: Int = 64 * 1024 * 1024) {
+    init(directory: URL, maximumBytes: Int = 64 * 1024 * 1024, trace: @escaping LocalArtworkTrace.Sink = LocalArtworkTrace.sink) {
         self.directory = directory; self.maximumBytes = max(1, maximumBytes)
+        self.trace = trace
     }
     static func key(library: NetworkLibrary, reference: LocalArtworkReference) throws -> String {
         struct Identity: Encodable {
@@ -59,31 +89,74 @@ actor LocalArtworkCache {
         return try await data(library: library, reference: reference, source: source)
     }
     func seriesData(library: NetworkLibrary, info: LocalSeriesMetadata, source: any ReadOnlyArtworkSource) async throws -> Data {
-        guard let reference = info.artwork, info.folder.isWithin(library.root), reference.path.parent == info.folder,
-              reference.isValid(root: library.root) else { throw NetworkMediaError.invalidArtwork }
-        return try await data(library: library, reference: reference, source: source)
+        guard let reference = info.artwork else { throw NetworkMediaError.invalidArtwork }
+        return try await data(library: library, folder: info.folder, reference: reference, role: "series-poster", source: source)
     }
     func backdropData(library: NetworkLibrary, file: RemoteMediaEntry, reference: LocalArtworkReference,
                       source: any ReadOnlyArtworkSource) async throws -> Data {
         guard reference.isValid(root: library.root, video: file.path) else { throw NetworkMediaError.invalidArtwork }
-        return try await data(library: library, reference: reference, source: source)
+        return try await data(library: library, reference: reference, role: "backdrop", source: source)
     }
-    private func data(library: NetworkLibrary, reference: LocalArtworkReference, source: any ReadOnlyArtworkSource) async throws -> Data {
+    func data(library: NetworkLibrary, folder: DAVPath, reference: LocalArtworkReference, role: String,
+              source: any ReadOnlyArtworkSource) async throws -> Data {
+        guard folder.isWithin(library.root), reference.path.parent == folder,
+              reference.isValid(root: library.root) else { throw NetworkMediaError.invalidArtwork }
+        return try await data(library: library, reference: reference, role: role, source: source)
+    }
+    private func data(library: NetworkLibrary, reference: LocalArtworkReference, role: String = "poster",
+                      source: any ReadOnlyArtworkSource) async throws -> Data {
         try Task.checkCancellation()
+        let identity = LocalArtworkTrace.identity(library: library.id, path: reference.path)
         let cached = directory.appendingPathComponent(try Self.key(library: library, reference: reference))
+        let trace = self.trace
         if reference.hasVersionHint, let size = try? cached.resourceValues(forKeys: [.fileSizeKey]).fileSize,
            size <= LocalArtworkReference.maximumBytes, let data = try? Data(contentsOf: cached),
            reference.size.map({ $0 == Int64(data.count) }) ?? true,
            (try? LocalArtworkDecoder.validate(data)) != nil {
             try Task.checkCancellation()
+            trace(identity, role, "cache", "disk-hit-decoded")
             return data
         }
-        while active >= 2 { try await Task.sleep(nanoseconds: 50_000_000) }
-        try Task.checkCancellation(); active += 1
+        let cacheResult = !reference.hasVersionHint ? "unversioned" : FileManager.default.fileExists(atPath: cached.path) ? "invalid" : "miss"
+        trace(identity, role, "cache", cacheResult)
+        let request = UUID()
+        pending[library.id, default: []].insert(request)
+        defer {
+            pending[library.id]?.remove(request)
+            if pending[library.id]?.isEmpty == true { pending.removeValue(forKey: library.id) }
+        }
+        while active >= 2 {
+            guard pending[library.id]?.contains(request) == true else { throw CancellationError() }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try Task.checkCancellation()
+        guard pending[library.id]?.contains(request) == true else { throw CancellationError() }
+        active += 1
         defer { active -= 1 }
-        let data = try await source.readArtwork(reference, root: library.root)
-        try Task.checkCancellation(); try LocalArtworkDecoder.validate(data)
-        guard reference.size.map({ $0 == Int64(data.count) }) ?? true else { throw NetworkMediaError.invalidArtwork }
+        let data: Data
+        do {
+            if let webdav = source as? WebDAVClient {
+                data = try await webdav.readArtwork(reference, root: library.root) { status in
+                    trace(identity, role, "http", String(status))
+                }
+            } else {
+                data = try await source.readArtwork(reference, root: library.root)
+            }
+            trace(identity, role, "read", "ok")
+        } catch {
+            trace(identity, role, "read", LocalArtworkTrace.outcome(error))
+            throw error
+        }
+        try Task.checkCancellation()
+        guard pending[library.id]?.contains(request) == true else { throw CancellationError() }
+        do {
+            try LocalArtworkDecoder.validate(data)
+            guard reference.size.map({ $0 == Int64(data.count) }) ?? true else { throw NetworkMediaError.invalidArtwork }
+        } catch {
+            trace(identity, role, "decode", LocalArtworkTrace.outcome(error))
+            throw error
+        }
+        trace(identity, role, "decode", "ok")
         if reference.hasVersionHint {
             // A cache write failure must not hide an image already read safely.
             do {
@@ -95,6 +168,7 @@ actor LocalArtworkCache {
         return data
     }
     func remove(_ id: UUID) {
+        pending.removeValue(forKey: id)
         #if canImport(CoreGraphics)
         DecodedArtworkCache.shared.removeAll()
         #endif

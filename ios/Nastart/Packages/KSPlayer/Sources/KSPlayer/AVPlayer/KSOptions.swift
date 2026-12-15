@@ -48,6 +48,21 @@ open class KSOptions {
     #if DEBUG
     /// Optional UI interaction trace. No URL, account or media identifiers.
     public var viewInteractionObserved: ((String, [String: String]) -> Void)?
+    /// Decoder-queue observation. PTS is on the playback timeline; image=false identifies a clear set.
+    public var embeddedSubtitleDisplaySetDecoded: ((Int32, TimeInterval, Bool, TimeInterval) -> Void)?
+    public var audioSwitchVideoDecodeDelayForTesting: ((Int32, TimeInterval) -> TimeInterval)?
+    /// Audio render-source dequeue, upstream of the hardware or HDMI output.
+    public var audioPCMDequeued: ((Int32, TimeInterval, TimeInterval) -> Void)?
+    public var seekDiagnostic: ((String, [String: String]) -> Void)?
+    public var seekDiagnosticGeneration: Int?
+    private let diagnosticNativeSeekLock = NSLock()
+    private var nativeSeekIdentity: (generation: Int, id: String)?
+    public internal(set) var diagnosticNativeSeek: (generation: Int, id: String)? {
+        get { diagnosticNativeSeekLock.withLock { nativeSeekIdentity } }
+        set { diagnosticNativeSeekLock.withLock { nativeSeekIdentity = newValue } }
+    }
+    public var lastDiagnosticVideoPTS: TimeInterval?
+    public var audioPacketSupplyDelayForTesting: ((Int32, TimeInterval) -> TimeInterval)?
     #endif
     /// Renderer attempt callback; does not by itself prove output API submission.
     public var pictureInPictureFrameTransform: ((CVPixelBuffer, TimeInterval) -> CVPixelBuffer?)?
@@ -58,6 +73,8 @@ open class KSOptions {
     /// Observation after a system PiP playback command has reached this player.
     /// Values are captured synchronously; consumers marshal their own UI work.
     public var pictureInPicturePlaybackChanged: ((Bool, Bool, TimeInterval, TimeInterval) -> Void)?
+    /// One-shot diagnostic installed by an explicit replay after demux accepts its seek.
+    public var onReplayVideoOutput: ((TimeInterval, String) -> Void)?
     public var videoFrameSubmitted: ((TimeInterval, Bool) -> Void)?
     /// A forced preview accepted by the output API, rather than only attempted.
     public var pausedSeekPreviewSubmitted: ((TimeInterval) -> Void)?
@@ -67,6 +84,10 @@ open class KSOptions {
     /// Called after an embedded subtitle display set enters its render queue.
     /// The decoder queue invokes this; consumers must marshal UI work themselves.
     public var embeddedSubtitleFrameDecoded: ((Int32) -> Void)?
+    /// Release-safe per-instance hook invoked once when the first non-empty audio PCM frame renders.
+    public var audioFirstPCMRendered: ((TimeInterval) -> Void)?
+    /// Per-instance background playback permission (e.g. dedicated audio sessions) without changing global video defaults.
+    open var allowsBackgroundPlayback = false
     /// 最低缓存视频时间
     @Published
     public var preferredForwardBufferDuration = KSOptions.preferredForwardBufferDuration

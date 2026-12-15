@@ -60,10 +60,36 @@ final class FTPClientContractTests: XCTestCase {
     XCTAssertEqual(try FTPMLSDListing.parse(data, limits: .library).entries.map(\.name), ["A.mkv", "D.mkv"])
     XCTAssertThrowsError(try FTPMLSDListing.parse(data))
   }
+  func testLibraryListingFailsOnAmbiguousRemoteNames() throws {
+    let row = "type=file;size=1;modify=20261027000000; 电影.mkv\r\n"
+    XCTAssertThrowsError(try FTPMLSDListing.parse(Data((row + row).utf8), limits: .library)) {
+      guard case FTPListingError.ambiguousListing = $0 else { return XCTFail("Wrong error: \($0)") }
+    }
+  }
+
+  func testLiteralDirectoryEntriesKeepPercentSignsAndByteIdentity() throws {
+    let parent = try DAVPath("视频/电影 100%")
+    let child = try parent.appendingLiteralName("片 #?[]+%20.mkv")
+    XCTAssertEqual(child.parent, parent)
+    XCTAssertEqual(try FTPPath("/根").appending(child).commandArgument, "/根/视频/电影 100%/片 #?[]+%20.mkv")
+    XCTAssertNotEqual(try parent.appendingLiteralName("é"), try parent.appendingLiteralName("e\u{301}"))
+    for name in ["a/b", "a\\b", "%2F", "..", "a\n"] {
+      XCTAssertThrowsError(try parent.appendingLiteralName(name))
+    }
+  }
+
   func testFactValuesMayContainSpaces() throws {
     let row = "modify=20261027000000;type=file;size=1;UNIX.group=Domain Users; 电影 1.mkv\r\n"
     XCTAssertEqual(try FTPMLSDListing.parse(Data(row.utf8)).entries.map(\.name), ["电影 1.mkv"])
   }
+  func testVendorFactsAllowLocalizedOwnersButVersionFactsStayASCII() throws {
+    let row = "type=file;size=1;modify=20261027000000;UNIX.owner=媒体用户; 电影.mkv\r\n"
+    let entries = try FTPMLSDListing.parse(Data(row.utf8), limits: .library).entries
+    XCTAssertEqual(entries.map(\.name), ["电影.mkv"])
+    XCTAssertThrowsError(try FTPMLSDListing.parse(
+      Data("type=file;size=一; 电影.mkv\r\n".utf8), limits: .library))
+  }
+
   func testListingLateInvalidEntryFailsWholeDirectory() throws {
     let valid = "type=file;size=1;modify=20261027000000; Movie.mkv\r\n"
     for row in [
@@ -78,8 +104,9 @@ final class FTPClientContractTests: XCTestCase {
     let reply = { (mlst: String) in ["211- Extensions supported:", mlst, " UTF8", "211 End."] }
     XCTAssertTrue(FTPFeatureReply.requiredFactsAreActive(reply(
       " MLST modify*;type*;unique*;size*;UNIX.mode*;UNIX.owner*;UNIX.group*;")))
-    XCTAssertFalse(FTPFeatureReply.requiredFactsAreActive(reply(" MLST type*;size*;modify*;unique;")))
-    XCTAssertFalse(FTPFeatureReply.requiredFactsAreActive(reply(" MLST type*;size*;modify*;")))
+    XCTAssertTrue(FTPFeatureReply.requiredFactsAreActive(reply(" MLST type*;size*;modify*;unique;")))
+    XCTAssertTrue(FTPFeatureReply.requiredFactsAreActive(reply(" MLST type*;size*;modify*;")))
+    XCTAssertFalse(FTPFeatureReply.requiredFactsAreActive(reply(" MLST type*;size*;modify;")))
     XCTAssertFalse(FTPFeatureReply.requiredFactsAreActive(reply(" MLSD type*;size*;modify*;unique*;")))
     XCTAssertFalse(FTPFeatureReply.requiredFactsAreActive(["211 End"]))
   }

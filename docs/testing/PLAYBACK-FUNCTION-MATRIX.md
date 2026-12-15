@@ -1,5 +1,201 @@
 # Nastart 播放功能验收矩阵（历史76格＋新iPad38格）
 
+2026-12-14 **iPad 播放附属面板排版子项**。签名 Debug `150ac863…` 的 Jellyfin 实片确认 820 pt 竖屏、辅助字号 10 下定时五项可读，顶栏按钮互相分离，选中状态可回读。另一回执用实际剧集验证片头／片尾编辑末行与保存值。两份证据归属排版与回程子项，播放矩阵的原格式与路线判定沿用。 [定时与顶栏回执](../archive/handoffs/2026-12/MUSE-2026-12-14-IPAD-820PT-SIZE10-PLAYER-SETTINGS-DEVICE.md) · [剧集编辑回执](../archive/handoffs/2026-12/MUSE-2026-12-14-IPAD-SIZE10-EPISODE-MARKERS-DEVICE.md)
+
+2026-12-14 **播放器附属面板离线回归**。共享视频播放器用合成时钟与字幕、画质和章节数据检查可滚动范围、选中状态与关闭返回。Apple TV 用软件遥控检查面板关闭和回焦。真实解码、画中画、HDMI、音频路由与字幕合成的验收继续采用相应片源与现场窗口。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-14-STACKED-OFFLINE-CLOSEOUT.md)
+
+2026-12-14 **Apple TV 启动台入口离线回归**。诊断改从「设备 → 网络」进入，模拟器已覆盖展开诊断、导出入口与返回网络原卡。模拟的系统信息超时而共享成功时，启动台保留可达提示和存储入口。真机同批阶段、授权原片实际续播和视频 PX-17 各用现场窗口。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-14-TV-MEDIA-FIRST-LAUNCHPAD.md)
+
+2026-12-13 **Apple TV DSM 连接验收窗**。实体 Siri Remote 展开 `F01-E26A` 有按后实屏，Mac Device Hub 已验逐行与七阶段导出回读。原 `F05-7972` 系统信息超时 10002 ms，同批目录及连接／首字节未观测，根因待查。自然再遇系统信息超时且同批目录成功时，核顶部提示及文件入口。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-13-TV-DSM-DIAGNOSTICS-DEVICE.md) · [现场排查](../archive/handoffs/2026-12/MUSE-2026-12-13-TV-DSM-TIMEOUT-TRIAGE.md)
+
+2026-12-13 **File Station 海报墙分段播放离线通过**。回环夹具验证有效分段、seek、版本变化、会话撤销和越根。iPhone 18 已保数据更新本批，尚待授权原片的海报墙实际出画、定位与续播。Apple TV 现装读取仍报 4016，同批系统信息／共享目录真实失败阶段和实体遥控窗口待恢复。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-13-FILE-STATION-PLAYBACK-AND-TV-DSM-STATUS.md)
+
+2026-12-13 **Emby 移动端长剧分页预检**。沿用 19 项离线结果。iPhone 13／iPad A16 现装为旧签名 Debug `5c41b4d6…`，真机无分页候选实播结果。待独立授权长剧，先以同账号、同过滤及排序的脱敏响应核对后页目标，再分别验选集直达首帧与前页末集手动下一集的落点。 [真机预检](../archive/handoffs/2026-12/MUSE-2026-12-13-IOS-EMBY-EPISODE-PAGING-PREFLIGHT.md) · [离线交接](../archive/handoffs/2026-12/CODEX-2026-12-13-IOS-EMBY-EPISODE-PAGING.md)
+
+2026-12-13 **移动端音乐详情搜索真机子项**。已装签名 Debug `5c41b4d6…` 的 iPhone 13／iPad A16 通过 Audio Station 简繁查询，iPad 另过无匹配和清空恢复原顺序。本轮未实播。Navidrome／Subsonic 待独立授权库，补专辑／歌单／艺术家页筛选、单曲按原集合续播及下一首实际播放被筛掉的相邻曲。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-13-IOS-MUSIC-COLLECTION-SEARCH-DEVICE.md)
+
+2026-12-13 **Apple TV Emby 收藏与续播离线结果**。账号收藏分页、观看状态确认及继续观看更新均经隔离夹具验证。真机预检在读取现装身份时遇 CoreDevice 4016，本轮没有部署及 Emby 运行结果。待既有链路恢复并有独立授权双账号测试库，再取实体遥控的收藏第二页、电影和剧集收藏及取消、单集已看／未看、继续观看、书签隔离和焦点实屏。 [真机前置核对](../archive/handoffs/2026-12/MUSE-2026-12-13-TV-EMBY-PREFLIGHT.md) · [离线交接](../archive/handoffs/2026-12/CODEX-2026-12-13-TV-EMBY-FAVORITES-AND-WATCHED.md)
+
+2026-12-13 **Plex 长剧分页验收边界**。隔离 HTTP 夹具已验证跨页。iPhone 13／iPad 已保数据部署 `5b6a8226…`，待用独立授权长剧确认目标集确在旧首个响应之外，再取移动端目标集和首帧。Apple TV 读取现装身份时遇 CoreDevice 4016，未安装候选，既有链路恢复后补实体遥控后续条目和同级下一集。历史格状态沿用。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-13-ATTENTION-LINK-AND-PLEX-PAGING-DEVICE.md) · [离线回归](../archive/handoffs/2026-12/CODEX-2026-12-13-ATTENTION-LINK-AND-PLEX-PAGING.md)
+
+2026-12-13 **Emby 隔离夹具补记**。菜单 31 秒与下拉 43 秒恢复续播项；两台现装 `bb44d90d…` 仅登记部署和普通启动。真实服务、真机 Emby 和跨账号完整 UI 未验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-13-EMBY-REFRESH-AND-LAUNCHPAD-ROOTS.md)
+
+2026-12-12 **Emby 收藏与观看状态验收窗口**。iPhone／iPad 分别检查密码与 API Key 所选账号、收藏列表分页、看过状态、取消收藏及继续观看回读。真实服务与账号隔离保持待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-12-EMBY-FAVORITES-AND-WATCH-STATE.md)
+
+2026-12-12 **移动画中画设备文件 AVPlayer 子项通过**。iPhone 13 沿用签名 Debug `b01c18eac…`。DSM 普通「继续观看」S19，4G `F280DE0C` 核实 `dsmFile / verifiedJellyfinHLS / localHLS / AVPlayer` 和实屏，系统暂停、继续、两态回原文件与独立关闭后回读通过。关闭位置 223.486 秒，`BA2E60F6` 从原位实屏出画。原 Wi-Fi 已恢复，本轮流量已停。Jellyfin 两条路线、设备文件 KSPlayer 回原项和系统 Home 命令维持已有判定。实体 Home 手势、HDR／Dolby、字幕、物理实声及 PX-17 保持独立窗口。 [本轮真机回执](../archive/handoffs/2026-12/MUSE-2026-12-12-PIP-DSM-FILE-AV-DEVICE.md) · [前轮真机回执](../archive/handoffs/2026-12/MUSE-2026-12-12-PX05-PX07-PIP-DEVICE.md)
+
+2026-12-12 **PX-14 iPad KSPlayer 片末停止、主动重播及手动下一集通过**。Jellyfin《国王大道》`E2022C11` 自然 EOF 停在 3317.346 秒，按一次播放后同一 `seekGeneration=3` 回到 0 秒，成功回调与实际片头同窗。按键请求后约 1.59–2.12 秒为可辨片头的截图采样范围，未采精确首帧延迟与物理实声。手动下一集 `8F4C1CB0` 唯一提交并见实际片头。 [Muse 真机回执](../archive/handoffs/2026-12/MUSE-2026-12-12-PX14-KS-EOF-REPLAY-DEVICE.md)
+
+2026-12-12 **PX-17 接收器窗口待验**。DSM 候选 `1A94E94E` 只有 MP4 原画与本机实屏，等待核实 H.264／AAC 与准备结果。Jellyfin 合格 MP4 待确认。同一接收器的两入口实际投送音画、暂停断开回本机及准备中取消或失败均待验。 [现场前核对](../archive/handoffs/2026-12/CODEX-2026-12-12-PX17-AIRPLAY-WINDOW-PREFLIGHT.md)
+
+2026-12-12 **PX-14 片尾标记**。iPad A16 模拟器的合成 HLS 用例已证 AVPlayer 暂停跳彩蛋、保持暂停、重开回读删除，开启自动后主动定位仍在原集、自然越过片尾起点才进入下一集。末集及播完停止有离线规则覆盖。真实剧集片尾、彩蛋落点、下一集出画及实声按专窗验收。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-12-PX14-CREDITS-MARKERS.md)
+
+2026-12-12 **PX-13 子项通过：Jellyfin 双端片头标记**。同签 Debug `a3115d2e…` 在《冰与火之歌》S01E01 的 KSPlayer／directPlay／localRangeProxy 路线上验证手动标记。iPhone 13 `DE7336B4` 保存非零区间 436.111–546.766 秒，冷开场无按钮，区间内跳至 546.766 秒并继续播放；将起点改为 449.129 秒后重开回读及删除。iPad A16 `08B2A990` 保存本季区间 432.649–545.025 秒，暂停跳至 545.025 秒，后续画面像素一致。另证同季继承、跨季隔离、本集优先和删除本集后回落本季。继承只覆盖作用范围，片头点位为手动近似。测试标记均已清空。Emby、Plex、不同账号和无季号节目待验，原有矩阵格判定沿用。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-12-PX13-INTRO-MARKERS-DEVICE.md) · [本地回归](../archive/handoffs/2026-12/CODEX-2026-12-12-PX13-INTRO-MARKERS.md)
+
+2026-12-12 **PX-11 子项通过：两条真机路线导入本地字幕**。同签 Debug `f6b4efd4…` 在 Jellyfin 真片《国王大道》S01E02 中通过系统「文件」选择自制台词。iPhone 13 `D4E2E8F3` 以 KSPlayer 原画导入 UTF-8 SRT，iPad A16 `101AD50D` 以 AVPlayer/localHLS 固定 12 Mbps 导入带 BOM 的 UTF-16 LE WebVTT。两端实屏均证出字、Off、重开重选、相邻集隔离，取消及无效文件均保留原字幕。iPad 重开实际走 Auto／KSPlayer `79F70180`，同一 WebVTT 可重选。字幕偏移、暂停定位、服务器烧录、原片外置 SRT 与活动 PGS 分窗，矩阵格状态沿用。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-12-PX11-LOCAL-SUBTITLE-DEVICE.md) · [本地回归](../archive/handoffs/2026-12/CODEX-2026-12-12-PX11-LOCAL-SUBTITLE-IMPORT.md)
+
+2026-12-11 **PX-02 子项通过：S19 原画成功远跳**。iPad／iPhone 13 同签 Debug `2710c6f7…`，在家庭 Wi-Fi 下分别测试 Jellyfin 原画 KSPlayer／directPlay／localRangeProxy。四次回调均为成功，均有 WDA 触发后的目标实屏及原播放或暂停意图。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-11-PX02-FAILED-SEEK-CLOCK-DEVICE.md)
+
+| 设备与意图 | Trace | 请求目标 | 退出后重开详情回读 |
+| --- | --- | ---: | ---: |
+| iPad 播放中 | `5DD86A1A` | 5229.537 s | 同一会话的退出回读见暂停行 |
+| iPad 暂停中 | `5DD86A1A` | 9429.638 s | 9429.638 s |
+| iPhone 13 播放中 | `0CCEABB3` | 7645.040 s | 7657.001 s |
+| iPhone 13 暂停中 | `879CA9FC` | 11310.800 s | 11310.800 s |
+
+自然定位失败、物理实声与 PX-01 同版 S01 继续开放，矩阵格状态沿用。此前内存 WAV 的失败定位仍记为本地回归。若真机自然失败，同 trace 关联目标、失败回调、实际引擎时钟、播放意图、退出书签和下一次 seek，沿用现有策略。 [本地实现与回归](../archive/handoffs/2026-12/CODEX-2026-12-11-PX02-FAILED-SEEK-CLOCK.md)
+
+2026-12-11 **PA 子项通过：iPad 前台有缓冲的恢复计数**。iPhone 13／iPad 同签 Debug `daf6d687…` 已保数据覆装并普通启动。iPad《国王大道》固定 12 Mbps（AVPlayer/localHLS）暂停 13.450 秒，`19172D11`／plan `CFDC5BE3`／route `C55CD73F` 记录 waiting→playing，连续缓冲 51.786→51.760 秒，`stallCount` 保持 1，`stallActive=no`，`accessLogStalls=0`。从 00:52 恢复出画并继续推进约 30 秒。物理实声、冷缓存、后台恢复仍待验。此前各长暂停时长沿用。 [真机复验](../archive/handoffs/2026-12/MUSE-2026-12-11-PX01-BUFFERED-RESUME-DEVICE-RETEST.md)
+
+同包只读复查 S01《哈尔的移动城堡》。历史设备目录仍为空，Jellyfin 三个实查关键词均未匹配，两入口均未开播。等待可读的同版片源，S01 双入口、备用路线、S01 的 MTP-01 及原有 114 格判定继续保留。 [S01 定位记录](../archive/handoffs/2026-12/MUSE-2026-12-11-PX01-BUFFERED-RESUME-DEVICE-RETEST.md#s01-双入口只读定位)
+
+2026-12-11 **PX-01 真机有限证据**。iPhone 13／iPad 同签 Debug `f60c9121…` 保数据覆盖，普通启动且偏好文件字节一致。 [Muse 真机回执](../archive/handoffs/2026-12/MUSE-2026-12-11-PX01-DEVICE-STARTUP-AND-PAUSE.md)
+
+| 范围 | 本轮证据 | 开放边界 |
+| --- | --- | --- |
+| S01《哈尔的移动城堡》双入口、备用路线 | iPad 设备文件目录显示「暂无文件」，iPhone 13 Jellyfin 浏览和搜索未定位该片。两入口均未开播，本轮没有自然切到备用路线。 | S01 两入口同版同点起播、备用路线真机例和 S01 的 MTP-01 保留。 |
+| 多端并播补充窗 | Jellyfin《国王大道》S01E02 原画双端，先各自单播，再同一局域网并播，实际 KSPlayer／directPlay／localRangeProxy。留约 3／10／30 秒实屏、时钟、缓冲和同上游 HTTP 206 正文与供给；双端约 30 秒采样的 `stallCount` 均为 0。 | 稀疏画面与内部计数只覆盖本窗口。物理实声、完整帧时间、其他样本与路线开放。 |
+| PA，iPhone 13 KSPlayer 原画 | 前台原会话有缓存，实测暂停 10.960／122.480／513.432 秒，均有新画面并继续推进。 | 513.432 秒单列。严格 450 秒如需对照须另测。冷缓存、后台／锁屏及物理实声开放。 |
+| PA，iPad AVPlayer/localHLS 固定 12 Mbps | 前台原会话有缓存，实测暂停 12.184／123.708／453.641 秒，均有新画面并继续推进。前两轮观察到约 14／11 ms 的 waiting→playing，缓冲仍约 50.3／52.03 秒。旧包的 `stallCount` 增量按原始诊断留存。 | 真实可见卡顿与计数分开。冷缓存、后台／锁屏及物理实声开放。 |
+
+本轮不改变 114 格判定。保留历史多端失败，采样首帧上界、内部起播时钟与扬声器延迟分列。 [计数口径及接续](../archive/handoffs/2026-12/CODEX-2026-12-11-PX01-BUFFERED-RESUME-TELEMETRY.md)
+
+2026-12-11 **iPad 双请求原生播放提交子项通过**。真实 Jellyfin／AVPlayer localHLS 上，`b7fab678…` 在首请求后 0.821 秒保持选集，S02E03 取代尝试 3，只有尝试 4 提交 `B10EB681`，标题、实屏和在播一致。批量触控仅有菜单关闭，未形成首请求。真机约 0.42 秒未验，模拟器 0.429 秒证据单列。固定档实屏与跨季 1.250、锁横屏保持已验。`BCD08220` 另窗通过实屏与自动隐藏准备，真人中央单击未确认且无同 trace `controls_toggle`，VoiceOver 未执行，两项均待验。历史 `153E8DA4`、活动 PGS 同 cue、真实 SRT 和 PX-15 四来源待验。 [Muse 真机回执](../archive/handoffs/2026-12/MUSE-2026-12-11-IPAD-PX12-REOPEN-DEVICE-RETEST.md) · [重开修复](../archive/handoffs/2026-12/CODEX-2026-12-11-IPAD-PX12-EPISODE-REOPEN.md) · [真人输入窗口](../archive/handoffs/2026-12/MUSE-2026-12-11-IPAD-PX12-HUMAN-INPUT-WINDOW.md)
+
+2026-12-10 **新增 iPhone 13 Debug `7ab2f7cf…` 的 PX-03 真机子项证据**。真实 Jellyfin 样本二次回落 12 Mbps 后，162 条巡检均有原画锁和 12 Mbps 封顶，111 条为 `noUpgradeCandidate`，第二次撤限后观察 171.512 秒无再升。独立普通启动窗口实证显式 Off 跨 `Auto → Original → Auto` 保持，回 Auto 后四次 AX 查询返回。当次待证的字幕与 AX 独立结果见上方。PX-12 非默认设置和最后一次点击获胜、PX-15 四个真实来源与首帧、Apple TV 实体遥控仍待分窗。历史矩阵格维持原结果。[真机回执](../archive/handoffs/2026-12/MUSE-2026-12-09-PX03-ORIGINAL-LOCK-DEVICE-RETEST.md)
+
+2026-12-09 **同步 [MUSE-2026-12-09-PX03-PX12-PX15-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-09-PX03-PX12-PX15-DEVICE-RECEIPT.md) 并修复 `PX-03` 双脉冲防回荡原画锁顶失效（维持开放待复验）**：① **已证能力（保留）**：四端同源装机（`13`/`Pad` `aceda106…`、`TV` `54799e55…`、`18` `e3c66682…`），`iPhone 13` 过 `1 Mbps` 三小段复合入账＋原画恢复、中文 PGS 源轨 2 保持与 `original → auto`；`iPad` 过 `PX-12` 同季断点与跨季从头、`PX-15` 隔离 Range MKV 章节（不替代真实 Jellyfin/Emby/Plex/SMB 章节）。② **失败修复与验证**：`E5705BC8→7DE588F9→8D6EC0BC` 因 `recordDownshiftActivity(currentCeiling: nil)` 清空 `lastCommittedUpshift` 且缺原画独立锁导致 `73.8s` 后再升原画；已在 `PlaybackAdaptiveUpshiftPolicy`/`PlaybackAdaptiveBitratePolicy.upgradeTarget` 修复并通过真实时序单测（iPhone 13 五套件 `608` 含 1 跳过、`NastartTVTests` `129/129`、双端 `Release` 过）。③ 晚间真机复验及未验边界见上方最新记录。[本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-09-PX03-ANTI-PING-PONG-ORIGINAL-LOCK.md)
+
+2026-12-09 **同步登记 `PX-12`（播放器内部选季、选集）与 `PX-15`（视频章节显示与跳转）代码实现及离线／模拟器回归（未动真机，原有真机格状态不超前判过；`iPhone 18` 已带回家中保持原 DSM 配置）**：双端落地实际章节提取/不阻塞首帧高亮跳转与 Jellyfin / Emby / Plex 全季防串源选集（`NetworkMediaTests` `455` 含 6 跳过 + `4/4`、iPhone 13 五套件 `607` 含 1 跳过、`NastartTVTests` `127/127`、双端通用 `Release` 过）；待 Muse 重签覆装后同 `PX-03` 一并实测。[本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-09-PX12-PX15-EPISODES-AND-CHAPTERS.md)
+
+2026-12-09 **依据 [MUSE-2026-12-09-PX03-QUALITY-AND-BUFFER-DEVICE-RETEST.md](../archive/handoffs/2026-12/MUSE-2026-12-09-PX03-QUALITY-AND-BUFFER-DEVICE-RETEST.md) 同步 `iPhone 13` Debug `33a6a083…` 真机成果与字幕／AX／双脉冲修复（`PX-03` 维持开放待复验）**：① **本窗真机已证**：`33a6a083…`（`/private/var/containers/Bundle/Application/AAFAC735-CC7D-4ED4-80B7-C188BDEDF869/Nastart.app`，`44/45` 键一致仅诊断滚动）完成固定 12 Mbps 限速约 `30.09s` 不自动切档（`91C41C5C`）、与自动全链 `DA4D6C7A → DEE0ADD4 → A4168DCB`（`20 → 12 Mbps → 原画`、`preferredForwardBufferSeconds = 0`、19s 健康窗 `upshiftReserveResetCount=0`、三端实屏＋显式 Off 保持）。② **未过与本轮修复**：手动切档 `7EF9D045 → F6906462 → AC623299` 曾将中文 PGS 2 丢为 `subtitleStreamIndex=none`，且切回 KSPlayer 原画后 WDA 两次 AX 超时；现已修复 `Change.quality(..., Tracks?)`、`connectControls()` 预种 `sourceRuntimeTracks`、`applyingSourceTrackRuntimePreferences` 保护、~2 Hz `updateClock` 节流＋`.accessibilityHidden(true)`、面板布局及 `1 Mbps`／双脉冲 `#if DEBUG` 测试开关（iPhone 13 五套件 `606` 含 1 跳过全过、`NastartTVTests` `126/126`、双端 `Release` 过）。③ **下一轮**：Muse 重签 `iPhone 13`（暂不动 `iPhone 18`）验收 PGS/外置字幕保持、同会话 `original → auto`、`1 Mbps` 复合累计入账与 `120s` 双脉冲防回荡；TV 队列/HDMI、真实 SMB 重解析点及音频现场继续待验，CarPlay 禁用、TV Release 维持 CloudKit 门槛。[本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-09-PX03-SUBTITLE-PRESERVATION-WDA-AND-DUAL-PULSE.md)
+
+2026-12-09 **依据 [MUSE-2026-12-09-PX03-HLS-CAPACITY-DEVICE-RETEST.md](../archive/handoffs/2026-12/MUSE-2026-12-09-PX03-HLS-CAPACITY-DEVICE-RETEST.md) 同步 `iPhone 13` Debug `34535cdc…` 复验结果及本轮逐门槛／缓冲／清晰度入口修复（`PX-03` 升档与固定档维持待验，不闭环）**：① **已证通过部分**：`34535cdc…`（`/private/var/containers/Bundle/Application/1D7F36B7-EB90-49A2-8F01-976A2F1D786F/Nastart.app`，`44/45` 键一致仅诊断滚动）落地 `20 -> 12 Mbps`（`70E5E366 -> 77A30E73`，`parentPlaybackTraceID` / `fromTraceID` / `toTraceID` 链路完整），撤限后 `41` 条 `networkLoad` 媒体段（`4.6–5.8 MB`）均 `recorded`、`deliveryCapacity` 与 `predictiveDeliveryCapacity` 恢复可观测；但因大段未覆盖 `1 Mbps` 小段累计、前向缓冲受阻及播放页无清晰度按钮，**不关闭 `PX-03`、固定档、音字幕全链保持与 120s 防回荡**。② **归因与修复**：补充 `Evaluation`/`GateFailureReason` 逐门槛诊断、解除交接后 `preferredForwardBufferDuration = 3` 锁死（归 `0`）、恢复 Greenfield 双分支 `qualityChange` 固定档菜单并补齐 159s 波形＋`1 Mbps` 小段累计＋协调回归（iPhone 13 五套件 `605` 含 1 跳过全过、`NastartTVTests` `126/126`、双端 `Release` 过）。③ **下一轮**：Muse 基于最新工作树重签覆装 `iPhone 13`（暂不动 `iPhone 18`），验固定档设置与隔离、1 Mbps 小段累计、升档落地、音字幕保持及波动防回荡；TV 队列/HDMI、真实 SMB 重解析点与音频现场项继续待验，CarPlay 禁用、TV Release 维持 CloudKit 门槛。[修复交接](../archive/handoffs/2026-12/GEMINI-2026-12-09-PX03-GATE-DIAGNOSTICS-BUFFER-RELEASE-AND-QUALITY-UI.md)
+
+2026-12-09 **依据 [MUSE-2026-12-09-PX03-REAL-HLS-DOWNSHIFT-AND-RECOVERY.md](../archive/handoffs/2026-12/MUSE-2026-12-09-PX03-REAL-HLS-DOWNSHIFT-AND-RECOVERY.md) 同步 PX-03 真实降档阶段证据与本轮 `localHLS` 媒体段吞吐／跨 Trace 关联代码修正（真机升档格维持待验，不超前闭环）**：① **已证真机阶段**：`iPhone 13` `a1a43a65…` 在 Jellyfin《冰与火之歌S01》S1E1《凛冬将至》完成 `20 → 1 Mbps` 真实 `localHLS` 降档落地（`584710D5 → 7311D7F3`）。② **故障归因与修复验证**：撤限后 `22` 次 HTTP `200` `hlsRole=segment` 切片（`498,952–584,492 B` / `96–185 ms`）低于单次传输 `>= 1 MiB` & `>= 0.25 s` 门槛导致容量仍为 `unknown`；已补充分片主动传输累计 `recordHLSSegment`、清单/`localCache`/回环/非 `2xx`/Debug 限速严格排除、`latestEvidenceUptime`、`AVPlayer` 无 target `>= 5.0 s` 缓冲校核及 `parentPlaybackTraceID`/`fromTraceID`/`toTraceID` 串联，iPhone 13 模拟器 5 套件 `604`（含 1 跳过，`0` 失败）、`NastartTVTests` `126/126` 与双端 `Release` 构建均过（不放宽升档门槛）。③ **待 Muse 复验**：`iPhone 13` 需基于当前源码重签保数据覆装后复验 PX-03 撤限升档、音字幕保持、固定档隔离与波动防回荡；TV 四来源队列/片尾/HDMI、真实 SMB 重解析点及音频现场项维持待验，CarPlay 禁用、TV Release 维持 CloudKit 门槛。[修复交接](../archive/handoffs/2026-12/GEMINI-2026-12-09-PX03-HLS-THROUGHPUT-AND-TRACE-LINKAGE.md)
+
+2026-12-09 **同步登记 [MUSE-2026-12-09-TV-VIDEO-QUEUE-PX03-SMB-DEVICE-DEPLOYMENT.md](../archive/handoffs/2026-12/MUSE-2026-12-09-TV-VIDEO-QUEUE-PX03-SMB-DEVICE-DEPLOYMENT.md)（未改源码，不凭阻塞窗口判定 PX-03 回归或改播控策略）**：① **三端保数据更新与普通启动**：`iPhone 13`（`/private/var/containers/Bundle/Application/65AC7C1B-C3CE-4D0D-90E4-42189AC9DDC2/Nastart.app`、`44` 键一致仅诊断日志滚动）与 `iPad A16`（`35` 键整文件一致）已升至 Debug **`a1a43a65…`**（ZIP `c1f5ea65…`，至 `12-14 10:29:16`）；`Apple TV 4K`（`22` 键一致、截图见启动台、`TVOut` 亮屏未确认）已升至 Debug **`7078b07e…`**（ZIP `3667940f…` / dylib `0280763f…`，至 `12-14 10:06:33`）；`iPhone 18 Pro Max` 按用户指示延后且不动配对（候选 `2f893998…` 至 `12-15 18:57:45` 待装）。② **SMB 与 PX-03 阶段实证**：隔离 Python loopback 跑通 SMB `7/7`（含 `3,000,000` 字节全/中/尾跨范围，**不关闭真实 `symlink`/`junction` 与生产 NAS 项**）；iPhone 13 普通入口可达 Jellyfin《冰与火之歌S01》S1E1《凛冬将至》，而 `07:56–07:59` 两次受控限速（`2.4 Mbps`）卡于搜索输入框未进片起播（零播放/降档/恢复/升档事件，第 2 窗见 `probeFinished` 局域网核验与不放宽的 `dsmClient` 证书记录），已清限速/WDA 恢复普通启动。③ **下一轮待验**：先稳定入片（人工点选或确认输入落框）再采同一 `traceID` 真实 HLS 降档→恢复驻留/健康窗→升档请求与落地事件；TV 四来源队列、3 秒规则、片尾与 HDMI 画面/声音及音频现场项继续待验，CarPlay 禁用、TV Release 维持 CloudKit 门槛。[部署回执同步](../archive/handoffs/2026-12/GEMINI-2026-12-09-TV-VIDEO-QUEUE-PX03-SMB-DEPLOY-SYNC.md)
+
+2026-12-09 **同步登记 tvOS 视频队列、iOS PX-03 自适应升档及 SMB 越根中间路径防护之代码与模拟／离线回归结果（未动真机，不关闭真机格）**：tvOS 四来源（DSM 文件夹、Jellyfin 剧集、Emby、Plex）多集连续播放与睡眠定时拦截完成接入（`NastartTVTests` `126/126` + `TVLaunchTests` `4/4`）；iOS `PX-03` 自适应升档与防回荡完成接入（`NastartTests` `603` 含 1 跳过，`0` 失败）；SMB `SMBPathPolicy` 中间祖先目录 `SMB2_FILE_OPEN_REPARSE_POINT` 核验完成（`NetworkMediaTests` `455` 含 6 跳过，`0` 失败）且双端通用 `Release` 构建全过。上述新能力均尚未进行真机实播验收（原有 114 格真机状态不超前判过），待 Muse 重签装包后按真机窗口核验。[本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-09-TV-VIDEO-QUEUE-PX03-AND-SMB-CONFINEMENT.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-IPHONE18-SLEEP-TIMER-BUILD-SYNC.md](../archive/handoffs/2026-12/MUSE-2026-12-08-IPHONE18-SLEEP-TIMER-BUILD-SYNC.md) 与 [MUSE-2026-12-08-TV-ALBUM-AND-SLEEP-TIMER-DEPLOYMENT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-TV-ALBUM-AND-SLEEP-TIMER-DEPLOYMENT.md) 至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未改源码，仅记部署）**：iPhone 18 Pro Max USB 保数据覆装同源 Debug `9b37c013…`（ZIP `fb2393f2…`，`42` 键一致，原 DSM 域名与显式端口保持，无参数启动成功；安装前系统相机正常、未启用远控或采屏、安装后相机未复验），与 Apple TV `8c1a751d…`、iPhone 13 `70a4515d…` 同步列明部署身份（iPad 维持 `b7307389…`）；**不关闭休眠定时、实声或 Navidrome 双向联测待验项**，CarPlay 禁用、TV Release 维持 CloudKit 门槛。[部署同步交接](../archive/handoffs/2026-12/GEMINI-2026-12-08-IPHONE18-SLEEP-TIMER-DEPLOY-SYNC.md)
+
+2026-12-08 **统一音频第 3 批收口代码优化完成离线/模拟器/Release 全验证并同步至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未动真机，对应 [设计方案](../design/AUDIO_UNIFIED_PLAYER_AND_IA_REDESIGN.md) 第 3 批收口巩固）**：完成双端休眠定时专用回调诊断（`diagnostics.media.audio_sleep_timer_pause` / `sleepTimerPause`）及 tvOS 生产级双栏 `TVAlbumDetailSplitContainer`（AS 与 Navidrome 专辑详情、14 首长列表与长标题防挤压、队列切歌 Back 回原行稳态焦点）。最终代码后 `NetworkMediaTests` `454`（6 跳过、0 失败）、iPhone 13 `NastartTests` `96/96`、`NastartTVTests` `123/123`、`NastartTVUITests` `11/11`（`6/6` + `5/5`）与 iOS/tvOS 通用 `Release` 编译均过；既有真机包（TV `6d74cd99…`、13/iPad `b7307389…`、18 `98fd6e99…`）早于本轮改动，定时回调日志与 TV 双栏专辑详情真机验收待 Muse 重签安装本轮工作树后开展，CarPlay 禁用、TV Release 维持 CloudKit 门槛。[本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-08-TV-ALBUM-DETAIL-AND-SLEEP-TIMER-LOGS.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-TV-DUAL-ROUTE-DEBUG-DEPLOYMENT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-TV-DUAL-ROUTE-DEBUG-DEPLOYMENT.md) 至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未改源码）**：Apple TV 4K 已保数据覆盖 `b1ef3039…` 升至同源 Debug `6d74cd99…`（ZIP `65eac4a9…`、`22` 键一致、无参数启动见 `3840×2160` 启动台与 DSM 在线），**不标 Home/Back 实声、遥控焦点或停播策略已验**；iOS 不重签，`iPhone 18` 保持 Device Hub 取消配对，Navidrome 联测可用手机本机手动操作配合 iPad，4 首仅 1 图须逐图核验；CarPlay 禁用、TV Release 维持 CloudKit 门槛。[TV 部署同步](../archive/handoffs/2026-12/GEMINI-2026-12-08-TV-DUAL-ROUTE-DEPLOY-SYNC.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-IPHONE18-SIGNED-UPDATE-AND-DEVICE-VERSION-CHECK.md](../archive/handoffs/2026-12/MUSE-2026-12-08-IPHONE18-SIGNED-UPDATE-AND-DEVICE-VERSION-CHECK.md) 至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未改源码）**：`iPhone 18 Pro Max`（Debug `98fd6e99…` / ZIP `ee8f1808…`，描述文件至 12-15 18:57:45，`42` 键一致，原 DSM 域名与显式端口保持，跳过录音）已与 `iPhone 13` / `iPad A16`（`b7307389…`）同源对齐，解锁 iPhone 18 ↔ iPad Navidrome 双向写入与测试星标跨端正例、逐图负对照与独立近距实声；`Apple TV 4K`（`b1ef3039…`）早于 tvOS 双口径路由改动待更新同源包；CarPlay 禁用、TV Release 维持 CloudKit 门槛。[对齐与下一步](../archive/handoffs/2026-12/GEMINI-2026-12-08-IPHONE18-UPDATE-AND-NEXT-STEP.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-IOS-PROFILE-RENEWAL-AND-AUDIO-PREFLIGHT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-IOS-PROFILE-RENEWAL-AND-AUDIO-PREFLIGHT.md) 部署回执至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未改源码，未将现场项标通过）**：同源 Debug `b7307389…`（ZIP `ecf9d8c5…`，描述文件至 12-14 10:29:16，不覆盖 iPhone 18）已保数据覆装并无参数启动 iPhone 13（`45` 键偏好一致）与 iPad A16（`35` 键偏好一致）；iPhone 13 当前 Navidrome 仅弹通用「打开媒体串流」，双向写入/星标联测须第二个原生授权窗口；4 首仅 1 张有效图负对照须逐图证明、不沿用旧缺陷；独立实声、定时静音、断连、来电与 TV 实体遥控继续由 Muse 验，保留已过项与原配对/端点/证书/播停策略。[部署回执同步](../archive/handoffs/2026-12/GEMINI-2026-12-08-IOS-PROFILE-RENEWAL-DEPLOY-SYNC.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-IPAD-USB-NAVIDROME-CROSS-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-IPAD-USB-NAVIDROME-CROSS-DEVICE-RECEIPT.md) 至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未改源码）**：iPad A16（`iPadOS 26.6 / 23G71`）恢复 USB 触控、保数据覆装 Debug `ecd83583…`（`35` 键一致），原生 Navidrome 读到 iPhone 18 建立的 `Muse Nav UAT 1208 0602`（`4 首`、`10:39`、`2×2` 封面，详情「曲目（4）」）。**只关闭歌单跨端读取**，不关闭双向写入、星标同步（`0 首 · 服务端` 仅空态）或任何现场音频实声项；下轮继续独立近距实声，已过项不重做。[同步记录](../archive/handoffs/2026-12/GEMINI-2026-12-08-IPAD-NAVIDROME-CROSS-READ-SYNC.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-AUDIO-PHYSICAL-ROUTE-AND-TIMER-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-AUDIO-PHYSICAL-ROUTE-AND-TIMER-RECEIPT.md) 至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md) 并补齐双口径路由诊断**：iPhone 13（`afee8683…`）拆分关闭 `generation=5` `Speaker→AirPlay`（`06:36:02`）与暂停 `AirPlay→Speaker` 回切（`06:37:01–06:37:13`，`01:46／「播放」` 无偷播）**仅路由与播放状态项**；48s Mac 内建麦采样因静音/信号不足保持外放/零漏音/耳机蓝牙/来电与物理扬声器待验，15 分钟定时（`06:37:40`/`06:38:13` 预计 `~06:52:40`）记为已启动待到点回执；查明 `fromRoutes=Speaker` 属 `AVAudioSessionRouteChangePreviousRouteKey` 通知即时语义，补入 `AudioRouteObservationTracker` 区分 `notificationPreviousRoutes` 与 `lastObservedRoutes`（不改播停策略），经 `NetworkMediaTests` `454`（6 跳过）、iPhone 13 `74/74`、`NastartTVTests` `122/122` 与双端 `Release` 构建验证。iPad USB、Navidrome 跨端、播客续播、TV 实体遥控与真人 VoiceOver 交 Muse，CarPlay 禁用且 TV Release 维持 CloudKit 描述文件要求。[同步交接](../archive/handoffs/2026-12/GEMINI-2026-12-08-AIRPLAY-ROUTE-DIAGNOSTICS-AND-MATRIX-SYNC.md)
+
+2026-12-08 **登记 [MUSE-2026-12-08-PLAYLIST-COLLAGE-AND-RECENT-RESELECT-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-PLAYLIST-COLLAGE-AND-RECENT-RESELECT-DEVICE-RECEIPT.md) 真机通过项至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（未改产品代码，不重改两项已过修复）**：iPhone 13（Debug `afee8683…`）通过 AS 首页与列表 2×2 四图拼图（`Muse UAT 1208 0445` 4 候选/3 缺 `album_artist`/4 有效图，共享歌曲 0 首）及普通歌 `00:05` 重选至 `00:00` 无提示自动推进且主控/迷你条显「暂停」（仅关界面与时钟，不关实声与播客续播）；iPhone 18（`afee8683…`）通过 Navidrome `Muse Nav UAT 1208 0602` 本端新建、4 首刷新及四图（跨端同步仍待验）。后续按 `playbackGeneration` 保留脱敏诊断，外放/断连/来电/TV 实声/VoiceOver 交 Muse 现场；CarPlay 关闭、TV Release 保持 CloudKit 描述文件要求。
+
+2026-12-08 **Audio Station 歌单 2×2 拼图修复与最近播放重选起播修正完成全回归（未动真机）**：同步真机回执 [MUSE-2026-12-08-AUDIO-FAVORITES-PLAYLIST-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-08-AUDIO-FAVORITES-PLAYLIST-DEVICE-RECEIPT.md) 至 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（已过 AS 本机收藏、测试单建单去重、Navidrome 星标与 00:05→00:00 无续播提示；补修 `extractPlaylistArtworkCandidates` + `ensurePlaylistArtworkResolved` 同源真图 0/1/4 拼图校验及 `showsPauseControl` / `scheduleStartupPlayRetry` 重选起播）。最终改动后 `NetworkMediaTests` `454`（6 跳过）、iPhone 13 `73/73` + UI `7/7`、iPad A16 `4/4`、`NastartTVTests` `122/122` 及双端 `Release` 构建全过（`0` 失败），待 Muse 上机复查 `Muse UAT 1208 0445` 四图拼图、重选推进实声与外放/TV/VoiceOver，CarPlay 保持禁用。[修正交接](../archive/handoffs/2026-12/GEMINI-2026-12-08-PLAYLIST-COLLAGE-AND-RECENT-RESELECT-FIX.md)
+
+2026-12-08 **音频验收表维护、全端「我喜欢／＋新建并加入歌单／拼图／轻量最近播放」、路由中断诊断与第 4 批 CarPlay 权限门槛已完成离线及双端全回归（未动真机）**：维护独立音频表 [AUDIO-ACCEPTANCE-MATRIX.md](AUDIO-ACCEPTANCE-MATRIX.md)（严格拆分已通过 / 已实现但缺真机证据 / 未实现，不重写队列与 Seek 已过项）；双端实现顶层「我喜欢」（AS 仅本机 / Navidrome 服务端 `getStarred2`/`star`/`unstar`）、「＋ 新建歌单并加入」（失败保留歌单 ID 允许仅重试加歌，大字号 `AudioHomeQuickAccessGrid` 保首屏真实专辑可见）、2×2 拼图与分账号轻量「最近播放」（普通歌从 `00:00` 起播）；补充 `AudioSessionObservability` 与双端断开暂停/来电恢复守卫，以及 CarPlay 薄目录与 `CarPlayEntitlementGate` 审计（`Info.plist`/`.entitlements` 不伪造声明）。实跑 `NetworkMediaTests` `453`（6 跳过）、iPhone 13 `55/55` + `6/6` UI、iPad A16 `4/4` UI、`NastartTVTests` `122/122` + `11/11` UI 与双端 `Release` 构建全过（`0` 失败），真机外放/中断/TV Home/VoiceOver 与 CarPlay 仍交 Muse 补证。[本批交接](../archive/handoffs/2026-12/GEMINI-2026-12-08-AUDIO-FAVORITES-PLAYLIST-CARPLAY-PREP.md)
+
+2026-12-07 **tvOS 后台音频、静态左图右词舞台与专辑草图、iOS 顶部队列/底栏简化、及 DSM/点播慢分层诊断离线与双端模拟/Release 验证全过（未动真机）**：`NastartTV` 包 `Info.plist` 实查写入 `UIBackgroundModes: audio` 且 `KSOptions.allowsBackgroundPlayback` 仅放行音频实例；TV 默认左图右词静态舞台三区底栏中心等高（`midY` 实测通过）、直达心形严格按 Audio Station（本机）/Navidrome（服务端）放行并隐藏无支持文件来源、`TVAlbumDetailSketchView` 输出 `1920x1080` 草图；iOS 顶部队列及纯净主控+模式底栏通过 iPhone 13 标准/大字号（`9/9`）与 iPad A16（`4/4`）；DSM 分阶段先显核心信息与 `6s` 可选指标独立重试、`MEPlayerItem` `audioFirstPCMRendered` 与双端 `playbackGeneration` 追踪全部落地。实跑 `NastartTVTests` `120/120`、`NastartTVUITests` `11/11`、iPhone `NastartTests` `921` 执行（2 设备环境跳过，`0` 失败）+ 双端 `Release` 构建通过；Apple TV 后台 Home/Back >=30 秒物理实声、实体遥控、VoiceOver、iPad 旋转与真机 DSM 阶段归因继续由 Muse 实机验证。[本批交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-TV-AUDIO-FOLLOWUP-AND-DSM-HARDENING.md)
+
+2026-12-07 **4 台真机首轮已保数据覆装并验证 iPhone 双向滑与布局；iPhone 18 辅助大字号首页搜索行修补通过 iPhone 13 / iPhone 18 Pro Max 模拟器回归（未再覆装真机）**：依据 [MUSE-2026-12-07-AUDIO-HOME-AND-TV-STAGE-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-07-AUDIO-HOME-AND-TV-STAGE-DEVICE-RECEIPT.md) 登记两部 iPhone 通过首屏顺序、《夜曲》双向横滑/短拖/播停意图/队列返回与快捷 AirPlay，TV 采得 4K 单帧 `00:43`。针对 iPhone 18 Accessibility Large 下「专辑漫游」并排挤窄搜索为「搜索歌…」的问题完成 `AudioHomeSearchRow` 辅助字号/窄屏独占整行与「发现」/菜单分流修补；最终编辑后通过 iPhone 13 模拟器 `NastartTests` `103/103` + 音频 UI `14/14`（含大字号顺序/底栏不挤压与标准字号紧凑布局对照）及 iPhone 18 Pro Max 模拟器 `2/2`；未改动之 tvOS 保持 `NastartTVTests` `115/115` + `11/11` 音频 UI 与通用 Release 通过结果。VoiceOver 实际读屏、iPad 旋转触控、TV 实体遥控/微粒停振/扬声器实声仍交 Muse 补验。[本批交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-AUDIO-HOME-AND-TV-STAGE-OVERHAUL.md)
+
+2026-12-07 **第 3C 批 TLS 请求关联与真实锁屏真机通过登记（不重测已过项；iPhone 18 恢复连通待签装，实声/切网/Navidrome/冷门样本保持待验）**：[MUSE-2026-12-07-BATCH-03C-TLS-CORRELATION-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-07-BATCH-03C-TLS-CORRELATION-DEVICE-RECEIPT.md)（iPhone 13 `669f6910...`）实证 `dsmClient` `pin_mismatch`（`B228F6B3`/`37AC63FA`/`D7974A48`）与《夜曲》`206`/`probe_tls_decision`（`C54C38ED`，`tlsCallback=notObserved`，`reason=noChallengeFromURLSession`）同 ID 对齐且未放宽校验，真实锁屏点亮上屏《夜曲》曲名与封面；均登记通过不重复测试。物理扬声器出声因远距内建麦 8 秒对照未得可靠差异而保留为**待近距离麦/有声录像验证（不判失败）**。iPhone 18 Pro Max（`iOS 27.0 / 24A8428`）已恢复查询现装 App，列为下一独立签装优先窗口（保留原 DSM 域名和端口）；Apple TV 4K 仍报 `4016`，自然私网→4G（`routePrivate=no` 未切 4G）、原生 Navidrome 与冷门真实样本保持待验。[TLS 交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-BATCH-03C-TLS-CORRELATION.md)
+
+2026-12-07 **第 3C 批真机封面/缓冲暂停通过登记 + TLS 单次请求 ID 与探针回调三态离线回归通过（真机待验）**：依据 [MUSE-2026-12-07-BATCH-03C-ARTWORK-TLS-BUFFERING-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-07-BATCH-03C-ARTWORK-TLS-BUFFERING-DEVICE-RECEIPT.md) 登记 iPhone 13 通过《夜曲》320k 转码同曲文件头封面/同曲缓存（主播放器/迷你条/SpringBoard 媒体卡；亮屏待验）与《蓝色风暴》起播期暂停保持 `00:00` 恢复到 `00:03`（实声待验）。补齐 `DSMClient` 单次 `requestID`（消除 `dsmClient` `pin_mismatch` `requestID=-`）及 `MediaPlaybackProbe` 回调三态区分（`executed:*`/`rejected`/`notObserved` 与 `probe_tls_decision` 补记），通过同主机多端口真实 `SecTrust` 隔离回归、`NastartTests` `101/101`、音频 UI `12/12`（非音频历史 WebDAV 密码显隐 1 败，2 iPad 用例在 iPhone 跳过）与双端通用 Release 编译。真机 TLS 关联、物理亮屏/出声、自然私网→4G、原生 Navidrome、`4016` 设备与冷门真样本继续待验。[TLS 交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-BATCH-03C-TLS-CORRELATION.md)
+
+2026-12-07 **第 3C 批 iPhone 13 定位实屏通过登记 + 转码封面/TLS 关联/缓冲暂停离线验证通过（真机未复测项保持待验）**：[第 3C 批回执](../archive/handoffs/2026-12/MUSE-2026-12-07-BATCH-03C-SEEK-DEVICE-RECEIPT.md)登记 iPhone 13 Audio Station《夜曲》拖条实时预览与歌词定位通过（直通 `6/0 ms`、`320k` `10/37 ms` `vlcClockSettleOnly`）。修补同曲转码封面回退（同歌同授权）、TLS `pin_mismatch` 脱敏请求关联与严禁旁路、以及缓冲中暂停守卫后，实跑 iPhone `100/100` + UI `4/4`、iPad UI `3/3` 与双端 Release 构建通过（0 失败）。既有 iPad/全曲库/3B 结果保持；TV/iPhone 18 `4016` 非产品失败，自然私网→4G、同曲转码真机封面、缓冲中暂停实机、Navidrome 原生曲库、实体遥控、实声与冷门真样本保持待验。[修补交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-BATCH-03C-ARTWORK-TLS-AND-BUFFERING-FIX.md)
+
+2026-12-07 **第 3C 批实时转码 `timeOffset` 寻址、Seek 流畅度与冷门/非 faststart 离线回归通过（真机待验）**：补齐 `AIFF`/`WMA`/`DTS`/非 `faststart` `M4A`/`DSF` 本地 HTTP `206` 解码与歌词 Seek（`0 ms` VLC 时钟落地）及 `HTTP 200 chunked` `timeOffset=42/95`（保持暂停意图）隔离通过，复测 iPhone `94/94` + UI `4/4`、iPad UI `3/3`、`NastartTVTests` `112/112` + UI `4/4`、`NetworkMedia` 定向 `78/78` 与双端 Release 编译。真机私网→4G、失信证书阻断、Apple TV / iPhone 18（`4016`）、Navidrome 原生边界、真实冷门大样本及实际扬声器出声继续保持待验；既有 iPad A16 与第 3/3B 批真机通过项维持不重做。[第 3C 批交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-BATCH-03C-SEEK-TRANSCODE-AND-COLD-FORMATS.md)
+
+2026-12-07 **第 3B 批真机回执登记（iPhone 13「更多」四层流规格独立呈现通过；其余待验保留）**：iPhone 13 `iOS 16.3.1 (20D67)` 保数据更新（主程序 SHA-256 `72902c67ea71dcf1651836c21f8c5ae7d4b6530a078dd8ed0be13dbbc7813bd0`）后偏好字节一致，Audio Station《夜曲》「更多」实屏区分源 `FLAC / 44.1 kHz`、请求 `MP3 (320k 策略)`、`HTTP 206 audio/mpeg`、VLC `decoderTrack` 实测 `mp3 / 44.1 kHz / 2 ch / 320 kbps`（时钟离开 00:00，未采物理实声）。iPhone 13 Wi-Fi `routePrivate=no` 未切 4G，真机私网→公网选路、失信证书阻断与物理实声保留待验；Apple TV 与 iPhone 18 报 CoreDevice `4016`（连接状态阻塞，非产品回归）；Navidrome「打开媒体串流」仅入通用 URL 入口不计入原生曲库（服务端喜欢/歌单边界待验）；长无损与冷门格式真样本待补；iPad A16 队列/输出及第 3 批全曲库通过项维持原判不重测。[第 3B 批真机回执](../archive/handoffs/2026-12/MUSE-2026-12-07-BATCH-03B-DEVICE-RECEIPT.md)
+
+2026-12-07 **第 3B 批双端实测流规格展示与 tvOS 全曲库/繁简对齐完成离线与双端模拟器验证（真机待验）**。新增覆盖 `AudioStreamFormatEvidence` 策略与解码分离展示（`MediaPlaybackQueueTests` 21/21）、tvOS `TVAudioStationStore` 全曲库展开与歌单/文件夹隔离及 `TVAudioPlaybackSession` 随设置切换简繁（`NastartTVTests` 111/111 + UI 4/4），并复测 iPhone 76/76+3 UI、iPad 3 UI 与双端 Release 编译（0 失败）。已有真机通过项（iPad A16 队列旋转/输出与第 3 批全曲库）保持不重做；Apple TV 实机（4016）、iPhone 13 自然私网切网与出声、iPhone 18、Navidrome 边界及长无损/冷门样本保持待验。[第 3B 批交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-BATCH-03B-TVOS-AND-FORMAT-EVIDENCE.md)
+
+2026-12-07 **iPad A16 队列旋转与输出入口真机通过；iPhone 13 三态切网、证书拒绝与实际出声保持待验**。基于 [MUSE-2026-12-07-IPAD-QUEUE-ROTATION-AND-CELLULAR-TLS-DEVICE-RECEIPT.md](../archive/handoffs/2026-12/MUSE-2026-12-07-IPAD-QUEUE-ROTATION-AND-CELLULAR-TLS-DEVICE-RECEIPT.md)（主程序 `eca17be3…`）：iPad A16（iPadOS 26.6）实测通过播放/暂停双向队列旋转、竖屏关闭/下滑不重开、歌词双向保留、主控坐标保持、快捷 AirPlay 与中等弹层「更多 → 音频输出 → 系统列表」（与第 3 批全曲库/专辑边界均不再重做）。iPhone 13（iOS 16.3.1）在 Wi-Fi 基线已为公网 `routePrivate=no`（`206`/MP3 `320000 bps` 解码），未切 4G、不标私网重选或扬声器出声通过；真机三态选路（`route-kept` / `route-reselection` / `route-reselection-failed`）、证书拒绝与真实出声继续待验（已有离线隔离夹具覆盖，待真实私网会话自然可用时复验），iPhone 18、Navidrome 边界、长无损/冷门真样本与 Apple TV 维持待验。
+
+2026-12-07 **iPad 队列双向旋转、「更多 → 音频输出」可达与蜂窝切网证书阻断回归通过离线及双端模拟器验证（真机待验）**。iPad 模拟器验证暂停态/播放中双向队列旋转保持、竖屏主动关闭清除队列、「更多 → 音频输出 → 系统输出列表」中等高度直达、歌词双向旋转及横竖屏快捷 AirPlay（`OfflineMediaUITests` 3/3）；iPhone 13 模拟器通过「旧私网会话 → 蜂窝 → 原保存公网域名」会话重建、未重选/已重选/失败脱敏日志区分及未受信任 HTTPS 证书 `-1202` 严格阻断回归（`AudioLyricsTests` 44/44、`NastartTests` 75/75、`NetworkMedia` 450/450 含 6 跳过）。iPhone 13 真实 4G 走公网 `206` 与解码规格不冒充扬声器出声证据；iPad 真机旋转/输出可达、真实私网→4G 换址、iPhone 18、Navidrome、长无损与冷门格式继续待验。[本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-IPAD-QUEUE-ROTATION-AND-CELLULAR-TLS.md)
+
+2026-12-07 **iPad 横屏快捷 AirPlay 与 Audio Station Wi-Fi → 4G 切网选路/遥测修补完成离线与双端模拟器验证（真机待验）**。新增离线单元回归核对私网 `DSMSession` 离开 Wi-Fi 后恢复用户原 `primaryDomain:port`、清空失效 `URLSession`、`playbackQueue` 输出 `routePrivate=no` 且不放宽 TLS 校验，以及 `AudioStreamSpecTelemetry` 严格隔离请求策略 `320k`/`.mp3` 与解码音轨字段；iPad 模拟器验证横屏快捷 AirPlay、歌词/队列切换及 `.landscapeLeft → .portrait → .landscapeRight` 旋转保持主控不位移与 `more_menu`。iPhone 13 真机切网起播、iPad 真机 AirPlay、iPhone 18、Navidrome、长无损与冷门格式保持待验。[详细交接](../archive/handoffs/2026-12/GEMINI-2026-12-07-IPAD-AIRPLAY-AND-CELLULAR-ROUTE.md)
+
+2026-12-06 **Audio Station 目录、首页、电视布局与跨端歌曲操作已完成离线与双端模拟器回归（真机待验）**。隔离回归新增覆盖目录自环/祖先环/快速连点/乱序/同名不同 ID、首页直达与反拨不误开、tvOS 电影式方图融底与首/中/尾曲播放键居中不变，以及可写歌单查重/刷新/只读/切账号与本机收藏隔离测试（`NetworkMedia` 56/56、iPhone 13 7/7、iPad 36+9、Apple TV 17+5）。真机尚未装新包；真实目录连点、《夜曲》构图出声、实体遥控、VoiceOver、真实歌单与 `getcover` 仍待 Muse 上机。[详细交接](../archive/handoffs/2026-12/GEMINI-2026-12-06-AUDIO-FOLDER-HOME-TV-SONG-ACTIONS.md)
+
+2026-12-06 **三端真机部署通过（仅部署、偏好与普通启动）**。iPhone 13 与 iPhone 18 Pro Max 已装 `1711cd37…`（与 iPad 同版），Apple TV 已装 `0ca107e1…`；三端均核对新路径、无参数普通启动与偏好前后一致。不标记封面、实体 Siri Remote、AudioSeek 或实际出声通过；下轮直接用已装包补 iPad 三张专辑定点取图与重开来源，并独立验收 Apple TV。 [部署回执](../archive/handoffs/2026-12/MUSE-2026-12-06-GETCOVER-THREE-DEVICE-ROLLOUT.md)
+
+2026-12-06 **Audio Station 空 `album_artist` 封面请求修补待真机验收**。已由离线单测与 iPad 模拟器回归（`AudioLyricsTests` 34/34、`OfflineMediaUITests` 1/1，含隔离 404 回填、200 优先、跨授权拒绝与磁盘缓存）验证修补未破坏回填条件；真实 iPad 上《十一月的肖邦》《阳明山》《七里香》及重开结果待 Muse 安装新包复测。 [本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-06-AUDIO-STATION-GETCOVER-EMPTY-ARTIST.md)
+
+2026-12-06 **iPad 音频回填负例及原图对照**。`e322e5f8…` 确认两张 404 专辑在版次未证时维持占位，另有《七里香》200／480×480 原图。真实正向回填与拒绝原因继续待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-06-AUDIO-STATION-ALBUM-IDENTITY-DIAGNOSTICS.md)
+
+2026-12-06 **iPad `283e4e1f…` 阶段性复验**。《十一月的肖邦》目录 HTTP 200、完整 12 首，原始专辑艺人 0/12、年份 12/12，五组候选 ID 均 `false/0/0/0`。专辑图 HTTP 404，严格过滤未发起。《夜曲》内嵌图 1201×1201 → 1170×1170 并上屏。本候选的《阳明山》《七里香》和重开结果待回传。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-06-AUDIO-STATION-ALBUM-IDENTITY-DIAGNOSTICS.md)
+
+2026-12-06 **iPad Audio Station 缺图对照**。旧包两张无专辑艺人的专辑图 HTTP 404，对应曲内嵌图可见。正例《七里香》HTTP 200，JPEG 原始与解码 480×480。新候选的新图上屏与重开缓存待 Muse。Apple TV 遥控、AudioSeek 和实际出声未验。[本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-06-AUDIO-STATION-PLAYED-ALBUM-ARTWORK.md)
+
+2026-12-06 **Apple TV 音频构图与跳转**。旧版全屏候选已有真机裁切回执。电视隔离用无图、低清方图、高清方图、高清横图核整屏；播放意图以真实 WAV 时钟和可控失败分别验证。新候选实体 Siri Remote、实际输出及三项真实封面继续待验。[本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-06-TV-AUDIO-ARTWORK-AND-SEEK.md)
+
+2026-12-06 **Audio Station 新首页与封面边界**。隔离验证作品归属、严格候选及滚动。iPhone 18 与 Apple TV 的保数据覆装和普通启动已确认。Apple TV 全屏封面、歌词与实体 Siri Remote 待独立真机验收，真实封面样本继续交 Muse。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-06-AUDIO-STATION-NATIVE-LIBRARY-AND-ARTWORK.md)
+
+2026-12-05 **Audio Station 选曲与呈现**。普通歌以已有书签验证重选从头，有声内容另验续播；专辑和歌单分别覆盖焦点、列表顺序、曲目时长、全屏封面和返回。合成图的状态与真实图片、真机出声分别记录。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-05-AUDIO-LIBRARY-QUEUE-AND-TV-COLLECTIONS.md)
+
+2026-12-05 **Audio Station 候选回执与短拖定位**。旧包 `0fef7801…` 在 iPhone 13 复现 18 pt 短拖误进专辑，普通歌曲默认从头通过。iPad 报 TLS −1202，开关开启后的旧书签未确认。候选分开触点位移与翻页，新增同窗封面、证书与书签对照，待 Muse 用新包验收。[真机回执与本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-05-AUDIO-STATION-SHORT-DRAG-AND-BOOKMARK.md)
+
+2026-12-05 **Audio Station 18:57:30 冻结回执**。iPhone 13 两首转码曲目确认周杰伦、FLAC／MP3 44.1 kHz、专辑图和 LRCLIB 同步歌词。NAS 解析 0 行，回复形状及实际码率待取证。iPad 本轮无真机错误码，Apple TV 当前 CoreDevice 4016。冻结后封面更新独立待验。[冻结回执与诊断](../archive/handoffs/2026-12/CODEX-2026-12-05-AUDIO-STATION-FROZEN-RECEIPT-AND-TRACE.md)
+
+2026-12-05 音频候选单列电视全屏像素和模拟焦点、移动推荐手势与图片、歌词点按与拖动、普通歌曲默认从头和显式续播。有图／缺图响应与实际显示分开取证。实体遥控、VoiceOver 和真实 NAS 封面待验。[本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-05-AUDIO-STAGE-ARTWORK-AND-RESUME.md)
+
+2026-12-05，iPad 真机以隔离音频通过按需分栏、抽屉、旋转保留 00:15 和当前曲结束定时。系统设备切换通过，实际出声待验。iPhone 13 两首真实 Audio Station 转码缺元数据。候选以无标签的合成 MP3 证实源标签回退，iPhone 13 和 iPad 模拟器通过封面／队列和输出文案。真曲封面、同步歌词及 iPad 原端点 TLS 待复验。Apple TV 签名已知，安装、目标 App 普通启动与实体遥控待验。[本轮回执](../archive/handoffs/2026-12/CODEX-2026-12-05-AUDIO-STATION-TRANSCODE-METADATA.md)
+
+2026-12-05，单目录图片诊断通过本机只读范围与零落盘检查。音频全屏新增紧凑主控、按需歌词及队列和封面衍生背景，模拟器覆盖界面、切歌及播放状态，真实设备显示、遥控和声音仍待验。历史播放格沿用原回执。[本轮证据](../archive/handoffs/2026-12/CODEX-2026-12-05-SINGLE-DIRECTORY-DIAGNOSTICS-AND-NOW-PLAYING.md)
+
+2026-12-05，iPad 横屏和两台 iPhone 的 Audio Station 首页滚动按回执通过。移动端 WebDAV 剧集动态背景开关 6 组在 0.97–1.22 秒确认选季、0.98–1.43 秒整屏确认横幅。Apple TV 三条密码遥控通过。模拟器慢转场未获定因，真实缺图仍待授权定点读图。播放格沿用既有验收。[本轮回执](../archive/handoffs/2026-12/CODEX-2026-12-05-AUDIO-SCROLL-AND-ARTWORK-DIAGNOSTICS.md)
+
+2026-12-05，WebDAV 移动端隔离验证电影、剧集海报和详情横幅，剧集另以选季控件核对页面。iPhone 开启动态背景时观察到慢转场，四台设备待保数据覆装复验。真实缺图保持定点只读诊断，播放验收格沿用原真机状态。[本轮证据](../archive/handoffs/2026-12/CODEX-2026-12-05-WEBDAV-SERIES-TRANSITION-AND-DEVICE-ROLLOUT.md)
+
+2026-12-05，Apple TV 实测 Audio Station 十二首专辑的 00:17 续播、取消回原曲和从头已核。WebDAV 可见十卡有两条缺图状态，电影锚点为无本地引用的文件名识别项，两个对照作品实屏海报和大图正常。候选补充受控增量、鉴权、缓存和图片呈现回归。iPad 音乐首页旧包无法纵向拖动，修正已通过隔离模拟器对照，真机待验。[WebDAV 与音乐回执](../archive/handoffs/2026-12/CODEX-2026-12-05-WEBDAV-PASSWORD-AND-INDEXED-ARTWORK.md) · [iPad 首页](../archive/handoffs/2026-12/CODEX-2026-12-05-IPAD-AUDIO-STATION-HOME-SCROLL.md)
+
+2026-12-05，Apple TV 签名包 `ad38862e…` 的 ISO 夹具 9/9、直放、+15 与 Menu 通过。四次真片选轨的首关键包与首帧均已核到，首新轨 PCM 为 1.528／2.157／2.859／1.838 s。暂停显式恢复后约 52 ms 出队。真片的自动注入经系统命令冻结时钟且不弹控制栏，唤出后屏幕播放一次恢复。实体键和实际出声继续待验。[真机回执](../archive/handoffs/2026-12/CODEX-2026-12-05-TV-AUDIO-RESUME-NAVIDROME-AND-ISO-RECEIPT.md)
+
+2026-12-05，Apple TV 签名包 `24d07d27…` 的两轨时序夹具 7/7、ISO 直放、+15 和 Menu 真机通过。AC3 关键帧前后实际首帧分属 137.929 s 与 138.889 s，命中短缓冲和稳态。两个 eng 锚点均命中 122.998 s 晚首帧。真片注入由系统命令暂停，时钟冻结但栏保持隐藏，首次屏幕按钮显示状态落后。候选同步按钮状态，按键来源和实际出声仍待真机取证。[锚点与遥控回执](../archive/handoffs/2026-12/CODEX-2026-12-05-TV-ISO-GOP-AND-REMOTE.md)
+
+2026-12-04，Apple TV 签名包 `318005e1…` 真机通过两项音轨延迟夹具与 Jellyfin ISO 直放、Menu 返回。真片 `g9/E80B01CF` 首 PCM 2920 ms，`g10/F00A41B0` 为 1820 ms。暂停恢复对照首 PCM 51 ms，控制栏隐藏后的 Play/Pause 注入未收到 `playIntent`，单列遥控问题。实际出声待验。[真机回执](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-ISO-AUDIO-RECOVERY-GENERATION.md)
+
+同日模拟器验证播放中切轨的逐路解码和 Range 阶段汇总。延迟首视频帧期间新轨音频已解码，播放器继续等待可呈现帧；用户暂停时无 PCM，自行恢复保持关闭。旧代次被覆盖后，仅最新代次出队。控制栏真实隐藏后 Play/Pause 模拟器通过，原真机异常单列待重测。[离线对照与复验](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-ISO-AUDIO-RECOVERY-GENERATION.md#模拟器阶段对照)
+
+2026-12-04，Apple TV 签名包 `1e2d3c5c…` 真机通过两种解码配置的暂停 PGS、空档、`+15` 和首帧，真片 ISO 直放、时长、`+15`、退出及锚点同帧 zho 重绘通过。新英轨位图起点晚于锚点。播放中切音轨观察到 demux 等待和 demux 后 PCM 供给等待两个阶段，实际声音待验。[本轮真机回执](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-ISO-AUDIO-SWITCH.md)
+
+同日离线 ISO 范围代理分别注入首 Range 延迟和新轨队列供给延迟。前者的 demux 耗时仍约 785 ms。后者基线 demux 后约 1.41 秒取得新轨 PCM，候选约 522 ms，归因限合成夹具。两窗均观察到目标轨 PCM 和画面时钟推进，真片长等待及实际输出待验。[事件时序](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-ISO-AUDIO-SWITCH.md#离线对照)
+
+2026-12-04，Apple TV 签名包 `496cd942…` 保持 Jellyfin 真片 ISO 直放、`2:34:22`、`0:01 → 0:16` 和 Menu 退出。暂停前已见 zho，关闭可清除，切回两轮未重绘。真机合成夹具的暂停 PGS 和空档通过，`+15` 虽返回成功却停于 `5.406 s`。首个新轨 PCM 出队有夹具记录，真片切轨菜单与恢复不稳定，实际音频输出待验。沿用已通过的两条遥控用例。[真机回执](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-ISO-PGS-DEVICE-FOLLOWUP.md)
+
+同日离线对照复现了 TS seek 缺少关键帧和暂停后旧 PCM 时钟写回。候选的两组解码配置均观察到目标时钟和首个预览提交，同帧 PGS 开关和切回、空档无旧位图及播放中和暂停切 PCM 通过夹具验证。签名包真片 PGS、真机夹具 +15 及实际音频输出保留待验。[离线证据与复验](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-ISO-PGS-DEVICE-FOLLOWUP.md#离线诊断与候选)
+
+2026-12-04，Apple TV 4K 第三代（27.2，24K122）签名 ZIP `734be412…` 真机通过两条海报墙及文件夹遥控用例。Jellyfin《变形金刚3》ISO 观察到 `ksPlayer + directPlay + localRangeProxy`、约 `2:34:22`、前进 15 秒后时钟 `0:01 → 0:16`（约 0.4 秒）及 Menu 返回。音轨 0.43–0.85 秒仅为选中标记，PCM 和实际听音待验。暂停 PGS `zho` 未见中文，另窗恢复播放后见中文，两轮实际帧与 cue 未对齐。DVD VOB 待已授权样本。114 格保留既有整格状态。[真机回执](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-WALL-FOCUS-AND-ISO-PLAYBACK.md#真机回执)
+
+同日离线合成 M2TS 在已知活动 cue 证实旧 seek 漏过显示集，新候选在 `2.000 s` 保持暂停并显示两轨实际像素，关闭可清除，`3.750 s` 间隙未发布旧位图。恢复后按 PTS 出图，另有新轨首个 PCM 出队与普通 +15 时钟证据。此窗为模拟器，原 Jellyfin 真片暂停字幕和音频输出保持待验。[PTS 与采样记录](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-WALL-FOCUS-AND-ISO-PLAYBACK.md#暂停-pgs-定向诊断)
+
+2026-12-04，Apple TV 原签名包 `b2c70069…` 在 Jellyfin《变形金刚3》走 UDF 与 `ksPlayer + directPlay + localRangeProxy`，实见时长和前进 15 秒。当前候选改动涉及 ISO 范围读取、原盘路由、DVD VOB 时长策略与暂停字幕清理。按原样本和独立 DVD 样本复验新包的实际时长、定位、音轨与 PGS。旧包结果保留，114 格按具体样本继续验收。[原实播诊断](../archive/handoffs/2026-12/GEMINI-2026-12-04-TV-CONNECTION-LAYOUT-AND-ISO-DIAGNOSIS.md) [候选源码与复验](../archive/handoffs/2026-12/CODEX-2026-12-04-TV-WALL-FOCUS-AND-ISO-PLAYBACK.md)
+
+2026-12-04 **WebDAV 双库原封面保留真机终验通过（收尾）**：iPad A16（`iPadOS 26.6`，`23G71`，主程序 `98f88626…` / ZIP `240f7063…`）在独立测试连接通过 `/saved/Movies` 与 `/saved/Series` 401→部分 403（`/saved/Series`）→双 207 恢复，三阶段索引逐字节不变、两份封面缓存 SHA-256 一致且预置后 0 次封面 `GET`，测试连接已清理；114 格播放验收状态维持不变，本项无需重开真机验收。[本批收尾](../archive/handoffs/2026-12/GEMINI-2026-12-04-IPAD-WEBDAV-RECOVERY-AND-POSTER-TESTS.md)
+
+2026-12-03 Apple TV 旧包 `9e2a53a8…` 的《庆余年》选季与选集使用本机 WebDAV 索引，现场记录 HTTP 401。该连接随后已删除。12 月 4 日签名包 `ee756a57…` 使用独立场景验证 401 恢复入口与另两座库的展示。真实起播、跳转和普通退出在仍保留的已授权 WebDAV 来源上继续复验。[原真机回执](../archive/handoffs/2026-12/GEMINI-2026-12-03-TV-AUDIO-AND-SEASON-FOCUS.md) [三库实屏与原凭证回归](../archive/handoffs/2026-12/CODEX-2026-12-04-WEBDAV-SAVED-CREDENTIAL-RETRY.md)
+
+2026-12-03 旧包 FTP 在 iPhone 13 和 iPad 对《百变星君》《火影忍者》第 21 集均首字节前失败。候选包 `299b4044…` 两机均通过试播、+15s 跳转、退出、刷新至 2,304 项并重播。iPad 保留 11 月 8 日索引并命中 `uniqueRevalidated`，另以 FTP 播放 28.25 GB `Transformers.iso`，覆盖 UDF、快切、PiP 与退出再进。iPhone 13 使用当天已更新的索引。此批实测覆盖 FTP 的上述样本，114 格仍按各入口及样本分别认定。[原失败与待验项](../archive/handoffs/2026-12/CODEX-2026-12-03-FTP-PLAYBACK-AND-COMPACT-UI.md) [真机回执](../archive/handoffs/2026-12/GEMINI-2026-12-03-FTP-REVERIFY-AND-UI-PASS.md)
+
+2026-12-03 网络媒体库 ISO 专项增加退出矩阵。用已签名的当轮包分别覆盖 ISO9660 与 UDF、快切和正常退出、退后台再进入、续播与从头。对 SMB、FTP、WebDAV 记录实际入口和读流释放。离线协议与模拟器结果见 [本批交接](../archive/handoffs/2026-12/CODEX-2026-12-03-ABC-AUDIT-NETWORK-LIBRARY-DETAILS.md)，114 格的真机验收状态维持。
+
+2026-12-01 iPhone 13 包 `0761620a` 补《功夫》PGS 双页签、延时读数、复位及持久化，实际时序仍待录屏；本窗无 SRT／ASS、PiP 或跨机整格证据。记录片尾 1:39:26 重播点按与 WDA 拖动疑似非线性，T11 分别复核。 [Muse 验收](../archive/handoffs/2026-12/MUSE-TO-CODEX-2026-12-01-B02-B03-IPHONE13-ACCEPTANCE.md)
+
+2026-11-29 增加迷你播放器真机覆盖。用短 MP3/FLAC 检查迷你态自然切歌、手动切歌、无封面回落、展开与锁屏，再以文件视频、混合队列和健康 Jellyfin 剧集检查互斥。iPhone 13 与 iPad 待签名覆盖。 [本批回执](../archive/handoffs/2026-11/CODEX-2026-11-29-PLAYER-BASICS-PIECE-03-MINI-PLAYER.md)
+
+2026-11-29 Jellyfin F1 的两个样本在同一服务网页和 NAS 原文件探测中复现容器错误。保留两轮 iPhone 13 失败记录，待健康片源重新具备后核原两集出画和换集。 [本批取证](../archive/handoffs/2026-11/CODEX-2026-11-29-JELLYFIN-ANSWER-ME-1988-F1.md)
+
+2026-11-28 循环、随机和队列管理待以签名包在 iPhone 13 与 iPad 验收。按 VLC 短音频、KSPlayer 与 AVPlayer 短视频、单文件及 Jellyfin 对照记录；保留第 1 件的 KSPlayer 卡住和 Jellyfin 播放准备失败。 [第 2 件操作表](../archive/handoffs/2026-11/CODEX-2026-11-28-PLAYER-BASICS-PIECE-02-LOOP-SHUFFLE-QUEUE.md)
+
+2026-11-28 Muse 在 iPhone 13 部分验证文件夹队列第 1 件。VLC 音频手动换曲和自然结束通过，控制中心部分通过，锁屏未直接测试。KSPlayer 卡住，AVPlayer 未测，Jellyfin 剧集准备失败，iPad 未装。 [第 1 件真机验收](../archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-28-PLAYER-BASICS-PIECE-01-QUEUE-ACCEPTANCE.md)
+
+2026-11-26 新增 iOS Emby 播放入口，后续在独立本机 Emby 服务验证原流、HLS、两类授权进度写回及同用户恢复。当前证据为离线协议测试和编译链接，114 个播放验收格未新增通过。 [本批交接](../archive/handoffs/2026-11/CODEX-2026-11-26-OTHER-MEDIA-PIECE-01-EMBY.md)
+
 2026-11-21 电视读库、服务详情返回及子页宽度已有源码候选和离线验证，三项修后真机验收均未完成；既有失败及播放验收状态保持。 [电视修正候选](../archive/handoffs/2026-11/CODEX-2026-11-21-TV-THREE-ISSUES-FIX.md)
 
 2026-11-21 Jellyfin 恢复及续播的代码与离线回归已完成。iPad/iPhone 13 S19 同条件实播、seek 与退出书签，以及 iPhone 13/18 交替登录需 Muse 用签名包验收。各格待验状态保留。 [本批交接](../archive/handoffs/2026-11/CODEX-2026-11-21-JELLYFIN-PLAYBACK-AND-SESSION.md)
@@ -575,6 +771,12 @@ TV边界补充（2026-10-19）：[照片/现场复核](../archive/handoffs/2026-
 
 TC-07/08仍需要实际内容与听音证据；自动化控件点击、菜单勾选、内部时钟或稀疏截图不能补齐缺失项。手动清晰度Q UI仍按总账暂缓，自动回退另记；PiP、剧集、ISO及竞品保留后文及各专项完整要求。
 
+2026-11-28 iOS 独立音频页补充三项用例。内嵌歌词、LRCLIB 在线与旁路歌词优先级，用同一入口对照真实出声、当前行、切换封面和标题信息。另验 Jellyfin 回退与在线服务不可达时的起播。当前为离线验证，真机结果待 Muse。 [样本与预期](../archive/handoffs/2026-11/CODEX-2026-11-28-MUSIC-LYRICS.md#真机验收样本)
+
+2026-11-28 iPad 在线歌词补验包含《晴天》首播歌词及标识、封面往返、复播缓存，iPhone 复跑内嵌、旁路、在线。Muse 旧包 iPhone 13 三条已过，iPad 在线失败，修后真机另记。 [iPad 在线歌词交接](../archive/handoffs/2026-11/CODEX-2026-11-28-IPAD-ONLINE-LYRICS.md)
+
+2026-11-28 全屏音频页补简体显示、时间戳行点按、自然推进后居中、两端封面往返、内嵌红色图片、无词回落及初始进度。物理设备的 NAS 港版文件和实装版本继续记在验收回传。 [本轮用例](../archive/handoffs/2026-11/CODEX-2026-11-28-AUDIO-PLAYER-OPTIMIZATION.md)
+
 ### D. 执行批次与停止条件
 
 1. **先离线定位。** 读当前失败阶段，建立可证伪假设；规则错误先L0，不反复播放电影试超时/缓冲参数。延后AV自动等待已被真机否定，禁止直接当默认优化重新启用。
@@ -583,7 +785,7 @@ TC-07/08仍需要实际内容与听音证据；自动化控件点击、菜单勾
 4. **固定变量并交错。** 同设备、同构建、同文件版本、同目标秒数及轨道；冷进程、热重开、媒体缓存和服务端缓存分别记录。未知填unknown，不清用户缓存。不同网络/入口采用交替或ABBA等顺序；至少三次探索性重复，报告中位数、范围与失败数，少量样本不报可靠P95。
 5. **有界、串行。** 测前写下每阶段观察上限、总窗口、成功及非退化预算、普通退出和超时清理动作；不擅设“全片N秒”验收承诺。30秒从真实首帧后观察，十分钟另列。无首帧/卡住的超时不删掉或记0；独立守卫主动终止与App故障分开。
 6. **失败即归档并判断下一层。** 原失败阻止该修复验收，同一假设两轮受控无改善则停止调参；新增持续暂停、错断点、串源、旧字幕或崩溃应先处理/撤回。正常时钟不能掩盖音画失败。
-7. **收尾与升级。** 每轮蜂窝任务正常完成、失败、超时或打断后，先停止本轮播放/下载并自动恢复原Wi-Fi，核实原生已连接状态及Wi-Fi图标，然后才离线分析或结束；自动化最外层`finally`执行，开关开启不算连接完成。恢复用户偏好、清理自有测试条件/任务，保留持久用户服务；回到最新普通包。L1/L2结果按实际覆盖记，Release迁移/删除旧架构/里程碑才进入L3完整范围；当前不并发大片压测，MTP继续保留待条件允许。
+7. **收尾与升级。** 每轮蜂窝任务正常完成、失败、超时或打断后，先停止本轮播放/下载并自动恢复原Wi-Fi，核实原生已连接状态及Wi-Fi图标，然后才离线分析或结束；自动化最外层`finally`执行，开关开启不算连接完成。恢复用户偏好、清理自有测试条件/任务，保留持久用户服务；回到最新普通包。L1/L2结果按实际覆盖记，Release迁移/删除旧架构/里程碑才进入L3完整范围。MTP 本轮先做有界 S01 双端对照，大片并发压测继续等待独立窗口。
 
 竞品仍需[竞品矩阵](COMPETITOR-DEVICE-MATRIX.md)规定的至少五组有效配对与相同证据边界，本节三次探索重复不降低竞品门槛。滚动成功请求不证明实际位移或帧时间流畅。
 

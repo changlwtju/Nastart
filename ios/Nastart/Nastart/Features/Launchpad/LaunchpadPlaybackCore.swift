@@ -9,7 +9,7 @@ import NetworkMedia
 /// Race authenticated probes for the same original file. A transcode or local
 /// proxy is created only after a winning original route has been selected.
 enum PlaybackOriginalRouteRace {
-    enum Source: Sendable { case jellyfin, fileStation }
+    enum Source: Sendable { case jellyfin, emby, fileStation }
     struct Route: Sendable {
         let url: URL
         let source: Source
@@ -830,6 +830,10 @@ struct PlaybackPathGeneration<Path: Equatable> {
     }
 }
 
+extension Notification.Name {
+    static let playbackNetworkDidChange = Notification.Name("nastart.playbackNetworkDidChange")
+}
+
 final class PlaybackNetworkObserver: @unchecked Sendable {
     static let shared = PlaybackNetworkObserver()
 
@@ -881,14 +885,28 @@ final class PlaybackNetworkObserver: @unchecked Sendable {
                 isConstrained: path.isConstrained
             )
             self.lock.lock()
-            self.currentConnectionKind = path.status != .satisfied ? .offline
+            let previousKind = self.currentConnectionKind
+            let nextKind: PlaybackConnectionKind = path.status != .satisfied ? .offline
                 : path.usesInterfaceType(.wifi) ? .wifi
                 : path.usesInterfaceType(.cellular) ? .cellular
                 : path.usesInterfaceType(.wiredEthernet) ? .wired : .other
+            self.currentConnectionKind = nextKind
             let changed = self.pathGeneration.observe(path)
             snapshot.pathGeneration = self.pathGeneration.generation
             if changed { self.currentSnapshot = snapshot }
             self.lock.unlock()
+            if changed || previousKind != nextKind {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(
+                        name: .playbackNetworkDidChange,
+                        object: self,
+                        userInfo: [
+                            "network": snapshot.cacheKey,
+                            "pathGeneration": snapshot.pathGeneration
+                        ]
+                    )
+                }
+            }
 #if DEBUG
             DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
                 messageKey: "diagnostics.jellyfin.playback_route_state", details: [
@@ -1000,14 +1018,178 @@ struct MediaPlaybackQualityOption: Identifiable, Equatable {
     let detail: String?
 }
 
+struct MediaPlaybackEpisodePreferences: Equatable, Sendable {
+    let selectedQualityID: String?
+    let playbackRate: Float
+    let orientationMode: PlayerOrientationMode
+
+    init(
+        selectedQualityID: String? = nil,
+        playbackRate: Float = 1,
+        orientationMode: PlayerOrientationMode = .landscape
+    ) {
+        self.selectedQualityID = selectedQualityID
+        self.playbackRate = playbackRate
+        self.orientationMode = orientationMode
+    }
+}
+
+struct MediaPlaybackEpisodeItem: Identifiable {
+    let option: PlaybackEpisodeOption
+    let load: @MainActor (MediaPlaybackEpisodePreferences) async -> MediaPlaybackRequest?
+
+    var id: String { option.id }
+
+    init(
+        option: PlaybackEpisodeOption,
+        load: @escaping @MainActor (MediaPlaybackEpisodePreferences) async -> MediaPlaybackRequest?
+    ) {
+        self.option = option
+        self.load = load
+    }
+}
+
 struct MediaPlaybackEpisodeNavigation {
+    let seriesTitle: String?
+    let currentEpisodeID: String?
+    let introContext: PlaybackIntroContext?
     let previous: (() async -> MediaPlaybackRequest?)?
     let next: (() async -> MediaPlaybackRequest?)?
+    let episodes: [MediaPlaybackEpisodeItem]
+
+    init(
+        seriesTitle: String? = nil,
+        currentEpisodeID: String? = nil,
+        introContext: PlaybackIntroContext? = nil,
+        previous: (() async -> MediaPlaybackRequest?)? = nil,
+        next: (() async -> MediaPlaybackRequest?)? = nil,
+        episodes: [MediaPlaybackEpisodeItem] = []
+    ) {
+        self.seriesTitle = seriesTitle
+        self.currentEpisodeID = currentEpisodeID
+        self.introContext = introContext
+        self.previous = previous
+        self.next = next
+        self.episodes = episodes
+    }
 }
 
 enum MediaPlaybackTimelineDomain: Equatable {
     case resourceRelative
     case sourceAbsolute
+}
+
+struct AudioEditablePlaylistOption: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let songCount: Int?
+}
+
+enum AudioPlaylistWriteFeedback: Equatable {
+    case added(playlistName: String, trackCount: Int?)
+    case alreadyExists(playlistName: String)
+    case readOnly
+    case accountChanged
+    case failed(String)
+
+    var message: String {
+        switch self {
+        case .added(let name, let count):
+            return count.map { "已加入「\(name)」（当前 \($0) 首）" } ?? "已加入「\(name)」"
+        case .alreadyExists(let name):
+            return "「\(name)」中已包含这首歌（未重复写入）"
+        case .readOnly:
+            return "当前账号或目标歌单仅支持只读，无法写入"
+        case .accountChanged:
+            return "服务账号登录状态已切换，请重新进入页面后再试"
+        case .failed(let detail):
+            return detail.isEmpty ? "写入歌单失败，请稍后重试" : detail
+        }
+    }
+}
+
+enum AudioPlaylistCreateAndAddFeedback: Equatable {
+    case added(playlist: AudioEditablePlaylistOption, trackCount: Int?)
+    case createdNeedsAddRetry(playlist: AudioEditablePlaylistOption, reason: String)
+    case readOnly
+    case accountChanged
+    case failed(String)
+}
+
+struct AudioPlaybackSongActions {
+    let sourceLabel: String
+    let favoritesSyncToServer: Bool
+    let favoriteTitle: (Bool) -> String
+    let favoriteDisclosure: String
+    let supportsPlaylists: Bool
+    let isFavorite: @MainActor () -> Bool
+    let toggleFavorite: @MainActor () async -> (liked: Bool, error: String?)
+    let canEditPlaylists: @MainActor () -> Bool
+    let loadEditablePlaylists: @MainActor () async -> [AudioEditablePlaylistOption]
+    let addToPlaylist: @MainActor (AudioEditablePlaylistOption) async -> AudioPlaylistWriteFeedback
+    var createAndAddToPlaylist: (@MainActor (_ name: String, _ existingCreatedPlaylist: AudioEditablePlaylistOption?) async -> AudioPlaylistCreateAndAddFeedback)? = nil
+
+    static func audioStation(_ bridge: AudioStationTrackActionBridge) -> AudioPlaybackSongActions {
+        AudioPlaybackSongActions(
+            sourceLabel: "Audio Station",
+            favoritesSyncToServer: false,
+            favoriteTitle: { liked in liked ? "取消喜欢（本机收藏）" : "喜欢（仅本机收藏）" },
+            favoriteDisclosure: AudioStationSongFavoriteCapability.localDisclosure,
+            supportsPlaylists: true,
+            isFavorite: { bridge.isFavorite() },
+            toggleFavorite: { (bridge.toggleFavorite(), nil) },
+            canEditPlaylists: { bridge.canEditPlaylists() },
+            loadEditablePlaylists: {
+                await bridge.loadEditablePlaylists().map {
+                    AudioEditablePlaylistOption(id: $0.id, name: $0.displayName, songCount: nil)
+                }
+            },
+            addToPlaylist: { option in
+                let target = AudioStationPlaylist(id: option.id, name: option.name)
+                switch await bridge.addToPlaylist(target) {
+                case .added(let name, let count): return .added(playlistName: name, trackCount: count)
+                case .alreadyExists(let name): return .alreadyExists(playlistName: name)
+                case .readOnly: return .readOnly
+                case .accountChanged: return .accountChanged
+                case .failed(let reason): return .failed(reason)
+                }
+            },
+            createAndAddToPlaylist: bridge.createAndAddToPlaylist.map { handler in
+                { name, existing in
+                    let existingPlaylist = existing.map { AudioStationPlaylist(id: $0.id, name: $0.name, library: "personal", isReadOnly: false) }
+                    switch await handler(name, existingPlaylist) {
+                    case .added(let playlist, let count):
+                        let opt = AudioEditablePlaylistOption(id: playlist.id, name: playlist.displayName, songCount: count)
+                        return .added(playlist: opt, trackCount: count)
+                    case .createdNeedsAddRetry(let playlist, let reason):
+                        let opt = AudioEditablePlaylistOption(id: playlist.id, name: playlist.displayName, songCount: 0)
+                        return .createdNeedsAddRetry(playlist: opt, reason: reason)
+                    case .readOnly:
+                        return .readOnly
+                    case .accountChanged:
+                        return .accountChanged
+                    case .failed(let reason):
+                        return .failed(reason)
+                    }
+                }
+            }
+        )
+    }
+}
+
+struct AudioStationPlaybackMetadata {
+    let title: String
+    let artist: String?
+    let album: String?
+    let albumArtworkURL: URL?
+    let albumArtworkID: String?
+    let sourceQuality: String
+    let delivery: AudioStationDeliveryMode
+    var savePlayedArtwork: ((AudioStationPlayedArtwork) -> Void)? = nil
+    var trackActions: AudioStationTrackActionBridge? = nil
+    var embeddedTagFallback: (url: URL, fileExtension: String)? = nil
+    var cachedSongArtwork: (() -> AudioStationPlayedArtwork?)? = nil
+    var onSongArtworkDecoded: ((AudioStationPlayedArtwork) -> Void)? = nil
 }
 
 struct MediaPlaybackRequest: Identifiable {
@@ -1043,6 +1225,7 @@ struct MediaPlaybackRequest: Identifiable {
     let compatibilityResourceLoader: (() async -> MediaPlaybackResource?)?
     let compatibilityFallbackResourceLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackResource?)?
     let compatibilityFallbackRequestLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)?
+    let adaptiveUpgradeRequestLoader: ((Int?, MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)?
     let externalHandoffResourceLoader: (() async -> MediaPlaybackResource?)?
     let sourceAudioTracks: [MediaPlaybackSourceTrack]
     let sourceSubtitleTracks: [MediaPlaybackSourceTrack]
@@ -1054,9 +1237,25 @@ struct MediaPlaybackRequest: Identifiable {
     let selectedQualityID: String?
     let qualityRequestLoader: ((String, MediaPlaybackRuntimeState) async -> MediaPlaybackRequest?)?
     let playbackTraceID: String?
+    let parentPlaybackTraceID: String?
     let audioLyricsURL: URL?
+    let audioArtworkURL: URL?
+    let audioStationMetadata: AudioStationPlaybackMetadata?
+    let audioLyricsLoader: (@Sendable () async -> [AudioLyricLine])?
+    let audioSongActions: AudioPlaybackSongActions?
+    let audioTranscodeSeekURL: (@Sendable (Int) -> URL?)?
     let episodeNavigationLoader: (() async -> MediaPlaybackEpisodeNavigation?)?
+    let chapters: [PlaybackChapter]
     var localResumeKey: String?
+    var sourceTrackID: String?
+
+    var resolvedSongActions: AudioPlaybackSongActions? {
+        if let audioSongActions { return audioSongActions }
+        if let bridge = audioStationMetadata?.trackActions {
+            return .audioStation(bridge)
+        }
+        return nil
+    }
 
     init(
         requestedAt: Date = Date(),
@@ -1089,6 +1288,7 @@ struct MediaPlaybackRequest: Identifiable {
         compatibilityResourceLoader: (() async -> MediaPlaybackResource?)? = nil,
         compatibilityFallbackResourceLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackResource?)? = nil,
         compatibilityFallbackRequestLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)? = nil,
+        adaptiveUpgradeRequestLoader: ((Int?, MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)? = nil,
         externalHandoffResourceLoader: (() async -> MediaPlaybackResource?)? = nil,
         sourceAudioTracks: [MediaPlaybackSourceTrack] = [],
         sourceSubtitleTracks: [MediaPlaybackSourceTrack] = [],
@@ -1100,9 +1300,17 @@ struct MediaPlaybackRequest: Identifiable {
         selectedQualityID: String? = nil,
         qualityRequestLoader: ((String, MediaPlaybackRuntimeState) async -> MediaPlaybackRequest?)? = nil,
         playbackTraceID: String? = nil,
+        parentPlaybackTraceID: String? = nil,
         audioLyricsURL: URL? = nil,
+        audioArtworkURL: URL? = nil,
+        audioStationMetadata: AudioStationPlaybackMetadata? = nil,
+        audioLyricsLoader: (@Sendable () async -> [AudioLyricLine])? = nil,
+        audioSongActions: AudioPlaybackSongActions? = nil,
+        audioTranscodeSeekURL: (@Sendable (Int) -> URL?)? = nil,
         episodeNavigationLoader: (() async -> MediaPlaybackEpisodeNavigation?)? = nil,
-        localResumeKey: String? = nil
+        chapters: [PlaybackChapter] = [],
+        localResumeKey: String? = nil,
+        sourceTrackID: String? = nil
     ) {
         self.requestedAt = requestedAt
         self.url = url
@@ -1134,6 +1342,7 @@ struct MediaPlaybackRequest: Identifiable {
         self.compatibilityResourceLoader = compatibilityResourceLoader
         self.compatibilityFallbackResourceLoader = compatibilityFallbackResourceLoader
         self.compatibilityFallbackRequestLoader = compatibilityFallbackRequestLoader
+        self.adaptiveUpgradeRequestLoader = adaptiveUpgradeRequestLoader
         self.externalHandoffResourceLoader = externalHandoffResourceLoader
         self.sourceAudioTracks = sourceAudioTracks
         self.sourceSubtitleTracks = sourceSubtitleTracks
@@ -1145,9 +1354,17 @@ struct MediaPlaybackRequest: Identifiable {
         self.selectedQualityID = selectedQualityID
         self.qualityRequestLoader = qualityRequestLoader
         self.playbackTraceID = playbackTraceID?.isEmpty == false ? playbackTraceID : nil
+        self.parentPlaybackTraceID = parentPlaybackTraceID?.isEmpty == false ? parentPlaybackTraceID : nil
         self.episodeNavigationLoader = episodeNavigationLoader
+        self.chapters = PlaybackChapterCatalogPolicy.normalize(chapters, totalDuration: totalDurationSeconds)
         self.audioLyricsURL = audioLyricsURL
+        self.audioArtworkURL = audioArtworkURL
+        self.audioStationMetadata = audioStationMetadata
+        self.audioLyricsLoader = audioLyricsLoader
+        self.audioSongActions = audioSongActions
+        self.audioTranscodeSeekURL = audioTranscodeSeekURL
         self.localResumeKey = localResumeKey ?? networkSource.map { "network-file:" + $0.stableID }
+        self.sourceTrackID = sourceTrackID
     }
 
     var fileExtensionHint: String {
@@ -1309,6 +1526,7 @@ struct MediaPlaybackRequest: Identifiable {
             compatibilityFallbackRequestLoader: retainsFallback
                 ? compatibilityFallbackRequestLoader
                 : nil,
+            adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
             externalHandoffResourceLoader: externalHandoffResourceLoader,
             sourceAudioTracks: sourceAudioTracks,
             sourceSubtitleTracks: sourceSubtitleTracks,
@@ -1320,8 +1538,12 @@ struct MediaPlaybackRequest: Identifiable {
             selectedQualityID: selectedQualityID,
             qualityRequestLoader: qualityRequestLoader,
             playbackTraceID: playbackTraceID,
+            parentPlaybackTraceID: parentPlaybackTraceID,
             audioLyricsURL: audioLyricsURL,
+            audioArtworkURL: audioArtworkURL,
+            audioStationMetadata: audioStationMetadata,
             episodeNavigationLoader: episodeNavigationLoader,
+            chapters: chapters,
             localResumeKey: localResumeKey
         )
     }
@@ -1403,6 +1625,7 @@ struct MediaPlaybackRequest: Identifiable {
             compatibilityResourceLoader: compatibilityResourceLoader,
             compatibilityFallbackResourceLoader: compatibilityFallbackResourceLoader,
             compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
+            adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
             externalHandoffResourceLoader: externalHandoffResourceLoader,
             sourceAudioTracks: sourceAudioTracks,
             sourceSubtitleTracks: sourceSubtitleTracks,
@@ -1414,9 +1637,130 @@ struct MediaPlaybackRequest: Identifiable {
             selectedQualityID: selectedQualityID,
             qualityRequestLoader: qualityRequestLoader,
             playbackTraceID: playbackTraceID,
+            parentPlaybackTraceID: parentPlaybackTraceID,
             audioLyricsURL: audioLyricsURL,
+            audioArtworkURL: audioArtworkURL,
+            audioStationMetadata: audioStationMetadata,
             episodeNavigationLoader: episodeNavigationLoader,
+            chapters: chapters,
             localResumeKey: localResumeKey
+        )
+    }
+
+    func applyingParentTraceID(_ parentTraceID: String?) -> MediaPlaybackRequest {
+        guard let parentTraceID, !parentTraceID.isEmpty else { return self }
+        return MediaPlaybackRequest(
+            requestedAt: requestedAt,
+            url: url,
+            title: title,
+            networkSource: networkSource,
+            allowsSelfSignedCertificates: allowsSelfSignedCertificates,
+            source: source,
+            contentKind: contentKind,
+            fileExtensionOverride: fileExtensionOverride,
+            initialPosition: initialPosition,
+            externalSubtitleURL: externalSubtitleURL,
+            preferredAudioTrackOrdinal: preferredAudioTrackOrdinal,
+            preferredSubtitleTrackOrdinal: preferredSubtitleTrackOrdinal,
+            prefersSubtitlesDisabled: prefersSubtitlesDisabled,
+            initialOrientationMode: initialOrientationMode,
+            initialPlaybackRate: initialPlaybackRate,
+            timelineOffsetSeconds: timelineOffsetSeconds,
+            timelineDomain: timelineDomain,
+            totalDurationSeconds: totalDurationSeconds,
+            byteLength: byteLength,
+            estimatedBitrate: estimatedBitrate,
+            streamBitrateCeiling: streamBitrateCeiling,
+            isPrivateNetworkRoute: isPrivateNetworkRoute,
+            forcesSoftwareDecoding: forcesSoftwareDecoding,
+            playbackTracker: playbackTracker,
+            compatibilityResource: compatibilityResource,
+            compatibilityFallbackResource: compatibilityFallbackResource,
+            externalHandoffResource: externalHandoffResource,
+            compatibilityResourceLoader: compatibilityResourceLoader,
+            compatibilityFallbackResourceLoader: compatibilityFallbackResourceLoader,
+            compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
+            adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+            externalHandoffResourceLoader: externalHandoffResourceLoader,
+            sourceAudioTracks: sourceAudioTracks,
+            sourceSubtitleTracks: sourceSubtitleTracks,
+            selectedSourceAudioTrackID: selectedSourceAudioTrackID,
+            selectedSourceSubtitleTrackID: selectedSourceSubtitleTrackID,
+            sourceTrackRequestLoader: sourceTrackRequestLoader,
+            serverSeekRequestLoader: serverSeekRequestLoader,
+            qualityOptions: qualityOptions,
+            selectedQualityID: selectedQualityID,
+            qualityRequestLoader: qualityRequestLoader,
+            playbackTraceID: playbackTraceID,
+            parentPlaybackTraceID: parentTraceID,
+            audioLyricsURL: audioLyricsURL,
+            audioArtworkURL: audioArtworkURL,
+            audioStationMetadata: audioStationMetadata,
+            audioLyricsLoader: audioLyricsLoader,
+            audioSongActions: audioSongActions,
+            audioTranscodeSeekURL: audioTranscodeSeekURL,
+            episodeNavigationLoader: episodeNavigationLoader,
+            chapters: chapters,
+            localResumeKey: localResumeKey,
+            sourceTrackID: sourceTrackID
+        )
+    }
+
+    func applyingEpisodePreferences(_ preferences: MediaPlaybackEpisodePreferences) -> MediaPlaybackRequest {
+        MediaPlaybackRequest(
+            requestedAt: requestedAt,
+            url: url,
+            title: title,
+            networkSource: networkSource,
+            allowsSelfSignedCertificates: allowsSelfSignedCertificates,
+            source: source,
+            contentKind: contentKind,
+            fileExtensionOverride: fileExtensionOverride,
+            initialPosition: initialPosition,
+            externalSubtitleURL: externalSubtitleURL,
+            preferredAudioTrackOrdinal: preferredAudioTrackOrdinal,
+            preferredSubtitleTrackOrdinal: preferredSubtitleTrackOrdinal,
+            prefersSubtitlesDisabled: prefersSubtitlesDisabled,
+            initialOrientationMode: preferences.orientationMode,
+            initialPlaybackRate: preferences.playbackRate,
+            timelineOffsetSeconds: timelineOffsetSeconds,
+            timelineDomain: timelineDomain,
+            totalDurationSeconds: totalDurationSeconds,
+            byteLength: byteLength,
+            estimatedBitrate: estimatedBitrate,
+            streamBitrateCeiling: streamBitrateCeiling,
+            isPrivateNetworkRoute: isPrivateNetworkRoute,
+            forcesSoftwareDecoding: forcesSoftwareDecoding,
+            playbackTracker: playbackTracker,
+            compatibilityResource: compatibilityResource,
+            compatibilityFallbackResource: compatibilityFallbackResource,
+            externalHandoffResource: externalHandoffResource,
+            compatibilityResourceLoader: compatibilityResourceLoader,
+            compatibilityFallbackResourceLoader: compatibilityFallbackResourceLoader,
+            compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
+            adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+            externalHandoffResourceLoader: externalHandoffResourceLoader,
+            sourceAudioTracks: sourceAudioTracks,
+            sourceSubtitleTracks: sourceSubtitleTracks,
+            selectedSourceAudioTrackID: selectedSourceAudioTrackID,
+            selectedSourceSubtitleTrackID: selectedSourceSubtitleTrackID,
+            sourceTrackRequestLoader: sourceTrackRequestLoader,
+            serverSeekRequestLoader: serverSeekRequestLoader,
+            qualityOptions: qualityOptions,
+            selectedQualityID: selectedQualityID,
+            qualityRequestLoader: qualityRequestLoader,
+            playbackTraceID: playbackTraceID,
+            parentPlaybackTraceID: parentPlaybackTraceID,
+            audioLyricsURL: audioLyricsURL,
+            audioArtworkURL: audioArtworkURL,
+            audioStationMetadata: audioStationMetadata,
+            audioLyricsLoader: audioLyricsLoader,
+            audioSongActions: audioSongActions,
+            audioTranscodeSeekURL: audioTranscodeSeekURL,
+            episodeNavigationLoader: episodeNavigationLoader,
+            chapters: chapters,
+            localResumeKey: localResumeKey,
+            sourceTrackID: sourceTrackID
         )
     }
 }
@@ -1576,6 +1920,7 @@ enum PlaybackPositionPolicy {
 }
 
 final class MediaPlaybackTracker {
+    let localMediaKey: String?
     private let lock = NSLock()
     private let eventHandler: (MediaPlaybackTrackingEvent) -> Void
     private let releaseResources: () -> Void
@@ -1589,8 +1934,9 @@ final class MediaPlaybackTracker {
     private var pendingEvents = MediaPlaybackEventBuffer()
     private var deliveringEvents = false
 
-    init(progressIntervalSeconds: Double = 10, releaseResources: @escaping () -> Void = {},
+    init(progressIntervalSeconds: Double = 10, localMediaKey: String? = nil, releaseResources: @escaping () -> Void = {},
          eventHandler: @escaping (MediaPlaybackTrackingEvent) -> Void) {
+        self.localMediaKey = localMediaKey
         self.progressIntervalSeconds = progressIntervalSeconds
         self.releaseResources = releaseResources
         self.eventHandler = eventHandler
@@ -1689,15 +2035,76 @@ enum MediaPlaybackSource: String {
     case directURL = "direct"
     case dsmFile = "dsmFile"
     case jellyfin
+    case emby
+    case plex
 }
 
-private final class MediaProbeTrustDelegate: NSObject, URLSessionDelegate {
+final class MediaProbeTrustDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     let trustedHost: String?
     let allowsSelfSignedCertificates: Bool
+    let requestID: String?
+    let stage: String
+    private let pinStore: CertificatePinStore
+    private let observeDecision: (@Sendable (String, [String: String]) -> Void)?
+    private let lock = NSLock()
+    private var observedDecisions: [String] = []
 
-    init(trustedHost: String?, allowsSelfSignedCertificates: Bool) {
+    init(
+        trustedHost: String?,
+        allowsSelfSignedCertificates: Bool,
+        requestID: String? = nil,
+        stage: String = "mediaProbe",
+        pinStore: CertificatePinStore = .shared,
+        observeDecision: (@Sendable (String, [String: String]) -> Void)? = nil
+    ) {
         self.trustedHost = trustedHost
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
+        self.requestID = requestID
+        self.stage = stage
+        self.pinStore = pinStore
+        self.observeDecision = observeDecision
+    }
+
+    var decisionCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return observedDecisions.count
+    }
+
+    func callbackState(since startIndex: Int = 0) -> String {
+        lock.lock()
+        let slice = Array(observedDecisions.dropFirst(min(startIndex, observedDecisions.count)))
+        lock.unlock()
+        guard let last = slice.last else { return "notObserved" }
+        if last == "rejected" || slice.contains("rejected") {
+            return "rejected"
+        }
+        return "executed:\(last)"
+    }
+
+    func recordUnobservedIfNeeded(
+        scheme: String,
+        targetURL: URL,
+        since startIndex: Int = 0,
+        stageOverride: String? = nil
+    ) {
+        lock.lock()
+        let hasObserved = observedDecisions.count > startIndex
+        lock.unlock()
+        guard !hasObserved else { return }
+
+        let normalizedScheme = scheme.isEmpty ? "-" : scheme.lowercased()
+        let reason = normalizedScheme == "http" ? "plaintextHTTP" : "noChallengeFromURLSession"
+        let details: [String: String] = [
+            "stage": stageOverride ?? stage,
+            "requestID": requestID ?? "-",
+            "decision": "notObserved",
+            "reason": reason,
+            "scheme": normalizedScheme,
+            "selfSigned": allowsSelfSignedCertificates ? "on" : "off",
+            "target": DiagnosticLogStore.redactedURL(targetURL)
+        ]
+        emitDecision("notObserved", details: details)
     }
 
     func urlSession(
@@ -1705,34 +2112,89 @@ private final class MediaProbeTrustDelegate: NSObject, URLSessionDelegate {
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        let method = challenge.protectionSpace.authenticationMethod
+        if method == NSURLAuthenticationMethodServerTrust,
            let trustedHost,
            challenge.protectionSpace.host.caseInsensitiveCompare(trustedHost) != .orderedSame {
+            recordDecision("systemDefaultOtherHost", challenge: challenge)
             completionHandler(.performDefaultHandling, nil)
             return
         }
 
-        guard
-            allowsSelfSignedCertificates,
-            let credential = CertificatePinStore.shared.credential(
-                for: challenge,
-                expectedHost: trustedHost
-            )
-        else {
+        guard method == NSURLAuthenticationMethodServerTrust, allowsSelfSignedCertificates else {
+            if method == NSURLAuthenticationMethodServerTrust {
+                recordDecision("systemDefault", challenge: challenge)
+            }
             completionHandler(.performDefaultHandling, nil)
             return
         }
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = challenge.protectionSpace.host
+        components.port = challenge.protectionSpace.port > 0 ? challenge.protectionSpace.port : nil
+        let context = TLSPinDiagnosticsContext(stage: stage, requestID: requestID, targetURL: components.url)
+        guard let credential = pinStore.credential(
+            for: challenge,
+            expectedHost: trustedHost,
+            context: context
+        ) else {
+            recordDecision("rejected", challenge: challenge)
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        recordDecision("storedCertificate", challenge: challenge)
         completionHandler(.useCredential, credential)
+    }
+
+    private func recordDecision(_ decision: String, challenge: URLAuthenticationChallenge) {
+        lock.lock()
+        observedDecisions.append(decision)
+        lock.unlock()
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = challenge.protectionSpace.host
+        components.port = challenge.protectionSpace.port > 0 ? challenge.protectionSpace.port : nil
+        let details: [String: String] = [
+            "stage": stage,
+            "requestID": requestID ?? "-",
+            "decision": decision,
+            "selfSigned": allowsSelfSignedCertificates ? "on" : "off",
+            "target": components.url.map(DiagnosticLogStore.redactedURL) ?? challenge.protectionSpace.host
+        ]
+        emitDecision(decision, details: details)
+    }
+
+    private func emitDecision(_ decision: String, details: [String: String]) {
+        if let observeDecision {
+            observeDecision(decision, details)
+        } else {
+            DiagnosticLogStore.shared.record(
+                decision == "rejected" ? .warning : .info,
+                categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.media.probe_tls_decision",
+                details: details
+            )
+        }
     }
 }
 
 enum MediaPlaybackProbe {
     static func run(_ playback: MediaPlaybackRequest) async {
+        _ = await probeAudio(playback)
+    }
+
+    @discardableResult
+    static func probeAudio(
+        _ playback: MediaPlaybackRequest,
+        pinStore: CertificatePinStore = .shared
+    ) async -> AudioHTTPProbeSummary? {
         guard
             let scheme = playback.url.scheme?.lowercased(),
             scheme == "http" || scheme == "https"
         else {
-            return
+            return nil
         }
         let diagnostics = DiagnosticLogStore.shared
         diagnostics.record(
@@ -1751,7 +2213,10 @@ enum MediaPlaybackProbe {
         configuration.waitsForConnectivity = true
         let delegate = MediaProbeTrustDelegate(
             trustedHost: playback.url.host,
-            allowsSelfSignedCertificates: playback.allowsSelfSignedCertificates
+            allowsSelfSignedCertificates: playback.allowsSelfSignedCertificates,
+            requestID: String(playback.id.uuidString.prefix(8)),
+            stage: "mediaProbe",
+            pinStore: pinStore
         )
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -1765,35 +2230,57 @@ enum MediaPlaybackProbe {
 
         do {
             let (bytes, response) = try await session.bytes(for: request)
+            delegate.recordUnobservedIfNeeded(scheme: scheme, targetURL: playback.networkOriginURL)
+            let tlsCallback = delegate.callbackState()
             guard let httpResponse = response as? HTTPURLResponse else {
                 diagnostics.record(
                     .error,
                     categoryKey: "diagnostics.category.media",
                     messageKey: "diagnostics.media.probe_failed",
-                    details: baseDetails(for: playback).merging(["error": "nonHTTPResponse"]) { current, _ in current }
+                    details: baseDetails(for: playback).merging([
+                        "error": "nonHTTPResponse",
+                        "tlsCallback": tlsCallback
+                    ]) { current, _ in current }
                 )
-                return
+                return nil
             }
 
             let mimeType = httpResponse.mimeType?.lowercased() ?? "-"
             let looksLikeAPIError = mimeType.contains("json") || mimeType.contains("html")
             let accepted = (200...299).contains(httpResponse.statusCode) && !looksLikeAPIError
+            let contentLength = httpResponse.value(forHTTPHeaderField: "Content-Length")
+            let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range")
+            var details: [String: String] = [
+                "status": "\(httpResponse.statusCode)",
+                "mime": mimeType,
+                "contentLength": contentLength ?? "-",
+                "acceptRanges": httpResponse.value(forHTTPHeaderField: "Accept-Ranges") ?? "-",
+                "contentRange": contentRange ?? "-",
+                "contentDisposition": normalizedDisposition(
+                    httpResponse.value(forHTTPHeaderField: "Content-Disposition")
+                ),
+                "tlsCallback": tlsCallback
+            ]
+            #if os(iOS)
+            if playback.contentKind == .audio {
+                details.merge(
+                    AudioStreamSpecTelemetry.requestedDetails(
+                        for: playback,
+                        networkKind: PlaybackNetworkObserver.shared.connectionKind()
+                    )
+                ) { _, new in new }
+                details["originChanged"] = httpResponse.url.map {
+                    !AudioStationPlaybackDiagnostics.isSameOrigin($0, playback.networkOriginURL) ? "yes" : "no"
+                } ?? "unknown"
+            }
+            #endif
             diagnostics.record(
                 accepted ? .info : .error,
                 categoryKey: "diagnostics.category.media",
                 messageKey: accepted
                     ? "diagnostics.media.probe_succeeded"
                     : "diagnostics.media.probe_invalid_response",
-                details: baseDetails(for: playback).merging([
-                    "status": "\(httpResponse.statusCode)",
-                    "mime": mimeType,
-                    "contentLength": httpResponse.value(forHTTPHeaderField: "Content-Length") ?? "-",
-                    "acceptRanges": httpResponse.value(forHTTPHeaderField: "Accept-Ranges") ?? "-",
-                    "contentRange": httpResponse.value(forHTTPHeaderField: "Content-Range") ?? "-",
-                    "contentDisposition": normalizedDisposition(
-                        httpResponse.value(forHTTPHeaderField: "Content-Disposition")
-                    )
-                ]) { current, _ in current }
+                details: baseDetails(for: playback).merging(details) { current, _ in current }
             )
             if accepted,
                playback.fileExtensionHint == "m3u8",
@@ -1804,12 +2291,22 @@ enum MediaPlaybackProbe {
                     childURL,
                     playback: playback,
                     session: session,
+                    delegate: delegate,
                     diagnostics: diagnostics
                 )
             }
+            return accepted
+                ? AudioHTTPProbeSummary(
+                    statusCode: httpResponse.statusCode,
+                    mimeType: mimeType,
+                    contentLength: contentLength,
+                    contentRange: contentRange
+                )
+                : nil
         } catch is CancellationError {
-            return
+            return nil
         } catch {
+            delegate.recordUnobservedIfNeeded(scheme: scheme, targetURL: playback.networkOriginURL)
             let nsError = error as NSError
             diagnostics.record(
                 .error,
@@ -1817,9 +2314,11 @@ enum MediaPlaybackProbe {
                 messageKey: "diagnostics.media.probe_failed",
                 details: baseDetails(for: playback).merging([
                     "errorDomain": nsError.domain,
-                    "errorCode": "\(nsError.code)"
+                    "errorCode": "\(nsError.code)",
+                    "tlsCallback": delegate.callbackState()
                 ]) { current, _ in current }
             )
+            return nil
         }
     }
 
@@ -1862,14 +2361,24 @@ enum MediaPlaybackProbe {
         _ url: URL,
         playback: MediaPlaybackRequest,
         session: URLSession,
+        delegate: MediaProbeTrustDelegate,
         diagnostics: DiagnosticLogStore
     ) async {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        let startIndex = delegate.decisionCount
+        let scheme = url.scheme?.lowercased() ?? "-"
         do {
             let (_, response) = try await session.bytes(for: request)
+            delegate.recordUnobservedIfNeeded(
+                scheme: scheme,
+                targetURL: url,
+                since: startIndex,
+                stageOverride: "hlsChild"
+            )
+            let tlsCallback = delegate.callbackState(since: startIndex)
             guard let response = response as? HTTPURLResponse else { return }
             let mimeType = response.mimeType?.lowercased() ?? "-"
             let accepted = (200...299).contains(response.statusCode)
@@ -1886,10 +2395,17 @@ enum MediaPlaybackProbe {
                     "target": DiagnosticLogStore.redactedURL(url),
                     "status": "\(response.statusCode)",
                     "mime": mimeType,
-                    "bytesReceived": "headersOnly"
+                    "bytesReceived": "headersOnly",
+                    "tlsCallback": tlsCallback
                 ]) { _, new in new }
             )
         } catch {
+            delegate.recordUnobservedIfNeeded(
+                scheme: scheme,
+                targetURL: url,
+                since: startIndex,
+                stageOverride: "hlsChild"
+            )
             let nsError = error as NSError
             diagnostics.record(
                 .error,
@@ -1899,7 +2415,8 @@ enum MediaPlaybackProbe {
                     "stage": "hlsChild",
                     "target": DiagnosticLogStore.redactedURL(url),
                     "errorDomain": nsError.domain,
-                    "errorCode": "\(nsError.code)"
+                    "errorCode": "\(nsError.code)",
+                    "tlsCallback": delegate.callbackState(since: startIndex)
                 ]) { _, new in new }
             )
         }

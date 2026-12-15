@@ -54,7 +54,8 @@ final class MediaPresentationTests: XCTestCase {
         let store = NetworkLibraryStore(directory: folder); try await store.add(library)
         let token = try await store.beginScan(library.id); try await store.commit(library.id, token: token, files: scanned)
         let restored = try await NetworkLibraryStore(directory: folder).libraries()
-        XCTAssertEqual(restored.first?.files, scanned); XCTAssertEqual(restored.first?.artworkScanVersion, 5)
+        XCTAssertEqual(restored.first?.files, scanned)
+        XCTAssertEqual(restored.first?.artworkScanVersion, NetworkLibrary.indexedBackdropVersion)
         let narrow = try await ReadOnlyLibraryScanner.scan(source: source, root: DAVPath("M/Film/BDMV/STREAM"))
         XCTAssertTrue(narrow.allSatisfy { $0.metadata?.artwork == nil })
         let finalReads = await source.reads; XCTAssertEqual(finalReads, [nfo.id])
@@ -77,5 +78,38 @@ final class MediaPresentationTests: XCTestCase {
         let separate = try await ReadOnlyLibraryScanner.scan(source: conflicting, root: DAVPath("M"))
         XCTAssertTrue(separate.allSatisfy { $0.metadata?.artwork == nil })
         XCTAssertEqual(MediaPresentation.groups(separate, root: try DAVPath("M")).count, 2)
+    }
+
+    func testMediaAmbientPaletteExtractsMoodyHueAndClampsBrightPosters() throws {
+        XCTAssertEqual(MediaAmbientPalette.extract(from: nil as Data?), .fallback)
+
+        func makeSolidCGImage(r: UInt8, g: UInt8, b: UInt8) throws -> CGImage {
+            var rgba: [UInt8] = Array(repeating: 0, count: 16 * 16 * 4)
+            for idx in stride(from: 0, to: rgba.count, by: 4) {
+                rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = 255
+            }
+            let provider = try XCTUnwrap(CGDataProvider(data: Data(rgba) as CFData))
+            return try XCTUnwrap(CGImage(
+                width: 16,
+                height: 16,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: 16 * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ))
+        }
+
+        let emerald = MediaAmbientPalette.extract(from: try makeSolidCGImage(r: 22, g: 120, b: 92))
+        XCTAssertGreaterThan(emerald.primaryGreen, emerald.primaryRed)
+        XCTAssertGreaterThan(emerald.primaryGreen, emerald.primaryBlue)
+
+        let whitePoster = MediaAmbientPalette.extract(from: try makeSolidCGImage(r: 255, g: 255, b: 255))
+        let primaryLuma = 0.299 * whitePoster.primaryRed + 0.587 * whitePoster.primaryGreen + 0.114 * whitePoster.primaryBlue
+        XCTAssertLessThanOrEqual(primaryLuma, 0.31)
     }
 }

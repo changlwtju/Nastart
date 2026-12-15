@@ -268,4 +268,95 @@ final class LocalMetadataTests: XCTestCase {
         let empty = RemoteMediaEntry(path: try DAVPath(folder + "/Kill.Bill-poster.jpg"), isDirectory: false, size: 0)
         XCTAssertEqual(LocalArtworkSelection(siblings: [mkv, empty, set]).candidate(video: mkv)?.path, set.path)
     }
+
+    func testResolveDisplayTitlesPromotesCleanNameOverReleaseFilename() {
+        let raw = "功夫.Kung.Fu.Hustle.2004.BluRay.1080p.x265.10bit.2Audio.MNHD-FRDS"
+        let withOriginal = MediaFilenameParser.resolveDisplayTitles(rawTitle: raw, originalTitle: "功夫")
+        XCTAssertEqual(withOriginal.primary, "功夫")
+        XCTAssertEqual(withOriginal.secondary, raw)
+
+        let withoutOriginal = MediaFilenameParser.resolveDisplayTitles(rawTitle: raw, originalTitle: nil)
+        XCTAssertEqual(withoutOriginal.primary, "功夫")
+        XCTAssertEqual(withoutOriginal.secondary, raw)
+
+        let curated = MediaFilenameParser.resolveDisplayTitles(rawTitle: "功夫", originalTitle: "Kung Fu Hustle")
+        XCTAssertEqual(curated.primary, "功夫")
+        XCTAssertEqual(curated.secondary, "Kung Fu Hustle")
+    }
+
+    func testSameSizeSidecarWithoutVersionIsReadAgainAndChangedLengthIsRejected() async throws {
+        let root = try DAVPath()
+        let video = try entry("a.mkv")
+        let first = Data("<movie><title>First</title></movie>".utf8)
+        let newer = Data("<movie><title>Other</title></movie>".utf8)
+        let sidecar = RemoteMediaEntry(path: try DAVPath("a.nfo"), isDirectory: false,
+                                       size: Int64(first.count), etag: "stable-ftp-file-id")
+        let initial = try await ReadOnlyLibraryScanner.scan(
+            source: Source(entries: ["": [video, sidecar]], data: ["a.nfo": first]), root: root)
+        XCTAssertNil(initial.first?.metadata?.nfoFingerprint)
+
+        let refreshed = try await ReadOnlyLibraryScanner.scan(
+            source: Source(entries: ["": [video, sidecar]], data: ["a.nfo": newer]),
+            root: root, previousFiles: initial)
+        XCTAssertEqual(refreshed.first?.metadata?.title, "Other")
+
+        let changed = try await ReadOnlyLibraryScanner.scan(
+            source: Source(entries: ["": [video, sidecar]], data: ["a.nfo": newer + Data([32])]), root: root)
+        XCTAssertEqual(changed.first?.metadata?.notice, .invalidNFO)
+        XCTAssertEqual(changed.first?.metadata?.title, "a")
+        do {
+            _ = try await ReadOnlyLibraryScanner.scan(
+                source: Source(entries: ["": [video, sidecar]], data: ["a.nfo": newer + Data([32])]),
+                root: root, maxMetadataBytes: newer.count)
+            XCTFail("A mismatched body still counts against the read budget")
+        } catch {
+            XCTAssertEqual(error as? NetworkMediaError, .limitExceeded)
+        }
+    }
+
+    func testRescanReusesUnchangedNFOWithFingerprintAndRefetchesModifiedNFO() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NetworkLibraryStore(directory: directory)
+        let library = NetworkLibrary(name: "Movies", scope: try WebDAVScope(address: "https://example.test/"), root: try DAVPath("Movies"))
+        try await store.add(library)
+
+        let video = RemoteMediaEntry(path: try DAVPath("Movies/a.mkv"), isDirectory: false, size: 1024, etag: "\"v1\"")
+        let bodyV1 = Data("<movie><title>First Title</title></movie>".utf8)
+        let nfoV1 = RemoteMediaEntry(path: try DAVPath("Movies/a.nfo"), isDirectory: false, size: Int64(bodyV1.count), etag: "\"n1\"")
+        let source1 = Source(
+            entries: ["Movies": [video, nfoV1]],
+            data: ["Movies/a.nfo": bodyV1]
+        )
+        try await store.scan(library, source: source1)
+        let reads1 = await source1.reads
+        XCTAssertEqual(reads1, ["Movies/a.nfo"])
+        let scanned1 = try await store.libraries().first
+        XCTAssertEqual(scanned1?.files.first?.metadata?.title, "First Title")
+        XCTAssertNotNil(scanned1?.files.first?.metadata?.nfoFingerprint)
+
+        // Second scan with identical NFO etag/size should skip readNFO completely.
+        let source2 = Source(
+            entries: ["Movies": [video, nfoV1]],
+            data: ["Movies/a.nfo": Data("<movie><title>Should Not Be Read</title></movie>".utf8)]
+        )
+        try await store.scan(library, source: source2)
+        let reads2 = await source2.reads
+        XCTAssertTrue(reads2.isEmpty)
+        let scanned2 = try await store.libraries().first
+        XCTAssertEqual(scanned2?.files.first?.metadata?.title, "First Title")
+
+        // Third scan with updated NFO etag must refetch and update title.
+        let bodyV2 = Data("<movie><title>Updated Title</title></movie>".utf8)
+        let nfoV2 = RemoteMediaEntry(path: try DAVPath("Movies/a.nfo"), isDirectory: false, size: Int64(bodyV2.count), etag: "\"n2\"")
+        let source3 = Source(
+            entries: ["Movies": [video, nfoV2]],
+            data: ["Movies/a.nfo": bodyV2]
+        )
+        try await store.scan(library, source: source3)
+        let reads3 = await source3.reads
+        XCTAssertEqual(reads3, ["Movies/a.nfo"])
+        let scanned3 = try await store.libraries().first
+        XCTAssertEqual(scanned3?.files.first?.metadata?.title, "Updated Title")
+    }
 }

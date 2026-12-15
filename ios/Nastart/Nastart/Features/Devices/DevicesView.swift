@@ -18,7 +18,7 @@ struct DevicesView: View {
                     NavigationLink {
                         DeviceStatusView(device: dataStore.device)
                     } label: {
-                        Label("devices.resource.overview", systemImage: "chart.line.uptrend.xyaxis")
+                        NastartIconRowLabel("devices.resource.overview", symbol: "chart.line.uptrend.xyaxis")
                     }
                     NavigationLink {
                         ServiceResourcesView()
@@ -38,6 +38,7 @@ struct DevicesView: View {
                             count: dataStore.containers.count
                         )
                     }
+                    .accessibilityIdentifier("devices.containers.open")
                     NavigationLink {
                         PackageServicesView(services: packageServices)
                     } label: {
@@ -57,8 +58,9 @@ struct DevicesView: View {
                             folderPath: "/"
                         )
                     } label: {
-                        Label("devices.resource.files", systemImage: "folder")
+                        NastartIconRowLabel("devices.resource.files", symbol: "folder")
                     }
+                    .accessibilityIdentifier("devices.files.open")
                     NavigationLink {
                         NetworkDetailView(
                             services: dataStore.services,
@@ -67,17 +69,17 @@ struct DevicesView: View {
                             actualRoute: connectionStore.actualRoute
                         )
                     } label: {
-                        Label("devices.resource.network", systemImage: "network")
+                        NastartIconRowLabel("devices.resource.network", symbol: "network")
                     }
                 } header: {
-                    Text("devices.section.resources")
+                    NastartSectionHeader40(title: "devices.section.resources")
                 }.nastartListSection()
 
                 Section {
                     NavigationLink {
                         CertificateSecurityView()
                     } label: {
-                        Label("devices.maintenance.certificate", systemImage: "lock.shield")
+                        NastartIconRowLabel("devices.maintenance.certificate", symbol: "lock.shield")
                     }
                     Button {
                         Task {
@@ -105,7 +107,7 @@ struct DevicesView: View {
                         }
                     } label: {
                         HStack {
-                            Label("devices.maintenance.discovery", systemImage: "magnifyingglass")
+                            NastartIconRowLabel("devices.maintenance.discovery", symbol: "magnifyingglass")
                             Spacer()
                             if dataStore.isRefreshing {
                                 ProgressView()
@@ -116,18 +118,25 @@ struct DevicesView: View {
                     NavigationLink {
                         AgentStatusView()
                     } label: {
-                        Label("devices.maintenance.agent", systemImage: "antenna.radiowaves.left.and.right")
+                        NastartIconRowLabel("devices.maintenance.agent", symbol: "antenna.radiowaves.left.and.right")
                     }
                 } header: {
-                    Text("devices.section.maintenance")
+                    NastartSectionHeader40(title: "devices.section.maintenance")
                 }.nastartListSection()
             }
-            .listStyle(.insetGrouped)
-            .padding(.top, -12)
-            .nastartReadableWidth()
-            .nastartPageTheme()
-            .navigationTitle("tab.devices")
-            .navigationBarTitleDisplayMode(.inline)
+            .nastartListTopMargin()
+            .nastartCompactListSpacing()
+            .nastartPageList()
+            .nastartStackedRoot()
+            .nastartPageTheme(continuousCanvas: true)
+            .nastartRootNavigationTitle("tab.devices")
+            .refreshable {
+                if let session = connectionStore.dsmSession {
+                    _ = await dataStore.refreshDSM(session: session, useAgent: connectionStore.usesAgent, force: true)
+                } else {
+                    dataStore.refreshAll()
+                }
+            }
             .alert("devices.discovery.result", isPresented: $showRediscoverHint) {
                 Button("action.ok", role: .cancel) {}
             } message: {
@@ -146,519 +155,43 @@ struct DevicesView: View {
 
     private func resourceLabel(_ key: String, systemImage: String, count: Int) -> some View {
         HStack {
-            Label(LocalizedStringKey(key), systemImage: systemImage)
+            NastartIconRowLabel(LocalizedStringKey(key), symbol: systemImage)
             Spacer()
             Text("\(count)")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(DeviceInformationStyle.note)
         }
     }
 }
 
-struct DeviceStatusView: View {
-    let device: NASDevice
-
-    var body: some View {
-        List {
-            Section {
-                LabeledContent("devices.detail.name", value: device.name)
-                if let model = device.model {
-                    LabeledContent("devices.detail.model", value: model)
-                }
-                if let dsmVersion = device.dsmVersion {
-                    LabeledContent("devices.detail.dsm_version", value: dsmVersion)
-                }
-                LabeledContent("metric.uptime", value: device.uptimeText)
-                LabeledContent("devices.detail.mode", value: deviceConnectionText(device.mode))
-                LabeledContent("devices.detail.certificate", value: certificateDaysText(device.certificateDaysRemaining))
-                if let temperature = device.temperatureText {
-                    LabeledContent("devices.status.temperature", value: temperature)
-                }
-                LabeledContent("devices.security.ssh", value: sshStatusText(device.sshStatus))
-            } header: {
-                Text("devices.detail.status")
-            }.nastartListSection()
-
-            Section {
-                LabeledContent("metric.memory_ram", value: device.memoryDisplayText)
-                LabeledContent("metric.storage_disk", value: device.storageDisplayText)
-                LabeledContent("devices.status.storage_free", value: device.storageFreeText)
-            } header: {
-                Text("devices.status.capacity")
-            }.nastartListSection()
-
-            Section {
-                DiagnosisRow(titleKey: "devices.diagnosis.reachable", valueKey: "devices.diagnosis.good", symbol: "checkmark.circle")
-                DiagnosisRow(
-                    titleKey: "devices.diagnosis.certificate",
-                    valueKey: device.certificate == nil ? "status.unknown" : "devices.diagnosis.watch",
-                    symbol: "lock.shield"
-                )
-                DiagnosisRow(
-                    titleKey: "devices.diagnosis.agent",
-                    valueKey: device.mode == .dsmWithAgent ? "devices.diagnosis.good" : "state.not_connected",
-                    symbol: "antenna.radiowaves.left.and.right"
-                )
-            } header: {
-                Text("devices.status.diagnosis")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .padding(.top, -12)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle(device.name)
-        .navigationBarTitleDisplayMode(.inline)
-    }
+enum FileBrowserReturnResolution {
+    case exact(FileItem)
+    case adjacent(FileItem)
+    case groupRoot
 }
 
-private func devicePercentText(_ value: Double?) -> String {
-    guard let value else { return "-" }
-    return "\(Int((value * 100).rounded()))%"
-}
-
-private func containerPercentText(_ value: Double?) -> String {
-    guard let value else { return "-" }
-    let percentage = value * 100
-    if percentage > 0, percentage < 10 {
-        return String(format: "%.1f%%", percentage)
-    }
-    return "\(Int(percentage.rounded()))%"
-}
-
-private func certificateDaysText(_ days: Int?) -> String {
-    guard let days else { return "-" }
-    return String(format: NSLocalizedString("devices.cert.days_remaining %lld", comment: ""), days)
-}
-
-private func deviceConnectionText(_ mode: ConnectionMode) -> String {
-    switch mode {
-    case .dsmOnly: return "DSM"
-    case .dsmWithAgent: return "DSM + Agent"
-    case .agentOnly: return "Agent"
-    case .manualOnly: return "-"
-    }
-}
-
-private func sshStatusText(_ status: NASSSHStatus) -> String {
-    switch status {
-    case .enabled: return NSLocalizedString("state.on", comment: "")
-    case .disabled: return NSLocalizedString("state.off", comment: "")
-    case .unavailable: return NSLocalizedString("status.unknown", comment: "")
-    }
-}
-
-private func certificateTrustText(_ certificate: NASCertificateInfo?) -> String {
-    guard let certificate else { return "-" }
-    return NSLocalizedString(
-        certificate.usesCustomTrust ? "devices.cert.trust.custom" : "devices.cert.trust.system",
-        comment: ""
-    )
-}
-
-private struct DiagnosisRow: View {
-    let titleKey: LocalizedStringKey
-    let valueKey: LocalizedStringKey
-    let symbol: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.body)
-                .frame(width: 28, height: 28)
-            Text(titleKey)
-            Spacer()
-            Text(valueKey)
-                .foregroundStyle(.secondary)
+enum FileBrowserReturnResolver {
+    static func resolve(
+        targetPath: String,
+        wasFolder: Bool,
+        previousItems: [FileItem],
+        updatedItems: [FileItem]
+    ) -> FileBrowserReturnResolution {
+        if let exact = updatedItems.first(where: { $0.path == targetPath }) {
+            return .exact(exact)
         }
-    }
-}
-
-private struct DockerContainersView: View {
-    let containers: [DockerContainer]
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(containers) { container in
-                    NavigationLink {
-                        DockerContainerDetailView(container: container)
-                    } label: {
-                        DockerContainerRow(container: container)
-                    }
-                }
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.resource.containers")
-    }
-}
-
-private enum ServiceResourceSort: String, CaseIterable, Identifiable {
-    case cpu
-    case memory
-
-    var id: String { rawValue }
-
-    var titleKey: LocalizedStringKey {
-        switch self {
-        case .cpu: return "metric.cpu"
-        case .memory: return "metric.memory"
-        }
-    }
-}
-
-private struct ServiceResourcesView: View {
-    @EnvironmentObject private var dataStore: AppDataStore
-    @EnvironmentObject private var connectionStore: NASConnectionStore
-    @State private var sort: ServiceResourceSort = .memory
-
-    var body: some View {
-        List {
-            Section {
-                MetricPillRow(metrics: [
-                    MetricPillSpec(
-                        "metric.cpu",
-                        value: devicePercentText(dataStore.device.cpu),
-                        progress: dataStore.device.cpu
-                    ),
-                    MetricPillSpec(
-                        "metric.memory",
-                        value: devicePercentText(dataStore.device.memory),
-                        progress: dataStore.device.memory
-                    )
-                ])
-
-                LabeledContent(
-                    "devices.resources.running",
-                    value: "\(runningContainers.count)"
-                )
-            } header: {
-                Text("devices.resources.system")
-            }.nastartListSection()
-
-            Section {
-                Picker("devices.resources.sort", selection: $sort) {
-                    ForEach(ServiceResourceSort.allCases) { option in
-                        Text(option.titleKey).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }.nastartListSection()
-
-            Section {
-                if sortedContainers.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "chart.bar.xaxis")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        Text("devices.resources.empty")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                } else {
-                    ForEach(sortedContainers) { container in
-                        ServiceResourceRow(container: container, sort: sort)
-                    }
-                }
-            } header: {
-                Text("devices.resources.services")
-            } footer: {
-                Text("devices.resources.footer")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.resource.services")
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable {
-            guard let session = connectionStore.dsmSession else { return }
-            await dataStore.refreshDSM(
-                session: session,
-                useAgent: connectionStore.usesAgent
-            )
-        }
-    }
-
-    private var runningContainers: [DockerContainer] {
-        dataStore.containers.filter { $0.status == .online }
-    }
-
-    private var sortedContainers: [DockerContainer] {
-        runningContainers.sorted { lhs, rhs in
-            switch sort {
-            case .cpu:
-                if lhs.cpu != rhs.cpu {
-                    return (lhs.cpu ?? -1) > (rhs.cpu ?? -1)
-                }
-            case .memory:
-                if lhs.memoryPercent != rhs.memoryPercent {
-                    return (lhs.memoryPercent ?? -1) > (rhs.memoryPercent ?? -1)
-                }
-            }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-        }
-    }
-}
-
-private struct ServiceResourceRow: View {
-    let container: DockerContainer
-    let sort: ServiceResourceSort
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ContainerServiceIcon(name: container.name, size: 36)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(container.name)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    StatusDot(status: container.status)
-                }
-                Text(secondaryMetricText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .layoutPriority(1)
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(primaryMetricText)
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                Text(primaryMetricLabel)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-        }
-        .padding(.vertical, 3)
-    }
-
-    private var primaryMetricText: String {
-        switch sort {
-        case .cpu:
-            return containerPercentText(container.cpu)
-        case .memory:
-            return containerPercentText(container.memoryPercent)
-        }
-    }
-
-    private var primaryMetricLabel: String {
-        switch sort {
-        case .cpu:
-            return NSLocalizedString("metric.cpu", comment: "")
-        case .memory:
-            return NSLocalizedString("devices.container.memory_percent", comment: "")
-        }
-    }
-
-    private var secondaryMetricText: String {
-        guard container.memoryText != "-" else {
-            return NSLocalizedString("devices.container.runtime_memory_unavailable", comment: "")
-        }
-        return String.localizedStringWithFormat(
-            NSLocalizedString("devices.container.runtime_memory_value", comment: ""),
-            container.memoryText
-        )
-    }
-
-}
-
-private struct ContainerServiceIcon: View {
-    let name: String
-    let size: CGFloat
-
-    var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Image(systemName: symbolName)
-                .font(.system(size: size * 0.4, weight: .medium))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: size, height: size)
-                .background(AppTheme.accent.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(AppTheme.hairline, lineWidth: 1)
-                }
-
-            if let badgeText {
-                Text(badgeText)
-                    .font(.system(size: max(size * 0.21, 8), weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
-                    .frame(width: size * 0.42, height: size * 0.32)
-                    .background(AppTheme.accentDeep)
-                    .clipShape(RoundedRectangle(cornerRadius: size * 0.10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: size * 0.10, style: .continuous)
-                            .stroke(Color(.systemBackground), lineWidth: 1)
-                    }
-                    .offset(x: size * 0.08, y: size * 0.08)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private var symbolName: String {
-        iconIdentity.symbolName ?? "shippingbox"
-    }
-
-    private var badgeText: String? {
-        return iconIdentity.badgeText
-    }
-
-    private var iconIdentity: ServiceIconIdentity {
-        ServiceIconRegistry.identity(name: name)
-    }
-}
-
-private struct PackageServicesView: View {
-    let services: [LaunchpadService]
-
-    private func packageStatusKey(_ status: ServiceStatus) -> LocalizedStringKey {
-        switch status {
-        case .online: return "devices.packages.running"
-        case .offline: return "devices.packages.stopped"
-        default: return status.devicesTitleKey
-        }
-    }
-
-    var body: some View {
-        List {
-            Section {
-                if services.isEmpty {
-                    Text("devices.packages.empty")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(services) { service in
-                        HStack(spacing: 12) {
-                            ServiceIconView(service: service, size: 36)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(service.name)
-                                    .font(.body.weight(.medium))
-                                Text(packageStatusKey(service.status))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            StatusDot(status: service.status)
-                        }
-                        .padding(.vertical, 3)
-                    }
-                }
-            } footer: {
-                Text("devices.packages.footer")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.resource.packages")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct DockerContainerRow: View {
-    let container: DockerContainer
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ContainerServiceIcon(name: container.name, size: 36)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(container.name)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    StatusDot(status: container.status)
-                }
-                Text(container.status.devicesTitleKey)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .layoutPriority(1)
-            Spacer()
-            Text(containerPercentText(container.memoryPercent))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .padding(.vertical, 3)
-    }
-}
-
-private extension ServiceStatus {
-    var devicesTitleKey: LocalizedStringKey {
-        switch self {
-        case .online: return "status.online"
-        case .installed: return "status.installed"
-        case .warning: return "status.warning"
-        case .offline: return "status.offline"
-        case .unknown: return "status.unknown"
-        }
-    }
-}
-
-private struct DockerContainerDetailView: View {
-    let container: DockerContainer
-
-    var body: some View {
-        List {
-            Section {
-                DockerContainerRow(container: container)
-            }.nastartListSection()
-
-            Section {
-                LabeledContent("metric.cpu", value: containerPercentText(container.cpu))
-                LabeledContent(
-                    "devices.container.memory_percent",
-                    value: containerPercentText(container.memoryPercent)
-                )
-                LabeledContent("devices.container.runtime_memory", value: container.memoryText)
-            } header: {
-                Text("devices.container.metrics")
-            }.nastartListSection()
-
-            Section {
-                if container.ports.isEmpty {
-                    Text("devices.container.ports.empty")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(container.ports, id: \.self) { port in
-                        Text(port)
-                    }
-                }
-            } header: {
-                Text("devices.container.ports")
-            }.nastartListSection()
-
-            Section {
-                Label("devices.container.agent_required", systemImage: "lock.shield")
-                    .foregroundStyle(.secondary)
-            } header: {
-                Text("devices.container.actions")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle(container.name)
+        let updatedGroup = updatedItems.filter { $0.isFolder == wasFolder }
+        guard !updatedGroup.isEmpty else { return .groupRoot }
+        let previousGroup = previousItems.filter { $0.isFolder == wasFolder }
+        let oldIndex = previousGroup.firstIndex(where: { $0.path == targetPath }) ?? 0
+        return .adjacent(updatedGroup[min(oldIndex, updatedGroup.count - 1)])
     }
 }
 
 struct FileBrowserView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let titleKey: LocalizedStringKey
     let items: [FileItem]
     let folderPath: String?
@@ -666,8 +199,20 @@ struct FileBrowserView: View {
     @AppStorage("devices.files.sort") private var sort: FileBrowserSort = .name
     @AppStorage("devices.files.sort.ascending") private var sortAscending = true
     @AppStorage("devices.files.showSystemItems") private var showsSystemItems = false
+    @AppStorage("devices.files.view_mode") private var viewMode: FileBrowserViewMode = .list
+    @State private var mediaFilter: FileBrowserMediaFilter = .all
     @StateObject private var loader = FolderBrowserLoader()
     @State private var retryRevision = 0
+    @State private var detailFile: FileItem?
+    @State private var showingCompactFile = false
+    @State private var openedFolder: FileItem?
+    @State private var showingFolderDestination = false
+    @State private var returnAnchorPath: String?
+    @State private var returnAnchorWasFolder = false
+    @State private var lastAnchorSnapshot: [FileItem] = []
+    @State private var returnNoticeKey: String?
+    @State private var scrollRequest: (path: String, id: UUID)?
+    @AccessibilityFocusState(for: .voiceOver) private var focusedFilePath: String?
 
     private struct LoadID: Equatable {
         let sourceID: UUID
@@ -689,79 +234,169 @@ struct FileBrowserView: View {
         return loader.sourceID == dataStore.folderSourceID ? loader.items : []
     }
 
-    private var visibleItems: [FileItem] {
+    private var itemsBeforeMediaFilter: [FileItem] {
         let shown = showsSystemItems ? baseItems : baseItems.filter { !FileBrowserSystemItems.isSystemItem(named: $0.name) }
         return sort.sorted(filteredItems(shown), ascending: sortAscending)
     }
 
+    private var visibleItems: [FileItem] {
+        FileBrowserMediaFilter.filtered(itemsBeforeMediaFilter, filter: mediaFilter)
+    }
+
+    private var gridFilteredItems: [FileItem] {
+        visibleItems
+    }
+
     var body: some View {
-        List {
-            Section {
-                if isLoading && visibleItems.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
+        NastartStackedPage { leadingWidth in
+            HStack(alignment: .top, spacing: 0) {
+                Group {
+                    switch viewMode {
+                    case .list: listBody(inline: leadingWidth != nil)
+                    case .grid: gridBody(inline: leadingWidth != nil)
                     }
                 }
+                .frame(width: detailFile != nil && !showingCompactFile ? leadingWidth : nil)
 
-                ForEach(visibleItems) { item in
-                    FileItemRowLink(item: item)
-                }
-
-                if let loadErrorKey, visibleItems.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.folder")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        Text(LocalizedStringKey(loadErrorKey))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Button("action.retry") {
-                            retryRevision += 1
+                if leadingWidth != nil, let detailFile, !showingCompactFile {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text("devices.files.detail").font(.headline.weight(.regular)).accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button { closeInlineDetail() } label: {
+                                Image(systemName: "xmark.circle")
+                                    .font(.title3).frame(minWidth: 44, minHeight: 44)
+                            }
+                            .accessibilityLabel(Text("action.close"))
+                            .accessibilityIdentifier("devices.files.stacked.close")
                         }
-                        .buttonStyle(.bordered)
+                        .padding(.horizontal, MediaInformationPageLayout.edge)
+                        FilePreviewView(item: detailFile, embedded: true)
+                            .id(detailFile.path)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
+                    .padding(.leading, MediaInformationPageLayout.stackedColumnSpacing / 2)
                 }
-
-                if !isLoading && loader.needsRetry && loadErrorKey == nil {
-                    Button("action.retry") { retryRevision += 1 }
-                }
-                if !isLoading && !loader.needsRetry && visibleItems.isEmpty && loadErrorKey == nil {
-                    VStack(spacing: 10) {
-                        Image(systemName: "tray")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        Text(LocalizedStringKey(
-                            query.isEmpty ? "devices.files.empty" : "devices.files.search.empty"
-                        ))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                }
-            } header: {
-                Text(folderPath == nil ? "devices.files.favorites" : "devices.resource.files")
-            }.nastartListSection()
+            }
+            .onChange(of: leadingWidth != nil) { hasColumns in
+                if !hasColumns && detailFile != nil { showingCompactFile = true }
+            }
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .navigationDestination(isPresented: $showingCompactFile) {
+            if let detailFile { FilePreviewView(item: detailFile) }
+        }
+        .navigationDestination(isPresented: $showingFolderDestination) {
+            if let openedFolder {
+                FileBrowserView(titleKey: LocalizedStringKey(openedFolder.name),
+                                items: openedFolder.children, folderPath: openedFolder.path)
+            }
+        }
+        .onChange(of: showingCompactFile) { isPresented in
+            if !isPresented { closeInlineDetail() }
+        }
+        .onChange(of: showingFolderDestination) { isPresented in
+            if !isPresented {
+                openedFolder = nil
+                restoreReturnAnchor()
+            }
+        }
+        .onChange(of: viewMode) { _ in
+            if let activePath = detailFile?.path ?? returnAnchorPath {
+                scrollRequest = (activePath, UUID())
+            }
+        }
+        .onChange(of: query) { newValue in
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               returnAnchorPath != nil, !showingFolderDestination {
+                restoreReturnAnchor()
+            }
+        }
+        .onChange(of: loader.items.map(\.path)) { _ in
+            reconcileSelectionAndAnchor()
+        }
+        .onChange(of: dataStore.folderSourceID) { _ in
+            reconcileSelectionAndAnchor()
+        }
+        .nastartPageTheme()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if (loadErrorKey != nil && !visibleItems.isEmpty) || returnNoticeKey != nil {
+                VStack(spacing: 0) {
+                    VStack(spacing: 8) {
+                        if let loadErrorKey, !visibleItems.isEmpty {
+                            partialFailureBanner(errorKey: loadErrorKey)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .nastartSurface()
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        if let returnNoticeKey {
+                            returnFallbackBanner(messageKey: returnNoticeKey)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .nastartSurface()
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    Divider()
+                }
+                .background(AppTheme.groupedBackground)
+            }
+        }
         .navigationTitle(titleKey)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic),
                     prompt: Text("devices.files.search"))
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        viewMode = viewMode.toggled
+                    }
+                } label: {
+                    Image(systemName: viewMode.toggled.symbolName)
+                }
+                .accessibilityIdentifier("devices.files.view_mode.toggle")
+                .accessibilityLabel(Text(viewMode.toggled.title))
+
                 Menu {
+                    if folderPath != nil {
+                        Button {
+                            retryRevision += 1
+                        } label: {
+                            Label("action.refresh", systemImage: "arrow.clockwise")
+                        }
+                        .accessibilityIdentifier("devices.files.options.refresh")
+                        Divider()
+                    }
+                    Picker("视图模式", selection: $viewMode) {
+                        ForEach(FileBrowserViewMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.symbolName).tag(mode)
+                        }
+                    }
+                    Divider()
                     Picker("devices.files.sort", selection: $sort) {
                         ForEach(FileBrowserSort.allCases) { option in
                             Text(LocalizedStringKey(option.titleKey)).tag(option)
                         }
                     }
+                    Menu {
+                        ForEach(FileBrowserMediaFilter.allCases) { filter in
+                            Button {
+                                mediaFilter = filter
+                            } label: {
+                                if mediaFilter == filter {
+                                    Label(filter.title, systemImage: "checkmark")
+                                } else {
+                                    Text(filter.title)
+                                }
+                            }
+                            .accessibilityIdentifier("devices.files.filter.\(filter.rawValue)")
+                        }
+                    } label: {
+                        Label("devices.files.filter", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+                    .accessibilityIdentifier("devices.files.options.filter")
                     Picker("devices.files.sort.direction", selection: $sortAscending) {
                         Text("devices.files.sort.ascending").tag(true)
                         Text("devices.files.sort.descending").tag(false)
@@ -781,15 +416,446 @@ struct FileBrowserView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityIdentifier("devices.files.options")
                 .accessibilityLabel(Text("devices.files.options"))
             }
         }
-
         .task(id: LoadID(sourceID: dataStore.folderSourceID, retry: retryRevision)) {
-            await loadFolder(forceRefresh: retryRevision > 0)
+            let needsRecoveryRetry = loader.sourceID == dataStore.folderSourceID && loader.needsRetry
+            await loadFolder(forceRefresh: retryRevision > 0 || needsRecoveryRetry)
         }
         .refreshable { await loadFolder(forceRefresh: true) }
         .onDisappear { loader.invalidate() }
+    }
+
+    private func listBody(inline: Bool) -> some View {
+        ScrollViewReader { proxy in
+            List {
+                Section {
+                    if isLoading && visibleItems.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                    }
+
+                    ForEach(visibleItems) { item in
+                        Button {
+                            if item.isFolder {
+                                openFolder(item, snapshot: visibleItems)
+                            } else {
+                                openFile(item, snapshot: visibleItems, inline: inline)
+                            }
+                        } label: {
+                            HStack {
+                                FileItemRow(item: item)
+                                if inline && !item.isFolder && detailFile?.path == item.path {
+                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                                } else if !inline || item.isFolder {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(item.path)
+                        .accessibilityAddTraits(inline && !item.isFolder && detailFile?.path == item.path ? .isSelected : [])
+                        .accessibilityFocused($focusedFilePath, equals: item.path)
+                    }
+
+                    if let loadErrorKey, visibleItems.isEmpty {
+                        errorStateView(errorKey: loadErrorKey)
+                    }
+
+                    if !isLoading && loader.needsRetry && loadErrorKey == nil {
+                        Button("action.retry") { retryRevision += 1 }
+                    }
+                    if !isLoading && !loader.needsRetry && visibleItems.isEmpty && loadErrorKey == nil {
+                        emptyStateView(forGridFilter: mediaFilter != .all && !itemsBeforeMediaFilter.isEmpty)
+                    }
+                } header: {
+                    Text(folderPath == nil ? "devices.files.favorites" : "devices.resource.files")
+                } footer: {
+                    if !isLoading && loader.isTruncated && folderPath != nil {
+                        Text("devices.files.truncated")
+                    }
+                }.nastartListSection()
+            }
+            .nastartPageList()
+            .nastartStackedRoot()
+            .scrollContentBackground(.hidden)
+            .onChange(of: scrollRequest?.id) { _ in
+                guard let target = scrollRequest?.path else { return }
+                withAnimation {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func gridBody(inline: Bool) -> some View {
+        let filtered = gridFilteredItems
+        let folders = filtered.filter(\.isFolder)
+        let files = filtered.filter { !$0.isFolder }
+        let mediaCount = itemsBeforeMediaFilter.filter { $0.kind == .image || $0.kind == .video }.count
+        let imageCount = itemsBeforeMediaFilter.filter { $0.kind == .image }.count
+        let videoCount = itemsBeforeMediaFilter.filter { $0.kind == .video }.count
+        let gridColumns = Array(
+            repeating: GridItem(.flexible(), spacing: 6),
+            count: horizontalSizeClass == .compact ? 4 : 6
+        )
+        let folderColumns = Array(
+            repeating: GridItem(.flexible(), spacing: 10),
+            count: horizontalSizeClass == .compact ? 2 : 3
+        )
+
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if mediaCount > 0 || mediaFilter != .all {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(FileBrowserMediaFilter.allCases) { filter in
+                                    Button {
+                                        mediaFilter = filter
+                                    } label: {
+                                        Text(filter.title)
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background {
+                                                if mediaFilter == filter {
+                                                    AppTheme.accent
+                                                } else {
+                                                    NastartSurfaceBackground()
+                                                }
+                                            }
+                                            .clipShape(Capsule())
+                                            .foregroundStyle(mediaFilter == filter ? .white : .primary)
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(mediaFilter == filter ? .isSelected : [])
+                                }
+                            }
+                        }
+                        if mediaCount > 0 {
+                            Text("\(imageCount) 张照片 · \(videoCount) 段视频")
+                                .font(.caption)
+                                .foregroundStyle(DeviceInformationStyle.note)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("devices.files.mediaCount")
+                        }
+                    }
+
+                    if isLoading && visibleItems.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                    } else if let loadErrorKey, visibleItems.isEmpty {
+                        errorStateView(errorKey: loadErrorKey)
+                            .nastartSurface()
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else if filtered.isEmpty {
+                        emptyStateView(forGridFilter: mediaFilter != .all && !itemsBeforeMediaFilter.isEmpty)
+                            .nastartSurface()
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else {
+                        if !folders.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("目录（\(folders.count)）")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                                LazyVGrid(columns: folderColumns, spacing: 10) {
+                                    ForEach(folders) { folder in
+                                        Button {
+                                            openFolder(folder, snapshot: filtered)
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: "folder.fill")
+                                                    .font(.title3)
+                                                    .foregroundStyle(.yellow)
+                                                Text(folder.name)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .nastartSurface()
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .id(folder.path)
+                                        .accessibilityFocused($focusedFilePath, equals: folder.path)
+                                    }
+                                }
+                            }
+                        }
+
+                        if !files.isEmpty {
+                            LazyVGrid(columns: gridColumns, spacing: 6) {
+                                ForEach(files) { file in
+                                    Button {
+                                        openFile(file, snapshot: filtered, inline: inline)
+                                    } label: {
+                                        FileGridThumbnailCell(item: file)
+                                            .overlay(alignment: .topTrailing) {
+                                                if inline && detailFile?.path == file.path {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .padding(6).accessibilityHidden(true)
+                                                }
+                                            }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(file.path)
+                                    .accessibilityAddTraits(inline && detailFile?.path == file.path ? .isSelected : [])
+                                    .accessibilityFocused($focusedFilePath, equals: file.path)
+                                }
+                            }
+                        }
+                    }
+
+                    if !isLoading && loader.needsRetry && loadErrorKey == nil {
+                        Button("action.retry") { retryRevision += 1 }
+                            .buttonStyle(.bordered)
+                    }
+
+                    if !isLoading && loader.isTruncated && folderPath != nil {
+                        Text("devices.files.truncated")
+                            .font(.caption)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
+                }
+                .nastartPageContent()
+                .padding(.vertical, 12)
+            }
+            .onChange(of: scrollRequest?.id) { _ in
+                guard let target = scrollRequest?.path else { return }
+                withAnimation {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func openFile(_ item: FileItem, snapshot: [FileItem], inline: Bool) {
+        returnNoticeKey = nil
+        returnAnchorPath = item.path
+        returnAnchorWasFolder = false
+        lastAnchorSnapshot = snapshot
+        detailFile = item
+        if !inline {
+            showingCompactFile = true
+        }
+    }
+
+    private func openFolder(_ folder: FileItem, snapshot: [FileItem]) {
+        returnNoticeKey = nil
+        returnAnchorPath = folder.path
+        returnAnchorWasFolder = true
+        lastAnchorSnapshot = snapshot
+        openedFolder = folder
+        showingFolderDestination = true
+    }
+
+    private func closeInlineDetail() {
+        if let path = detailFile?.path {
+            returnAnchorPath = path
+            returnAnchorWasFolder = false
+        }
+        detailFile = nil
+        restoreReturnAnchor()
+    }
+
+    private var currentDisplayedItems: [FileItem] {
+        viewMode == .grid ? gridFilteredItems : visibleItems
+    }
+
+    private func restoreReturnAnchor() {
+        guard let targetPath = returnAnchorPath else { return }
+        switch FileBrowserReturnResolver.resolve(
+            targetPath: targetPath,
+            wasFolder: returnAnchorWasFolder,
+            previousItems: lastAnchorSnapshot,
+            updatedItems: currentDisplayedItems
+        ) {
+        case .exact(let item):
+            returnAnchorPath = item.path
+            focusedFilePath = item.path
+            scrollRequest = (item.path, UUID())
+        case .adjacent(let fallback):
+            returnAnchorPath = fallback.path
+            focusedFilePath = fallback.path
+            scrollRequest = (fallback.path, UUID())
+            returnNoticeKey = "devices.files.item_missing_fallback"
+        case .groupRoot:
+            returnAnchorPath = nil
+            focusedFilePath = nil
+            returnNoticeKey = "devices.files.item_missing_group_root"
+        }
+    }
+
+    private func reconcileSelectionAndAnchor() {
+        guard !isLoading else { return }
+        if let active = detailFile {
+            if let matched = visibleItems.first(where: { $0.path == active.path }) {
+                detailFile = matched
+                returnAnchorPath = matched.path
+                lastAnchorSnapshot = currentDisplayedItems
+                return
+            }
+            detailFile = nil
+            showingCompactFile = false
+            restoreReturnAnchor()
+            return
+        }
+        if !showingFolderDestination, returnAnchorPath != nil {
+            restoreReturnAnchor()
+        }
+    }
+
+    private func partialFailureBanner(errorKey: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    partialFailureIcon
+                    VStack(alignment: .leading, spacing: 2) {
+                        partialFailureTitle
+                        partialFailureDetail(errorKey: errorKey)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                partialFailureRetry
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    partialFailureIcon
+                    partialFailureTitle
+                }
+                partialFailureDetail(errorKey: errorKey)
+                partialFailureRetry
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("devices.files.partial_error")
+    }
+
+    private var partialFailureIcon: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+    }
+
+    private var partialFailureTitle: some View {
+        Text("devices.files.partial_error")
+            .font(.subheadline.weight(.medium))
+    }
+
+    private func partialFailureDetail(errorKey: String) -> some View {
+        Text(LocalizedStringKey(errorKey))
+            .font(.caption)
+            .foregroundStyle(DeviceInformationStyle.note)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var partialFailureRetry: some View {
+        Button("action.retry") {
+            retryRevision += 1
+        }
+        .buttonStyle(.bordered)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityIdentifier("devices.files.partial_retry")
+    }
+
+    private func returnFallbackBanner(messageKey: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "info.circle")
+                .foregroundStyle(AppTheme.accent)
+            Text(LocalizedStringKey(messageKey))
+                .font(.caption)
+                .foregroundStyle(DeviceInformationStyle.note)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                returnNoticeKey = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DeviceInformationStyle.note)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("action.dismiss"))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("devices.files.return_notice")
+    }
+
+    private func errorStateView(errorKey: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.folder")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+            Text(LocalizedStringKey(errorKey))
+                .font(.subheadline)
+                .foregroundStyle(DeviceInformationStyle.note)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("action.retry") {
+                retryRevision += 1
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+    }
+
+    private func emptyStateView(forGridFilter: Bool) -> some View {
+        let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasQuery {
+            return NastartEmptyStateCard(
+                symbol: "magnifyingglass",
+                title: "devices.files.search.empty.title",
+                message: mediaFilter != .all || sort != .name
+                    ? "devices.files.search.empty.clear_keep"
+                    : "devices.files.search.empty",
+                actionTitle: "devices.files.search.clear",
+                actionIdentifier: "devices.files.search.clear"
+            ) {
+                query = ""
+            }
+        } else if forGridFilter {
+            return NastartEmptyStateCard(
+                symbol: "line.3.horizontal.decrease.circle",
+                title: "devices.files.filter.empty.title",
+                message: "devices.files.filter.empty",
+                actionTitle: "devices.files.filter.reset",
+                actionIdentifier: "devices.files.filter.reset"
+            ) {
+                mediaFilter = .all
+            }
+        } else {
+            return NastartEmptyStateCard(
+                symbol: "tray",
+                title: "devices.files.empty.title",
+                message: "devices.files.empty.subtitle",
+                actionTitle: folderPath != nil ? "action.refresh" : nil,
+                actionIdentifier: folderPath != nil ? "devices.files.empty.refresh" : nil,
+                action: folderPath != nil ? { retryRevision += 1 } : nil
+            )
+        }
     }
 
     private func filteredItems(_ items: [FileItem]) -> [FileItem] {
@@ -797,8 +863,7 @@ struct FileBrowserView: View {
         guard !normalizedQuery.isEmpty else { return items }
         return items.filter {
             $0.name.localizedCaseInsensitiveContains(normalizedQuery)
-                || $0.subtitle.localizedCaseInsensitiveContains(normalizedQuery)
-                || $0.path.localizedCaseInsensitiveContains(normalizedQuery)
+                || ($0.subtitle != $0.path && $0.subtitle.localizedCaseInsensitiveContains(normalizedQuery))
         }
     }
 
@@ -806,78 +871,181 @@ struct FileBrowserView: View {
     private func loadFolder(forceRefresh: Bool) async {
         guard let folderPath else { return }
         let sourceID = dataStore.folderSourceID
-        await loader.load(sourceID: sourceID, forceRefresh: forceRefresh,
-                          isConnected: { connectionStore.dsmSession != nil }) {
-            var result = try await dataStore.loadFolder(path: folderPath, forceRefresh: forceRefresh)
+        await loader.loadListing(sourceID: sourceID, forceRefresh: forceRefresh,
+                                 isConnected: {
+            #if DEBUG
+            if dataStore.suppliesOfflineFolderListings { return true }
+            #endif
+            return connectionStore.dsmSession != nil
+        }) {
+            var listing = try await dataStore.loadFolderListing(
+                path: folderPath,
+                forceRefresh: forceRefresh,
+                using: connectionStore
+            )
             try Task.checkCancellation()
             guard sourceID == dataStore.folderSourceID else { throw CancellationError() }
-            if !forceRefresh, result.isEmpty, let session = connectionStore.dsmSession {
-                // Retain the existing single empty-snapshot refresh, scoped to
-                // this directory source. A source change starts a new view task.
+            if !forceRefresh, folderPath == "/", listing.items.isEmpty, let session = connectionStore.dsmSession {
+                // Only refresh the empty root snapshot, not empty subfolders.
                 _ = await dataStore.refreshDSM(session: session, useAgent: connectionStore.usesAgent)
                 try Task.checkCancellation()
                 guard sourceID == dataStore.folderSourceID else { throw CancellationError() }
-                result = try await dataStore.loadFolder(path: folderPath, forceRefresh: true)
+                listing = try await dataStore.loadFolderListing(
+                    path: folderPath,
+                    forceRefresh: true,
+                    using: connectionStore
+                )
                 try Task.checkCancellation()
                 guard sourceID == dataStore.folderSourceID else { throw CancellationError() }
             }
-            if result.isEmpty, folderPath == "/", dataStore.folderSnapshotMatchesSource, !dataStore.files.isEmpty {
-                result = dataStore.files
+            if listing.items.isEmpty, folderPath == "/", dataStore.folderSnapshotMatchesSource, !dataStore.files.isEmpty {
+                listing = DSMFolderListing(items: dataStore.files, isTruncated: false)
             }
-            return result
+            return listing
         }
     }
 }
 
-private struct FileItemRowLink: View {
+private struct FileMediaThumbnailView<Placeholder: View>: View {
     let item: FileItem
+    @ViewBuilder let placeholder: () -> Placeholder
+    @EnvironmentObject private var dataStore: AppDataStore
+    @State private var thumbnail: (id: ThumbnailID, image: CGImage)?
+
+    private struct ThumbnailID: Equatable {
+        let sourceID: UUID
+        let path: String
+        let modifiedAt: Date?
+        let sizeBytes: Int64?
+    }
+
+    private var thumbnailID: ThumbnailID? {
+        guard item.kind == .video || item.kind == .image else { return nil }
+        return ThumbnailID(
+            sourceID: dataStore.folderSourceID,
+            path: item.path,
+            modifiedAt: item.modifiedAt,
+            sizeBytes: item.sizeBytes
+        )
+    }
 
     var body: some View {
-        if item.isFolder {
-            NavigationLink {
-                FileBrowserView(titleKey: LocalizedStringKey(item.name), items: item.children, folderPath: item.path)
-            } label: {
-                FileItemRow(item: item)
-            }
-        } else {
-            NavigationLink {
-                FilePreviewView(item: item)
-            } label: {
-                FileItemRow(item: item)
+        let request = thumbnailID
+        Group {
+            if let request, let thumbnail, thumbnail.id == request {
+                Image(decorative: thumbnail.image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                placeholder()
             }
         }
+        .task(id: request) {
+            guard let request, thumbnail?.id != request else { return }
+            let image = await dataStore.loadFileThumbnail(item, sourceID: request.sourceID)
+            guard !Task.isCancelled else { return }
+            thumbnail = image.map { (request, $0) }
+        }
+        .onDisappear { thumbnail = nil }
+    }
+}
+
+private struct FileGridThumbnailCell: View {
+    let item: FileItem
+    private static let videoBadgeHeight: CGFloat = 18
+    private static let badgeInset: CGFloat = 5
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                FileMediaThumbnailView(item: item) {
+                    ZStack {
+                        NastartSurfaceBackground()
+                        VStack(spacing: 2) {
+                            Image(systemName: item.kind.symbolName)
+                                .font(.title3.weight(.medium))
+                                .foregroundStyle(item.kind == .video ? AppTheme.accent : .secondary)
+                            if item.kind != .image {
+                                Text(item.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 6)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .padding(.bottom, item.kind == .video ? Self.videoBadgeHeight + Self.badgeInset : 0)
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if item.kind == .video {
+                    HStack(spacing: 3) {
+                        Image(systemName: "play.fill")
+                        Text(item.sizeText ?? "视频")
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .lineLimit(1)
+                    .frame(height: Self.videoBadgeHeight)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .padding(Self.badgeInset)
+                    .accessibilityHidden(true)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+            )
+            .accessibilityLabel(Text(item.name))
+            .accessibilityValue(Text(item.kind == .video ? item.sizeText ?? "" : ""))
     }
 }
 
 private struct FileItemRow: View {
     let item: FileItem
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: item.kind.symbolName)
-                .font(.title3)
-                .foregroundStyle(item.isFolder ? .yellow : .primary)
-                .frame(width: 36, height: 36)
+        HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
+            FileMediaThumbnailView(item: item) {
+                Image(systemName: item.kind.symbolName)
+                    .font(.title3)
+                    .foregroundStyle(item.isFolder ? .yellow : .primary)
+            }
+            .frame(width: 36, height: 36)
+            .clipped()
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.name)
                     .font(.body.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
                 if item.subtitle != item.path {
                     Text(item.subtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
+                if dynamicTypeSize.isAccessibilitySize, !item.isFolder, let sizeText = item.sizeText {
+                    Text(sizeText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
                 if let modifiedAt = item.modifiedAt {
                     Text(modifiedAt, format: .dateTime.year().month().day().hour().minute())
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
             }
-            Spacer()
-            if !item.isFolder, let sizeText = item.sizeText {
+            Spacer(minLength: 4)
+            if !dynamicTypeSize.isAccessibilitySize, !item.isFolder, let sizeText = item.sizeText {
                 Text(sizeText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
         }
         .padding(.vertical, 3)
@@ -886,11 +1054,14 @@ private struct FileItemRow: View {
 
 private struct FilePreviewView: View {
     let item: FileItem
+    var embedded = false
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @State private var externalMessageKey = "external.open_failed"
     @State private var showExternalHint = false
-    @State private var playbackRequest: MediaPlaybackRequest?
+    @Environment(\.appPlaybackHost) private var playbackHost
+    @AppStorage("devices.files.sort") private var fileSort: FileBrowserSort = .name
+    @AppStorage("devices.files.sort.ascending") private var fileSortAscending = true
     @ObservedObject private var resumeStore = LocalPlaybackResumeStore.shared
     private let usesGreenfieldPlayer = true
     @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
@@ -910,12 +1081,13 @@ private struct FilePreviewView: View {
 
     private var hasLocalResumePosition: Bool {
         guard let key = localResumeKey else { return false }
-        return (resumeStore.entry(for: key)?.positionSeconds ?? 0) > 0
+        guard let entry = resumeStore.entry(for: key), entry.positionSeconds > 0 else { return false }
+        return item.kind != .audio || AudioListResumePolicy.allowsResume(path: item.path, duration: entry.durationSeconds)
     }
 
     private var previewTitleKey: String {
         if usesGreenfieldPlayer, hasLocalResumePosition {
-            return "media.continue.title"
+            return item.kind == .audio ? "audio.player.continue" : "media.continue.title"
         }
         return item.kind == .video || item.kind == .discImage ? "player.play" : "devices.files.preview"
     }
@@ -935,28 +1107,39 @@ private struct FilePreviewView: View {
         guard isTransportStreamRecording, recordingIdentityTask == nil,
               let session = connectionStore.dsmSession else { return }
         let file = item
-        let server = session.endpoints.primaryDomain ?? session.endpoints.publicAddress
-            ?? session.endpoints.lanAddress ?? session.baseURL
         recordingIdentityTask = Task {
-            let candidates = session.fileStationOpenURLs(path: file.path)
-            guard let url = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
-                candidates: candidates, allowsSelfSignedCertificates: session.allowsSelfSignedCertificates,
-                diagnosticStage: "recordingIdentity", timeout: 2,
-                expectedContentLength: file.sizeBytes.flatMap(Int.init(exactly:)), allowsContentGrowth: true)
-            else { return nil }
-            let key = await LocalPlaybackResumeStore.shared.prepareRecordingKey(
-                server: server, account: session.account, path: file.path,
-                byteLength: file.sizeBytes, modifiedAt: file.modifiedAt,
-                readRange: { offset, count in
-                    await AuthenticatedMediaPlaybackResolver.recordingIdentityBytes(
-                        url: url, offset: offset, count: count,
-                        allowsSelfSignedCertificates: session.allowsSelfSignedCertificates,
-                        minimumLength: file.sizeBytes ?? 0)
-                })
+            let key = await Self.fileResumeKey(file, session: session, warm: nil)
             guard !Task.isCancelled else { return nil }
-            await MainActor.run { recordingResumeKey = key }
+            recordingResumeKey = key
             return key
         }
+    }
+
+    private static func fileResumeKey(_ file: FileItem, session: DSMSession, warm: Task<String?, Never>?) async -> String? {
+        guard file.kind == .video || file.kind == .discImage || file.kind == .audio else { return nil }
+        let server = session.endpoints.primaryDomain ?? session.endpoints.publicAddress
+            ?? session.endpoints.lanAddress ?? session.baseURL
+        guard file.kind == .video, ["ts", "m2ts", "mts"].contains((file.name as NSString).pathExtension.lowercased())
+        else {
+            return LocalPlaybackResumeStore.key(server: server, account: session.account, path: file.path,
+                byteLength: file.sizeBytes, modifiedAt: file.modifiedAt)
+        }
+        if let warm { return await warm.value }
+        guard let url = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
+            candidates: session.fileStationOpenURLs(path: file.path),
+            allowsSelfSignedCertificates: session.allowsSelfSignedCertificates,
+            diagnosticStage: "recordingIdentity", timeout: 2,
+            expectedContentLength: file.sizeBytes.flatMap(Int.init(exactly:)), allowsContentGrowth: true),
+              !Task.isCancelled else { return nil }
+        return await LocalPlaybackResumeStore.shared.prepareRecordingKey(
+            server: server, account: session.account, path: file.path,
+            byteLength: file.sizeBytes, modifiedAt: file.modifiedAt,
+            readRange: { offset, count in
+                await AuthenticatedMediaPlaybackResolver.recordingIdentityBytes(
+                    url: url, offset: offset, count: count,
+                    allowsSelfSignedCertificates: session.allowsSelfSignedCertificates,
+                    minimumLength: file.sizeBytes ?? 0)
+            })
     }
 
     var body: some View {
@@ -966,10 +1149,10 @@ private struct FilePreviewView: View {
                     Image(systemName: item.kind.symbolName)
                         .font(.system(size: 44, weight: .regular))
                     Text(item.name)
-                        .font(.title2.weight(.bold))
+                        .font(.title2.weight(embedded ? .regular : .bold))
                     Text(item.subtitle)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
                 .padding(.vertical, 8)
             }.nastartListSection()
@@ -989,12 +1172,27 @@ private struct FilePreviewView: View {
                     }
                 }
                 .disabled(isPreparingPreview)
-                if usesGreenfieldPlayer && (item.kind == .video || item.kind == .discImage), hasLocalResumePosition {
+                if usesGreenfieldPlayer && (item.kind == .video || item.kind == .discImage || item.kind == .audio), hasLocalResumePosition {
                     Button {
                         playsFromBeginning = true
                         previewFile()
                     } label: {
-                        Label("player.play_from_beginning", systemImage: "backward.end.fill")
+                        Label("player.play_from_beginning", systemImage: PlaybackControlDesign.restartSymbol)
+                    }
+                    .disabled(isPreparingPreview)
+                }
+                if item.kind == .video || item.kind == .audio || item.kind == .discImage {
+                    Button {
+                        if externalPlaybackURL == nil {
+                            externalPlaybackURL = authenticatedURL
+                        }
+                        if externalPlaybackURL != nil {
+                            showExternalPicker = true
+                        } else {
+                            showFailure("devices.files.session_required")
+                        }
+                    } label: {
+                        Label("devices.files.open_external", systemImage: "arrow.up.forward.app")
                     }
                     .disabled(isPreparingPreview)
                 }
@@ -1013,9 +1211,8 @@ private struct FilePreviewView: View {
                 }
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.files.detail")
+        .nastartStackedPageList()
+        .nastartPaneNavigationTitle("devices.files.detail", embedded: embedded)
         .onAppear { warmVerifiedStreamMatch(); prepareRecordingIdentity() }
         .onDisappear {
             preparation.cancel()
@@ -1026,13 +1223,6 @@ private struct FilePreviewView: View {
         }
         .alert(LocalizedStringKey(externalMessageKey), isPresented: $showExternalHint) {
             Button("action.ok", role: .cancel) {}
-        }
-        .fullScreenCover(item: $playbackRequest, onDismiss: {
-            PlayerOrientationController.setPlayerActive(false)
-        }) { request in
-            NavigationStack {
-                BuiltInMediaPlayerView(request: request)
-            }
         }
         .greenfieldPlaybackCover(item: $greenfieldPlaybackRequest)
         .fullScreenCover(item: $localPreview) { preview in
@@ -1077,12 +1267,10 @@ private struct FilePreviewView: View {
             return
         }
         switch item.kind {
-        case .video, .audio:
-            prepareMediaPlayback(from: url)
+        case .video, .audio, .discImage:
+            prepareFolderPlayback(from: url)
         case .image, .text, .archive:
             prepareLocalPreview(from: url)
-        case .discImage:
-            prepareDiscImagePlayback(from: url)
         case .folder:
             break
         }
@@ -1106,79 +1294,133 @@ private struct FilePreviewView: View {
     }
 #endif
 
-    private func prepareDiscImagePlayback(from fallbackURL: URL) {
-        let session = connectionStore.dsmSession
-        let candidates = session?.fileStationOpenURLs(path: item.path) ?? [fallbackURL]
+    @MainActor
+    private func prepareFolderPlayback(from url: URL) {
+        guard let session = connectionStore.dsmSession, let playbackHost else { return }
+        let store = dataStore
+        let sourceID = store.folderSourceID
+        let greenfieldEnabled = usesGreenfieldPlayer
+        let selected = item
+        let sort = fileSort
+        let ascending = fileSortAscending
+        let fromBeginning = playsFromBeginning
+        let warmMatch = verifiedStreamLookup
+        let warmRecording = recordingIdentityTask
+        let directory = (selected.path as NSString).deletingLastPathComponent
         preparation.start { preparationID in
-            let selectedURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
-                candidates: candidates,
-                allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true,
-                diagnosticStage: "dsmDiscImageRange"
-            ) ?? fallbackURL
-            guard preparation.isCurrent(preparationID) else { return }
-            do {
-                let prepared = try await ISOPlaybackAdapter.prepare(
-                    sourceURL: selectedURL,
-                    allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true
-                )
-                await MainActor.run {
-                    guard preparation.isCurrent(preparationID) else {
-                        ISOPlaybackAdapter.release(prepared.playbackURL)
-                        return
-                    }
-                    externalPlaybackURL = selectedURL
-                    PlayerOrientationController.prepareForPresentation(.landscape)
-                    let request = MediaPlaybackRequest(
-                        url: prepared.playbackURL,
-                        title: item.name,
-                        source: .dsmFile,
-                        contentKind: .discImage,
-                        fileExtensionOverride: prepared.fileExtension,
-                        initialPosition: playsFromBeginning ? 0 : nil,
-                        initialOrientationMode: .landscape,
-                        isPrivateNetworkRoute: NetworkHostClassifier.isPrivate(selectedURL.host),
-                        playbackTracker: prepared.makePlaybackTracker(),
-                        externalHandoffResource: MediaPlaybackResource(
-                            url: selectedURL,
-                            fileExtensionOverride: "iso",
-                            allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates
-                        ),
-                        localResumeKey: localResumeKey
-                    )
-                    if usesGreenfieldPlayer {
-                        PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
-                        greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
-                    } else { playbackRequest = request }
-                    DiagnosticLogStore.shared.record(
-                        .info,
-                        categoryKey: "diagnostics.category.media",
-                        messageKey: "diagnostics.files.preview_stream_started",
-                        details: [
-                            "target": DiagnosticLogStore.redactedURL(selectedURL),
-                            "extension": "iso",
-                            "mode": "builtInDiscImage",
-                            "selectedPath": prepared.selectedPath,
-                            "titleCount": String(prepared.titleCount)
-                        ]
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    guard preparation.isCurrent(preparationID) else { return }
-                    externalPlaybackURL = selectedURL
-                    showExternalPicker = true
-                    DiagnosticLogStore.shared.record(
-                        .warning,
-                        categoryKey: "diagnostics.category.media",
-                        messageKey: "diagnostics.media.iso_failed",
-                        details: [
-                            "target": DiagnosticLogStore.redactedURL(selectedURL),
-                            "error": String(describing: error),
-                            "fallback": "externalDiscImage"
-                        ]
-                    )
-                }
+            let siblings = try? await dataStore.loadFolder(path: directory)
+            guard preparation.isCurrent(preparationID), dataStore.folderSourceID == sourceID else { return }
+
+            var files = MediaPlaybackQueue.orderedFiles(siblings ?? [], sort: sort, ascending: ascending)
+            if !files.contains(where: { $0.path == selected.path }) {
+                files = MediaPlaybackQueue.orderedFiles(files + [selected], sort: sort, ascending: ascending)
             }
+            var filesByID: [UUID: FileItem] = [:]
+            var startingIndex = 0
+            let requests = files.compactMap { file -> MediaPlaybackRequest? in
+                guard let fileURL = file.path == selected.path ? url : session.fileStationOpenURL(path: file.path)
+                else { return nil }
+                if file.path == selected.path { startingIndex = filesByID.count }
+                let content: MediaPlaybackContentKind = file.kind == .audio ? .audio
+                    : (file.kind == .discImage ? .discImage : .video)
+                let request = MediaPlaybackRequest(url: fileURL, title: file.name,
+                    allowsSelfSignedCertificates: session.allowsSelfSignedCertificates
+                        && fileURL.scheme?.lowercased() == "https",
+                    source: .dsmFile, contentKind: content)
+                filesByID[request.id] = file
+                return request
+            }
+            let queue = MediaPlaybackQueue(requests: requests, startingIndex: startingIndex)
+            // Queue transitions can run after the originating file detail is removed.
+            @MainActor func prepareFile(_ descriptor: MediaPlaybackRequest, fromBeginning: Bool,
+                initialPreparation: (owner: PlaybackPreparation, id: UUID)? = nil,
+                warmMatch: Task<JellyfinMatchedFileStream.Match?, Never>? = nil,
+                warmRecording: Task<String?, Never>? = nil,
+                onResolvedURL: ((URL) -> Void)? = nil) async -> PreparedFolderPlayback? {
+                let isCurrent: @MainActor () -> Bool = {
+                    !Task.isCancelled && store.folderSourceID == sourceID
+                        && (initialPreparation.map { $0.owner.isCurrent($0.id) } ?? true)
+                }
+                guard let file = filesByID[descriptor.id], isCurrent() else { return nil }
+                let resumeKey = await Self.fileResumeKey(file, session: session, warm: warmRecording)
+                guard isCurrent() else { return nil }
+                if file.kind == .discImage {
+                    return await Self.makeDiscImagePlayback(file, session: session, fallbackURL: descriptor.url,
+                        playsFromBeginning: fromBeginning, resumeKey: resumeKey, isCurrent: isCurrent,
+                        onResolvedURL: onResolvedURL)
+                }
+                return await Self.makeMediaPlayback(file, session: session, from: descriptor.url, siblings: siblings,
+                    playsFromBeginning: fromBeginning, resumeKey: resumeKey,
+                    jellyfinServices: store.services.filter(\.isJellyfin), greenfieldEnabled: greenfieldEnabled,
+                    warmMatch: warmMatch, initialPreparation: initialPreparation, isCurrent: isCurrent)
+            }
+            guard let descriptor = queue.current,
+                  let initial = await prepareFile(descriptor, fromBeginning: fromBeginning,
+                    initialPreparation: (preparation, preparationID), warmMatch: warmMatch, warmRecording: warmRecording,
+                    onResolvedURL: { externalPlaybackURL = $0 }) else {
+                guard preparation.isCurrent(preparationID), dataStore.folderSourceID == sourceID else { return }
+                if selected.kind == .discImage {
+                    showExternalPicker = true
+                } else {
+                    showFailure("player.load_failed")
+                }
+                return
+            }
+            guard preparation.isCurrent(preparationID), dataStore.folderSourceID == sourceID else {
+                initial.request.playbackTracker?.releasePreparedResources()
+                return
+            }
+            playbackHost.open(FolderPlaybackSession(queue: queue, initial: initial, prepare: { descriptor, restart in
+                await prepareFile(descriptor, fromBeginning: restart)
+            }))
+        }
+    }
+
+    private static func makeDiscImagePlayback(_ file: FileItem, session: DSMSession,
+                                       fallbackURL: URL, playsFromBeginning: Bool, resumeKey: String?,
+                                       isCurrent: @MainActor () -> Bool,
+                                       onResolvedURL: ((URL) -> Void)?) async -> PreparedFolderPlayback? {
+        let selectedURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
+            candidates: session.fileStationOpenURLs(path: file.path),
+            allowsSelfSignedCertificates: session.allowsSelfSignedCertificates,
+            diagnosticStage: "dsmDiscImageRange"
+        ) ?? fallbackURL
+        guard isCurrent() else { return nil }
+        onResolvedURL?(selectedURL)
+        do {
+            let prepared = try await ISOPlaybackAdapter.prepare(
+                sourceURL: selectedURL, allowsSelfSignedCertificates: session.allowsSelfSignedCertificates)
+            guard isCurrent() else { ISOPlaybackAdapter.release(prepared.playbackURL); return nil }
+            let request = MediaPlaybackRequest(
+                url: prepared.playbackURL,
+                title: file.name,
+                source: .dsmFile,
+                contentKind: .discImage,
+                fileExtensionOverride: prepared.fileExtension,
+                initialPosition: playsFromBeginning ? 0 : nil,
+                initialOrientationMode: .landscape,
+                isPrivateNetworkRoute: NetworkHostClassifier.isPrivate(selectedURL.host),
+                playbackTracker: prepared.makePlaybackTracker(),
+                externalHandoffResource: MediaPlaybackResource(
+                    url: selectedURL,
+                    fileExtensionOverride: "iso",
+                    allowsSelfSignedCertificates: session.allowsSelfSignedCertificates
+                ),
+                localResumeKey: resumeKey
+            )
+            DiagnosticLogStore.shared.record(
+                .info, categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.files.preview_stream_started",
+                details: ["target": DiagnosticLogStore.redactedURL(selectedURL), "extension": "iso",
+                          "mode": "builtInDiscImage", "selectedPath": prepared.selectedPath,
+                          "titleCount": String(prepared.titleCount)])
+            return PreparedFolderPlayback(request)
+        } catch {
+            DiagnosticLogStore.shared.record(
+                .warning, categoryKey: "diagnostics.category.media", messageKey: "diagnostics.media.iso_failed",
+                details: ["target": DiagnosticLogStore.redactedURL(selectedURL),
+                          "error": String(describing: error), "fallback": "externalDiscImage"])
+            return nil
         }
     }
 
@@ -1200,7 +1442,13 @@ private struct FilePreviewView: View {
         }
     }
 
-    private func prepareMediaPlayback(from url: URL) {
+    private static func makeMediaPlayback(_ item: FileItem, session: DSMSession?, from url: URL,
+                                   siblings siblingItems: [FileItem]?, playsFromBeginning: Bool,
+                                   resumeKey playbackResumeKey: String?,
+                                   jellyfinServices: [LaunchpadService], greenfieldEnabled: Bool,
+                                   warmMatch: Task<JellyfinMatchedFileStream.Match?, Never>?,
+                                   initialPreparation: (owner: PlaybackPreparation, id: UUID)?,
+                                   isCurrent: @escaping @MainActor () -> Bool) async -> PreparedFolderPlayback? {
         let requestedAt = Date()
         let playbackTraceID = String(UUID().uuidString.prefix(8))
         let preparationStartedAt = ProcessInfo.processInfo.systemUptime
@@ -1226,297 +1474,290 @@ private struct FilePreviewView: View {
             return value
         }
         let fileExtension = (item.name as NSString).pathExtension.lowercased()
-        let session = connectionStore.dsmSession
         let candidates = session?.fileStationOpenURLs(path: item.path) ?? [url]
-        let jellyfinServices = dataStore.services.filter(\.isJellyfin)
         let expectedContentLength = item.sizeBytes.flatMap { $0 > 0 ? Int(exactly: $0) : nil }
         // A transport-stream recording can grow after the directory snapshot.
         // Keep exact length checks for other files and reject TS truncation.
         let allowsContentGrowth = ["ts", "m2ts", "mts"].contains(fileExtension)
-        let greenfieldRequested = usesGreenfieldPlayer && item.kind == .video
-        preparation.start { preparationID in
-            let playbackResumeKey = isTransportStreamRecording
-                ? await recordingIdentityTask?.value : localResumeKey
-            let directory = (item.path as NSString).deletingLastPathComponent
-            let siblingItems = await measured("siblingDirectory") {
-                try? await dataStore.loadFolder(path: directory)
-            }
-            guard preparation.isCurrent(preparationID) else { return }
-            let lyricsItem = item.kind == .audio ? siblingItems?.first {
-                ($0.name as NSString).pathExtension.lowercased() == "lrc"
-                    && ($0.name as NSString).deletingPathExtension.caseInsensitiveCompare(
-                        (item.name as NSString).deletingPathExtension) == .orderedSame
-            } : nil
-            let lyricsURL = lyricsItem.flatMap { session?.fileStationOpenURL(path: $0.path) }
-            async let sidecarSubtitle = measured("sidecarSubtitle") {
-                await NASSubtitleAssetResolver.resolve(
-                    videoPath: item.path, videoName: item.name,
-                    session: session, siblingItems: siblingItems)
-            }
-            // A verified Jellyfin copy can supply a sustainable stream before
-            // a large original repeatedly stalls on cellular.
-            let fileNetwork = PlaybackNetworkObserver.shared.snapshot()
-            let matchedStreamStartedAt = ProcessInfo.processInfo.systemUptime
-            recordPhase("verifiedStreamMatch", result: "started", startedAt: matchedStreamStartedAt)
-            let matchedStream: JellyfinMatchedFileStream.Match?
-            if greenfieldRequested, fileNetwork.cacheKey != "wifi" {
-                if let warm = await verifiedStreamLookup?.value,
-                   Date().timeIntervalSince(warm.measuredAt) < 30 {
-                    matchedStream = warm
-                } else {
-                    matchedStream = await JellyfinMatchedFileStream.resolve(
-                        file: item, services: jellyfinServices,
-                        siblingItems: siblingItems, dsmSession: session)
-                }
+        let greenfieldRequested = greenfieldEnabled && item.kind == .video
+        let lyricsItem = item.kind == .audio ? siblingItems?.first {
+            ($0.name as NSString).pathExtension.lowercased() == "lrc"
+                && ($0.name as NSString).deletingPathExtension.caseInsensitiveCompare(
+                    (item.name as NSString).deletingPathExtension) == .orderedSame
+        } : nil
+        let lyricsURL = lyricsItem.flatMap { session?.fileStationOpenURL(path: $0.path) }
+        let artworkItem = (item.kind == .audio && siblingItems != nil) ? siblingItems.flatMap { siblings in
+            AudioFolderArtworkMatcher.bestMatchIndex(
+                in: siblings,
+                forTrackFilename: item.name,
+                filename: { $0.name },
+                isDirectory: { $0.isFolder }
+            ).map { siblings[$0] }
+        } : nil
+        let artworkURL = artworkItem.flatMap { session?.fileStationOpenURL(path: $0.path) }
+        async let sidecarSubtitle = measured("sidecarSubtitle") {
+            await NASSubtitleAssetResolver.resolve(
+                videoPath: item.path, videoName: item.name,
+                session: session, siblingItems: siblingItems)
+        }
+        // A verified Jellyfin copy can supply a sustainable stream before
+        // a large original repeatedly stalls on cellular.
+        let fileNetwork = PlaybackNetworkObserver.shared.snapshot()
+        let matchedStreamStartedAt = ProcessInfo.processInfo.systemUptime
+        recordPhase("verifiedStreamMatch", result: "started", startedAt: matchedStreamStartedAt)
+        let matchedStream: JellyfinMatchedFileStream.Match?
+        if greenfieldRequested, fileNetwork.cacheKey != "wifi" {
+            if let warm = await warmMatch?.value,
+               Date().timeIntervalSince(warm.measuredAt) < 30 {
+                matchedStream = warm
             } else {
-                matchedStream = nil
+                matchedStream = await JellyfinMatchedFileStream.resolve(
+                    file: item, services: jellyfinServices,
+                    siblingItems: siblingItems, dsmSession: session)
             }
-            recordPhase("verifiedStreamMatch", result: matchedStream == nil ? "unavailable" : "matched",
-                        startedAt: matchedStreamStartedAt)
-            if let match = matchedStream,
-               let sourceBitrate = match.sourceBitrate ?? match.durationSeconds.flatMap({ duration in
-                    duration > 0 ? Int(Double(item.sizeBytes ?? 0) * 8 / duration) : nil
-               }),
-               // The same verdict and rendition ceiling as the Jellyfin entry
-               // on this network, with this lookup's probe as the evidence.
-               let bitrate = JellyfinMatchedFileStream.startupRendition(
-                    sourceBitrate: sourceBitrate, probe: match.measuredCapacity,
-                    probeAge: Date().timeIntervalSince(match.measuredAt),
-                    networkBitrateCap: fileNetwork.bitrateCap),
-               let selection = JellyfinMatchedFileStream.initialSelection(
-                    match: match,
-                    resume: playbackResumeKey.flatMap { LocalPlaybackResumeStore.shared.entry(for: $0) },
-                    playsFromBeginning: playsFromBeginning,
-                    externalSubtitleURL: (await sidecarSubtitle)?.playbackURL),
-               let request = await JellyfinMatchedFileStream.playbackRequest(
-                    file: item, match: match, bitrate: bitrate,
-                    startSeconds: nil, initialPosition: selection.initialPosition,
-                    subtitleURL: selection.tracks.externalSubtitleURL,
-                    localResumeKey: playbackResumeKey, requestedAt: requestedAt,
-                    preferredAudioStreamIndex: selection.tracks.audioIndex,
-                    preferredSubtitleStreamIndex: selection.tracks.subtitleIndex,
-                    availableExternalSubtitleURL: (await sidecarSubtitle)?.playbackURL) {
-                await preparation.holdPreparedResultForDebugIfRequested(preparationID, entry: "dsmMatchedHLS")
-                await MainActor.run {
-                    guard preparation.isCurrent(preparationID) else {
-                        request.playbackTracker?.releasePreparedResources()
-                        AuthenticatedMediaStreamProxy.shared.unregister(request.url)
-                        return
-                    }
-                    DiagnosticLogStore.shared.record(.info,
-                        categoryKey: "diagnostics.category.media",
-                        messageKey: "diagnostics.files.preview_stream_started",
-                        details: ["transport": "verifiedJellyfinHLS",
-                                  "bitrate": String(bitrate),
-                                  "sourceBitrate": String(sourceBitrate),
-                                  "probeCapacity": match.measuredCapacity.map(String.init) ?? "none",
-                                  "prepareMs": String(Int(Date().timeIntervalSince(requestedAt) * 1_000)),
-                                  "playbackTraceID": request.playbackTraceID ?? "-"])
-                    PlayerOrientationController.prepareForPresentation(.landscape)
-                    greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
-                }
-                return
+        } else {
+            matchedStream = nil
+        }
+        recordPhase("verifiedStreamMatch", result: matchedStream == nil ? "unavailable" : "matched",
+                    startedAt: matchedStreamStartedAt)
+        if let match = matchedStream,
+           let sourceBitrate = match.sourceBitrate ?? match.durationSeconds.flatMap({ duration in
+                duration > 0 ? Int(Double(item.sizeBytes ?? 0) * 8 / duration) : nil
+           }),
+           // The same verdict and rendition ceiling as the Jellyfin entry
+           // on this network, with this lookup's probe as the evidence.
+           let bitrate = JellyfinMatchedFileStream.startupRendition(
+                sourceBitrate: sourceBitrate, probe: match.measuredCapacity,
+                probeAge: Date().timeIntervalSince(match.measuredAt),
+                networkBitrateCap: fileNetwork.bitrateCap),
+           let selection = JellyfinMatchedFileStream.initialSelection(
+                match: match,
+                resume: playbackResumeKey.flatMap { LocalPlaybackResumeStore.shared.entry(for: $0) },
+                playsFromBeginning: playsFromBeginning,
+                externalSubtitleURL: (await sidecarSubtitle)?.playbackURL),
+           let request = await JellyfinMatchedFileStream.playbackRequest(
+                file: item, match: match, bitrate: bitrate,
+                startSeconds: nil, initialPosition: selection.initialPosition,
+                subtitleURL: selection.tracks.externalSubtitleURL,
+                localResumeKey: playbackResumeKey, requestedAt: requestedAt,
+                preferredAudioStreamIndex: selection.tracks.audioIndex,
+                preferredSubtitleStreamIndex: selection.tracks.subtitleIndex,
+                availableExternalSubtitleURL: (await sidecarSubtitle)?.playbackURL) {
+            if let (owner, id) = initialPreparation {
+                await owner.holdPreparedResultForDebugIfRequested(id, entry: "dsmMatchedHLS")
             }
-            guard preparation.isCurrent(preparationID) else { return }
-            // Validate DSM's authenticated Range endpoint before passing it
-            // to KSPlayer; a login/error JSON response is not a media stream.
-            var matchingJellyfinOriginal: URL?
-            let selectedURL: URL
-            if greenfieldRequested {
-                let localCandidates = candidates.filter { NetworkHostClassifier.isPrivate($0.host) }
-                let remoteCandidates = candidates.filter { !NetworkHostClassifier.isPrivate($0.host) }
-                let resolved = await PlaybackFileOriginalRouteSelection.resolve(
-                    publicFirst: PlaybackFileOriginalRouteSelection.prefersPublicFirst(
-                        networkKey: PlaybackNetworkObserver.shared.snapshot().cacheKey,
-                        remoteCandidates: remoteCandidates),
-                    isCurrent: { preparation.isCurrent(preparationID) },
-                    local: {
-                        // Both routes authenticate the same original file. A
-                        // slow optional Jellyfin lookup must not delay a valid
-                        // File Station Range response on the local network.
-                        let winner = await PlaybackOriginalRouteRace.resolve(jellyfin: {
-                            guard !Task.isCancelled, preparation.isCurrent(preparationID) else { return nil }
-                            let startedAt = ProcessInfo.processInfo.systemUptime
-                            recordPhase("verifiedOriginalRoute", result: "started", startedAt: startedAt)
-                            let matching = await JellyfinOriginalFileRouteResolver.resolve(
-                                file: item, services: jellyfinServices, dsmSession: session)
-                            recordPhase("verifiedOriginalRoute",
-                                        result: Task.isCancelled ? "cancelled" : (matching == nil ? "unavailable" : "matched"),
-                                        startedAt: startedAt)
-                            return matching
-                        }, fileStation: {
-                            guard !Task.isCancelled, preparation.isCurrent(preparationID) else { return nil }
-                            let startedAt = ProcessInfo.processInfo.systemUptime
-                            recordPhase("localRange", result: "started", startedAt: startedAt)
-                            let localURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
-                                candidates: localCandidates,
-                                allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true,
-                                diagnosticStage: "dsmGreenfieldLANRange", timeout: 2,
-                                expectedContentLength: expectedContentLength,
-                                allowsContentGrowth: allowsContentGrowth)
-                            recordPhase("localRange",
-                                        result: Task.isCancelled ? "cancelled" : (localURL == nil ? "unavailable" : "validated"),
-                                        startedAt: startedAt)
-                            return localURL
-                        })
-                        guard !Task.isCancelled, preparation.isCurrent(preparationID) else { return nil }
-                        matchingJellyfinOriginal = winner?.source == .jellyfin ? winner?.url : nil
-                        return winner?.url
-                    }, remote: {
+            guard isCurrent() else {
+                request.playbackTracker?.releasePreparedResources()
+                AuthenticatedMediaStreamProxy.shared.unregister(request.url)
+                return nil
+            }
+            DiagnosticLogStore.shared.record(.info,
+                categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.files.preview_stream_started",
+                details: ["transport": "verifiedJellyfinHLS", "bitrate": String(bitrate),
+                          "sourceBitrate": String(sourceBitrate),
+                          "probeCapacity": match.measuredCapacity.map(String.init) ?? "none",
+                          "prepareMs": String(Int(Date().timeIntervalSince(requestedAt) * 1_000)),
+                          "playbackTraceID": request.playbackTraceID ?? "-"])
+            return PreparedFolderPlayback(request)
+        }
+        guard isCurrent() else { return nil }
+        // Validate DSM's authenticated Range endpoint before passing it
+        // to KSPlayer; a login/error JSON response is not a media stream.
+        var matchingJellyfinOriginal: URL?
+        let selectedURL: URL
+        if greenfieldRequested {
+            let localCandidates = candidates.filter { NetworkHostClassifier.isPrivate($0.host) }
+            let remoteCandidates = candidates.filter { !NetworkHostClassifier.isPrivate($0.host) }
+            let resolved = await PlaybackFileOriginalRouteSelection.resolve(
+                publicFirst: PlaybackFileOriginalRouteSelection.prefersPublicFirst(
+                    networkKey: PlaybackNetworkObserver.shared.snapshot().cacheKey,
+                    remoteCandidates: remoteCandidates),
+                isCurrent: isCurrent,
+                local: {
+                    // Both routes authenticate the same original file. A
+                    // slow optional Jellyfin lookup must not delay a valid
+                    // File Station Range response on the local network.
+                    let winner = await PlaybackOriginalRouteRace.resolve(jellyfin: {
+                        guard !Task.isCancelled, isCurrent() else { return nil }
                         let startedAt = ProcessInfo.processInfo.systemUptime
-                        recordPhase("remoteRange", result: "started", startedAt: startedAt)
-                        let remoteURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
-                            candidates: remoteCandidates,
+                        recordPhase("verifiedOriginalRoute", result: "started", startedAt: startedAt)
+                        let matching = await JellyfinOriginalFileRouteResolver.resolve(
+                            file: item, services: jellyfinServices, dsmSession: session)
+                        recordPhase("verifiedOriginalRoute",
+                                    result: Task.isCancelled ? "cancelled" : (matching == nil ? "unavailable" : "matched"),
+                                    startedAt: startedAt)
+                        return matching
+                    }, fileStation: {
+                        guard !Task.isCancelled, isCurrent() else { return nil }
+                        let startedAt = ProcessInfo.processInfo.systemUptime
+                        recordPhase("localRange", result: "started", startedAt: startedAt)
+                        let localURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
+                            candidates: localCandidates,
                             allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true,
-                            diagnosticStage: "dsmGreenfieldRange", timeout: 4,
+                            diagnosticStage: "dsmGreenfieldLANRange", timeout: 2,
                             expectedContentLength: expectedContentLength,
                             allowsContentGrowth: allowsContentGrowth)
-                        recordPhase("remoteRange", result: remoteURL == nil ? "unavailable" : "validated",
+                        recordPhase("localRange",
+                                    result: Task.isCancelled ? "cancelled" : (localURL == nil ? "unavailable" : "validated"),
                                     startedAt: startedAt)
-                        return remoteURL
+                        return localURL
                     })
-                guard let resolved else {
-                    await MainActor.run {
-                        guard preparation.isCurrent(preparationID) else { return }
-                        showFailure("player.load_failed")
-                    }
-                    return
-                }
-                selectedURL = resolved
-            } else {
-                selectedURL = candidates.first ?? url
-            }
-            guard preparation.isCurrent(preparationID) else { return }
-            let subtitleAsset = await sidecarSubtitle
-            guard preparation.isCurrent(preparationID) else { return }
-            let isPrivateRoute = NetworkHostClassifier.isPrivate(selectedURL.host)
-            // Greenfield/KSPlayer needs the authenticated local Range proxy
-            // up front so DSM cookies, redirects, and Range behavior stay under
-            // Nastart's control instead of being delegated to the renderer.
-            let fallbackCandidates = candidates
-            let fallbackUpstreamURL = selectedURL
-            let fallbackFilename = item.name
-            let fallbackAllowsSelfSigned = session?.allowsSelfSignedCertificates == true
-            let fallbackSubtitleURL = subtitleAsset?.playbackURL
-            let shouldPrepareLocalProxy = item.kind == .video
-                && (greenfieldRequested
-                    || isPrivateRoute
-                    || NetworkHostClassifier.isLiteralAddress(selectedURL.host))
-            let preparedProxyURL: URL?
-            if shouldPrepareLocalProxy {
-                preparedProxyURL = try? await AuthenticatedMediaStreamProxy.shared.registerOriginalStream(
-                    upstreamURL: selectedURL,
-                    filename: item.name,
-                    allowsSelfSignedCertificates: fallbackAllowsSelfSigned,
-                    usesGreenfieldPlayback: greenfieldRequested,
-                    playbackTraceID: playbackTraceID
-                )
-            } else {
-                preparedProxyURL = nil
-            }
-            let playbackURL = preparedProxyURL ?? selectedURL
-            let playbackUsesLocalProxy = preparedProxyURL != nil
-            // Healthy Wi-Fi keeps the original route. Resolve and negotiate a
-            // verified candidate only when the common downshift policy asks.
-            let originalFallbackLoader = greenfieldRequested
-                ? JellyfinMatchedFileStream.originalFallbackRequestLoader(
-                    file: item, sourceTraceID: playbackTraceID,
-                    networkKey: fileNetwork.cacheKey, subtitleURL: subtitleAsset?.playbackURL,
-                    localResumeKey: playbackResumeKey, resolveMatch: {
-                        if let matchedStream,
-                           Date().timeIntervalSince(matchedStream.measuredAt) < 30 {
-                            return matchedStream
-                        }
-                        return await JellyfinMatchedFileStream.resolve(
-                            file: item, services: jellyfinServices,
-                            siblingItems: siblingItems, dsmSession: session)
-                    }) : nil
-            await preparation.holdPreparedResultForDebugIfRequested(preparationID, entry: "dsmOriginal")
-            await MainActor.run {
-                guard preparation.isCurrent(preparationID) else {
-                    if let preparedProxyURL { AuthenticatedMediaStreamProxy.shared.unregister(preparedProxyURL) }
-                    return
-                }
-                DiagnosticLogStore.shared.record(
-                    .info,
-                    categoryKey: "diagnostics.category.media",
-                    messageKey: "diagnostics.files.preview_stream_started",
-                    details: [
-                        "target": DiagnosticLogStore.redactedURL(playbackURL),
-                        "extension": fileExtension.isEmpty ? "-" : fileExtension,
-                        "sidecarSubtitle": subtitleAsset == nil ? "none" : "normalizedUTF8",
-                        "selfSigned": session?.allowsSelfSignedCertificates == true ? "on" : "off",
-                        "transport": playbackUsesLocalProxy ? "localRangeProxy" : (selectedURL.scheme?.lowercased() ?? "-"),
-                        "upstream": DiagnosticLogStore.redactedURL(selectedURL),
-                        "fallbackTransport": item.kind == .video ? "lazyLocalRangeProxy" : "none",
-                        "greenfield": greenfieldRequested ? "on" : "off",
-                        "playbackTraceID": playbackTraceID,
-                        "upstreamSource": matchingJellyfinOriginal == nil ? "dsmFileStation" : "jellyfinVerifiedOriginal"
-                    ]
-                )
-                let request = MediaPlaybackRequest(
-                    requestedAt: requestedAt,
-                    url: playbackURL,
-                    title: item.name,
-                    allowsSelfSignedCertificates: !playbackUsesLocalProxy
-                        && session?.allowsSelfSignedCertificates == true
-                        && selectedURL.scheme?.lowercased() == "https",
-                    source: .dsmFile,
-                    contentKind: item.kind == .audio ? .audio : .video,
-                    fileExtensionOverride: fileExtension.isEmpty ? nil : fileExtension,
-                    initialPosition: playsFromBeginning ? 0 : nil,
-                    externalSubtitleURL: subtitleAsset?.playbackURL,
-                    initialOrientationMode: item.kind == .video ? .landscape : .automatic,
-                    byteLength: item.sizeBytes,
-                    isPrivateNetworkRoute: isPrivateRoute,
-                    externalHandoffResource: MediaPlaybackResource(
-                        url: selectedURL,
-                        fileExtensionOverride: fileExtension.isEmpty ? nil : fileExtension,
-                        subtitleURL: subtitleAsset?.sourceURL,
-                        allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true
-                            && selectedURL.scheme?.lowercased() == "https"
-                    ),
-                    compatibilityFallbackResourceLoader: item.kind == .video
-                        ? { _ in
-                            let resolvedFallbackURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
-                                candidates: fallbackCandidates,
-                                allowsSelfSignedCertificates: fallbackAllowsSelfSigned,
-                                diagnosticStage: "dsmRangeFallback",
-                                timeout: 3
-                            ) ?? fallbackUpstreamURL
-                            guard let proxyURL = try? await AuthenticatedMediaStreamProxy.shared.registerOriginalStream(
-                                upstreamURL: resolvedFallbackURL,
-                                filename: fallbackFilename,
-                                allowsSelfSignedCertificates: fallbackAllowsSelfSigned,
-                                usesGreenfieldPlayback: greenfieldRequested,
-                                playbackTraceID: playbackTraceID
-                            ) else {
-                                return nil
-                            }
-                            return MediaPlaybackResource(
-                                url: proxyURL,
-                                fileExtensionOverride: fileExtension.isEmpty ? nil : fileExtension,
-                                subtitleURL: fallbackSubtitleURL,
-                                forcesSoftwareDecoding: true
-                            )
-                        }
-                        : nil,
-                    compatibilityFallbackRequestLoader: originalFallbackLoader,
-                    playbackTraceID: playbackTraceID,
-                    audioLyricsURL: lyricsURL,
-                    localResumeKey: item.kind == .video ? playbackResumeKey : nil
-                )
-                if greenfieldRequested {
-                    PlayerOrientationController.prepareForPresentation(request.initialOrientationMode)
-                        greenfieldPlaybackRequest = request.greenfieldPlaybackLaunchRequest()
-                } else {
-                    PlayerOrientationController.prepareForPresentation(
-                        item.kind == .video ? .landscape : .automatic
-                    )
-                    playbackRequest = request
-                }
-            }
+                    guard !Task.isCancelled, isCurrent() else { return nil }
+                    matchingJellyfinOriginal = winner?.source == .jellyfin ? winner?.url : nil
+                    return winner?.url
+                }, remote: {
+                    let startedAt = ProcessInfo.processInfo.systemUptime
+                    recordPhase("remoteRange", result: "started", startedAt: startedAt)
+                    let remoteURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
+                        candidates: remoteCandidates,
+                        allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true,
+                        diagnosticStage: "dsmGreenfieldRange", timeout: 4,
+                        expectedContentLength: expectedContentLength,
+                        allowsContentGrowth: allowsContentGrowth)
+                    recordPhase("remoteRange", result: remoteURL == nil ? "unavailable" : "validated",
+                                startedAt: startedAt)
+                    return remoteURL
+                })
+            guard let resolved else { return nil }
+            selectedURL = resolved
+        } else {
+            selectedURL = candidates.first ?? url
         }
+        guard isCurrent() else { return nil }
+        let subtitleAsset = await sidecarSubtitle
+        guard isCurrent() else { return nil }
+        let isPrivateRoute = NetworkHostClassifier.isPrivate(selectedURL.host)
+        // Greenfield/KSPlayer needs the authenticated local Range proxy
+        // up front so DSM cookies, redirects, and Range behavior stay under
+        // Nastart's control instead of being delegated to the renderer.
+        let fallbackCandidates = candidates
+        let fallbackUpstreamURL = selectedURL
+        let fallbackFilename = item.name
+        let fallbackAllowsSelfSigned = session?.allowsSelfSignedCertificates == true
+        let fallbackSubtitleURL = subtitleAsset?.playbackURL
+        let shouldPrepareLocalProxy = item.kind == .video
+            && (greenfieldRequested
+                || isPrivateRoute
+                || NetworkHostClassifier.isLiteralAddress(selectedURL.host))
+        let preparedProxyURL: URL?
+        if shouldPrepareLocalProxy {
+            preparedProxyURL = try? await AuthenticatedMediaStreamProxy.shared.registerOriginalStream(
+                upstreamURL: selectedURL,
+                filename: item.name,
+                allowsSelfSignedCertificates: fallbackAllowsSelfSigned,
+                usesGreenfieldPlayback: greenfieldRequested,
+                playbackTraceID: playbackTraceID
+            )
+        } else {
+            preparedProxyURL = nil
+        }
+        let playbackURL = preparedProxyURL ?? selectedURL
+        let playbackUsesLocalProxy = preparedProxyURL != nil
+        // Healthy Wi-Fi keeps the original route. Resolve and negotiate a
+        // verified candidate only when the common downshift policy asks.
+        let originalFallbackLoader = greenfieldRequested
+            ? JellyfinMatchedFileStream.originalFallbackRequestLoader(
+                file: item, sourceTraceID: playbackTraceID,
+                networkKey: fileNetwork.cacheKey, subtitleURL: subtitleAsset?.playbackURL,
+                localResumeKey: playbackResumeKey, resolveMatch: {
+                    if let matchedStream,
+                       Date().timeIntervalSince(matchedStream.measuredAt) < 30 {
+                        return matchedStream
+                    }
+                    return await JellyfinMatchedFileStream.resolve(
+                        file: item, services: jellyfinServices,
+                        siblingItems: siblingItems, dsmSession: session)
+                }) : nil
+        let lease = preparedProxyURL.map { PlaybackProxyRouteLease(url: $0) }
+        if let (owner, id) = initialPreparation {
+            await owner.holdPreparedResultForDebugIfRequested(id, entry: "dsmOriginal")
+        }
+        guard isCurrent() else { return nil }
+        DiagnosticLogStore.shared.record(
+            .info,
+            categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.files.preview_stream_started",
+            details: [
+                "target": DiagnosticLogStore.redactedURL(playbackURL),
+                "extension": fileExtension.isEmpty ? "-" : fileExtension,
+                "sidecarSubtitle": subtitleAsset == nil ? "none" : "normalizedUTF8",
+                "selfSigned": session?.allowsSelfSignedCertificates == true ? "on" : "off",
+                "transport": playbackUsesLocalProxy ? "localRangeProxy" : (selectedURL.scheme?.lowercased() ?? "-"),
+                "upstream": DiagnosticLogStore.redactedURL(selectedURL),
+                "fallbackTransport": item.kind == .video ? "lazyLocalRangeProxy" : "none",
+                "greenfield": greenfieldRequested ? "on" : "off",
+                "playbackTraceID": playbackTraceID,
+                "upstreamSource": matchingJellyfinOriginal == nil ? "dsmFileStation" : "jellyfinVerifiedOriginal"
+            ]
+        )
+        let audioBookmark = item.kind == .audio
+            ? playbackResumeKey.flatMap { LocalPlaybackResumeStore.shared.entry(for: $0) } : nil
+        let audioCanResume = AudioListResumePolicy.allowsResume(path: item.path, duration: audioBookmark?.durationSeconds)
+        let audioResume = item.kind == .audio
+            ? LocalPlaybackResumeStore.shared.initialTimeline(for: playbackResumeKey,
+                playsFromBeginning: playsFromBeginning || !audioCanResume)
+            : (initialPosition: playsFromBeginning ? Double?(0) : nil, durationSeconds: Double?(nil))
+        let requestResumeKey: String? = switch item.kind {
+        case .audio: audioCanResume || audioBookmark == nil ? playbackResumeKey : nil
+        case .video: playbackResumeKey
+        default: nil
+        }
+        let request = MediaPlaybackRequest(
+            requestedAt: requestedAt,
+            url: playbackURL,
+            title: item.name,
+            allowsSelfSignedCertificates: !playbackUsesLocalProxy
+                && session?.allowsSelfSignedCertificates == true
+                && selectedURL.scheme?.lowercased() == "https",
+            source: .dsmFile,
+            contentKind: item.kind == .audio ? .audio : .video,
+            fileExtensionOverride: fileExtension.isEmpty ? nil : fileExtension,
+            initialPosition: audioResume.initialPosition,
+            externalSubtitleURL: subtitleAsset?.playbackURL,
+            initialOrientationMode: item.kind == .video ? .landscape : .automatic,
+            totalDurationSeconds: audioResume.durationSeconds,
+            byteLength: item.sizeBytes,
+            isPrivateNetworkRoute: isPrivateRoute,
+            externalHandoffResource: MediaPlaybackResource(
+                url: selectedURL,
+                fileExtensionOverride: fileExtension.isEmpty ? nil : fileExtension,
+                subtitleURL: subtitleAsset?.sourceURL,
+                allowsSelfSignedCertificates: session?.allowsSelfSignedCertificates == true
+                    && selectedURL.scheme?.lowercased() == "https"
+            ),
+            compatibilityFallbackResourceLoader: item.kind == .video
+                ? { _ in
+                    let resolvedFallbackURL = await AuthenticatedMediaPlaybackResolver.firstPlayableURL(
+                        candidates: fallbackCandidates,
+                        allowsSelfSignedCertificates: fallbackAllowsSelfSigned,
+                        diagnosticStage: "dsmRangeFallback",
+                        timeout: 3
+                    ) ?? fallbackUpstreamURL
+                    guard let proxyURL = try? await AuthenticatedMediaStreamProxy.shared.registerOriginalStream(
+                        upstreamURL: resolvedFallbackURL,
+                        filename: fallbackFilename,
+                        allowsSelfSignedCertificates: fallbackAllowsSelfSigned,
+                        usesGreenfieldPlayback: greenfieldRequested,
+                        playbackTraceID: playbackTraceID
+                    ) else {
+                        return nil
+                    }
+                    return MediaPlaybackResource(
+                        url: proxyURL,
+                        fileExtensionOverride: fileExtension.isEmpty ? nil : fileExtension,
+                        subtitleURL: fallbackSubtitleURL,
+                        forcesSoftwareDecoding: true
+                    )
+                }
+                : nil,
+            compatibilityFallbackRequestLoader: originalFallbackLoader,
+            playbackTraceID: playbackTraceID,
+            audioLyricsURL: lyricsURL,
+            audioArtworkURL: artworkURL,
+            localResumeKey: requestResumeKey
+        )
+        return PreparedFolderPlayback(request, lease: lease)
     }
 
     private func prepareLocalPreview(from url: URL) {
@@ -3066,66 +3307,96 @@ enum PlaybackHLSStartOffset {
 }
 
 #if DEBUG
-/// Process-local test fixture. Only a devicectl launch with all three explicit
-/// values can enable it; it never changes the device's cellular configuration.
+/// Process-local test fixture. Only a devicectl launch with explicit values
+/// can enable it (optionally supporting a second pulse for anti-ping-pong
+/// tests); it never changes the device's cellular configuration.
 private final class DebugMediaDeliveryThrottle: @unchecked Sendable {
     static let shared = DebugMediaDeliveryThrottle()
 
-    private let bitsPerSecond: Double
-    private let delaySeconds: Double
-    private let durationSeconds: Double
+    private struct Window {
+        let pulseIndex: Int
+        let bitsPerSecond: Double
+        let delaySeconds: Double
+        let durationSeconds: Double
+        var loggedStart = false
+        var loggedEnd = false
+    }
+
     private let lock = NSLock()
+    private var windows: [Window]
     private var firstMediaAt: TimeInterval?
     private var nextDeliveryAt: TimeInterval?
-    private var loggedStart = false
-    private var loggedEnd = false
 
     private init() {
         let environment = ProcessInfo.processInfo.environment
-        let cap = Double(environment["NASTART_TEST_MEDIA_CAP_BPS"] ?? "") ?? 0
-        let delay = Double(environment["NASTART_TEST_MEDIA_DELAY_SECONDS"] ?? "") ?? -1
-        let duration = Double(environment["NASTART_TEST_MEDIA_DURATION_SECONDS"] ?? "") ?? -1
-        if (1_000_000...50_000_000).contains(cap),
-           (5...300).contains(delay), (10...600).contains(duration) {
-            bitsPerSecond = cap
-            delaySeconds = delay
-            durationSeconds = duration
-        } else {
-            bitsPerSecond = 0
-            delaySeconds = 0
-            durationSeconds = 0
+        var configured: [Window] = []
+        let specs = [
+            (1, "NASTART_TEST_MEDIA_CAP_BPS", "NASTART_TEST_MEDIA_DELAY_SECONDS", "NASTART_TEST_MEDIA_DURATION_SECONDS"),
+            (2, "NASTART_TEST_MEDIA_SECOND_CAP_BPS", "NASTART_TEST_MEDIA_SECOND_DELAY_SECONDS", "NASTART_TEST_MEDIA_SECOND_DURATION_SECONDS")
+        ]
+        for (index, capKey, delayKey, durationKey) in specs {
+            let cap = Double(environment[capKey] ?? "") ?? 0
+            let delay = Double(environment[delayKey] ?? "") ?? -1
+            let duration = Double(environment[durationKey] ?? "") ?? -1
+            if (500_000...50_000_000).contains(cap),
+               (5...600).contains(delay), (5...600).contains(duration) {
+                configured.append(Window(pulseIndex: index, bitsPerSecond: cap, delaySeconds: delay, durationSeconds: duration))
+            }
         }
+        windows = configured
+    }
+
+    var isCurrentlyThrottling: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock(); defer { lock.unlock() }
+        guard !windows.isEmpty, let firstMediaAt else { return false }
+        let age = now - firstMediaAt
+        return windows.contains { age >= $0.delaySeconds && age < $0.delaySeconds + $0.durationSeconds }
     }
 
     func deliveryDelay(bytes: Int, isMedia: Bool) -> TimeInterval {
-        guard bitsPerSecond > 0, bytes > 0, isMedia else { return 0 }
+        guard bytes > 0, isMedia else { return 0 }
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
+        guard !windows.isEmpty else { lock.unlock(); return 0 }
         if firstMediaAt == nil { firstMediaAt = now }
         let age = now - (firstMediaAt ?? now)
-        let active = age >= delaySeconds && age < delaySeconds + durationSeconds
-        let shouldLogStart = active && !loggedStart
-        let shouldLogEnd = age >= delaySeconds + durationSeconds && loggedStart && !loggedEnd
-        if shouldLogStart { loggedStart = true }
-        if shouldLogEnd {
-            loggedEnd = true
+        var events: [(stage: String, pulse: Int, capBps: Int)] = []
+        var activeCapBps: Double?
+        for index in windows.indices {
+            let window = windows[index]
+            let active = age >= window.delaySeconds && age < window.delaySeconds + window.durationSeconds
+            if active {
+                activeCapBps = window.bitsPerSecond
+                if !window.loggedStart {
+                    windows[index].loggedStart = true
+                    events.append(("debugThrottleStarted", window.pulseIndex, Int(window.bitsPerSecond)))
+                }
+            } else if age >= window.delaySeconds + window.durationSeconds,
+                      window.loggedStart, !window.loggedEnd {
+                windows[index].loggedEnd = true
+                events.append(("debugThrottleRestored", window.pulseIndex, Int(window.bitsPerSecond)))
+            }
+        }
+        if activeCapBps == nil, events.contains(where: { $0.stage == "debugThrottleRestored" }) {
             nextDeliveryAt = nil
         }
         let wait: TimeInterval
-        if active {
-            let deadline = max(now, nextDeliveryAt ?? now) + Double(bytes) * 8 / bitsPerSecond
+        if let activeCapBps {
+            let deadline = max(now, nextDeliveryAt ?? now) + Double(bytes) * 8 / activeCapBps
             nextDeliveryAt = deadline
             wait = deadline - now
         } else {
             wait = 0
         }
         lock.unlock()
-        if shouldLogStart || shouldLogEnd {
+        for event in events {
             DiagnosticLogStore.shared.record(.info,
                 categoryKey: "diagnostics.category.media",
                 messageKey: "diagnostics.media.proxy_transfer_started",
-                details: ["stage": shouldLogStart ? "debugThrottleStarted" : "debugThrottleRestored",
-                          "capBps": String(Int(bitsPerSecond)),
+                details: ["stage": event.stage,
+                          "pulse": String(event.pulse),
+                          "capBps": String(event.capBps),
                           "elapsedSeconds": String(Int(age))])
         }
         return wait
@@ -3173,6 +3444,7 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
         let isPlaylist: Bool
         let prefersFiniteRangeResponse: Bool
         let upstreamIsNetworkLibraryBridge: Bool
+        let confinesUpstreamOrigin: Bool
         let playbackTraceID: String?
         let jellyfinMediaPath: String?
         let localPort: NWEndpoint.Port
@@ -3347,6 +3619,20 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
             jellyfinMediaPath: nil, upstreamIsNetworkLibraryBridge: false)
     }
 
+    func ownsAirPlayOriginal(_ url: URL) -> Bool {
+        let parts = url.path.split(separator: "/")
+        guard url.scheme == "http", url.host == "127.0.0.1", url.query == nil,
+              url.user == nil, url.password == nil, url.fragment == nil,
+              parts.count == 3, parts[0] == "media" else { return false }
+        let token = String(parts[1])
+        return queue.sync {
+            guard let route = routes[token], port == route.localPort else { return false }
+            return url.port == Int(route.localPort.rawValue)
+                && url.path == "/media/\(token)/\(route.filename)"
+                && route.prefersFiniteRangeResponse && !route.isPlaylist
+        }
+    }
+
     /// Starts the same bounded upstream GET that an unconditional renderer
     /// read from byte zero would start. The caller does not wait for a reply.
     func prepareOriginalResponse(_ url: URL) -> Bool {
@@ -3457,7 +3743,8 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
         prefersFiniteRangeResponse: Bool = false,
         playbackTraceID: String? = nil,
         jellyfinMediaPath: String? = nil,
-        upstreamIsNetworkLibraryBridge: Bool = false
+        upstreamIsNetworkLibraryBridge: Bool = false,
+        confinesUpstreamOrigin: Bool = false
     ) async throws -> URL {
         if upstreamIsNetworkLibraryBridge {
             guard upstreamURL.scheme == "http", upstreamURL.host == "127.0.0.1",
@@ -3469,12 +3756,13 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
         return try await register(upstream: .http(upstreamURL), filename: filename,
             allowsSelfSignedCertificates: allowsSelfSignedCertificates,
             prefersFiniteRangeResponse: prefersFiniteRangeResponse, playbackTraceID: playbackTraceID,
-            jellyfinMediaPath: jellyfinMediaPath, upstreamIsNetworkLibraryBridge: upstreamIsNetworkLibraryBridge)
+            jellyfinMediaPath: jellyfinMediaPath, upstreamIsNetworkLibraryBridge: upstreamIsNetworkLibraryBridge,
+            confinesUpstreamOrigin: confinesUpstreamOrigin)
     }
 
     private func register(upstream: Upstream, filename: String, allowsSelfSignedCertificates: Bool,
                           prefersFiniteRangeResponse: Bool, playbackTraceID: String?, jellyfinMediaPath: String?,
-                          upstreamIsNetworkLibraryBridge: Bool) async throws -> URL {
+                          upstreamIsNetworkLibraryBridge: Bool, confinesUpstreamOrigin: Bool = false) async throws -> URL {
         let port = try await healthyListenerPort()
         try Task.checkCancellation()
         let token = UUID().uuidString.lowercased()
@@ -3510,6 +3798,7 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
                     isPlaylist: upstream.isHTTP && !upstreamIsNetworkLibraryBridge && upstream.url.pathExtension.lowercased() == "m3u8",
                     prefersFiniteRangeResponse: prefersFiniteRangeResponse,
                     upstreamIsNetworkLibraryBridge: upstreamIsNetworkLibraryBridge,
+                    confinesUpstreamOrigin: confinesUpstreamOrigin,
                     playbackTraceID: playbackTraceID?.isEmpty == false ? playbackTraceID : nil,
                     jellyfinMediaPath: jellyfinMediaPath,
                     localPort: port,
@@ -3941,6 +4230,16 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
         } else {
             requestedUpstreamURL = route.upstreamURL
         }
+        if route.confinesUpstreamOrigin {
+            // A playlist child can inherit the master request's token. Bind
+            // authenticated requests to the configured origin before sending.
+            guard PlaybackConnectionContext.make(url: requestedUpstreamURL) == PlaybackConnectionContext.make(url: route.upstreamURL),
+                  requestedUpstreamURL.user == nil, requestedUpstreamURL.password == nil,
+                  requestComponents?.percentEncodedQuery == nil else {
+                sendError(403, on: connection)
+                return
+            }
+        }
         var manifestPermit: PlaybackStartupPrimerPermit?
         if let identity = headers["x-nastart-manifest-preparation"] {
             guard requestParts[0] == "GET", requestedUpstreamURL.pathExtension.lowercased() == "m3u8",
@@ -4077,6 +4376,7 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
             pinnedTransport: route.pinnedTransport,
             prefersFiniteRangeResponse: route.prefersFiniteRangeResponse,
             upstreamIsNetworkLibraryBridge: route.upstreamIsNetworkLibraryBridge,
+            rejectsRedirects: route.confinesUpstreamOrigin,
             isPlaylist: route.isPlaylist
                 && upstreamURL.pathExtension.lowercased() == "m3u8",
             isHLSChildRequest: route.isPlaylist
@@ -5046,7 +5346,11 @@ private final class PlaybackPinnedRouteTrustDelegate: NSObject, URLSessionDelega
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         // Identical pin lookup and rejection behavior to the isolated transfer.
-        guard let credential = CertificatePinStore.shared.credential(for: challenge, expectedHost: host) else {
+        guard let credential = CertificatePinStore.shared.credential(
+            for: challenge,
+            expectedHost: host,
+            context: TLSPinDiagnosticsContext(stage: "playbackPinnedRoute")
+        ) else {
             completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
                 ? .cancelAuthenticationChallenge : .performDefaultHandling, nil)
             return
@@ -5085,6 +5389,7 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
     private let pinnedTransport: PlaybackPinnedRouteTransport?
     private let prefersFiniteRangeResponse: Bool
     private let upstreamIsNetworkLibraryBridge: Bool
+    private let rejectsRedirects: Bool
     private let isPlaylist: Bool
     private let isHLSChildRequest: Bool
     private let playbackTraceID: String?
@@ -5248,6 +5553,7 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
         pinnedTransport: PlaybackPinnedRouteTransport?,
         prefersFiniteRangeResponse: Bool,
         upstreamIsNetworkLibraryBridge: Bool,
+        rejectsRedirects: Bool,
         isPlaylist: Bool,
         isHLSChildRequest: Bool,
         playbackTraceID: String?,
@@ -5272,6 +5578,7 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
         self.pinnedTransport = pinnedTransport
         self.prefersFiniteRangeResponse = prefersFiniteRangeResponse
         self.upstreamIsNetworkLibraryBridge = upstreamIsNetworkLibraryBridge
+        self.rejectsRedirects = rejectsRedirects
         self.isPlaylist = isPlaylist
         self.isHLSChildRequest = isHLSChildRequest
         self.playbackTraceID = playbackTraceID?.isEmpty == false ? playbackTraceID : nil
@@ -5563,7 +5870,7 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
         // Optional work must never follow another endpoint with inherited auth.
-        completionHandler(connection == nil || isStartupPrimer || originalPrefix != nil
+        completionHandler(rejectsRedirects || connection == nil || isStartupPrimer || originalPrefix != nil
             || originalPrefixValidator != nil ? nil : request)
     }
 
@@ -5960,7 +6267,17 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
             : upstreamSuspendedSeconds + (suspendedSinceUptime.map { max(now - $0, 0) } ?? 0)
         let suspendCount = observation.clientFinished ? observation.finalSuspendCount : upstreamSuspendCount
         let queuedBytes = observation.clientFinished ? observation.finalQueuedBytes : pendingBodyBytes
+#if DEBUG
+        let hadDebugShapedChunks = firstShapedSendAt != nil
+#else
+        let hadDebugShapedChunks = false
+#endif
         bufferLock.unlock()
+#if DEBUG
+        let debugThrottleActive = hadDebugShapedChunks || DebugMediaDeliveryThrottle.shared.isCurrentlyThrottling
+#else
+        let debugThrottleActive = false
+#endif
         let isHLSSegment = isHLSChildRequest && hlsRole == "segment"
         let measurementSeconds = PlaybackTransferCapacityPolicy.seconds(
             isHLSSegment: isHLSSegment,
@@ -5969,17 +6286,65 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
             responseEnd: transaction.responseEndDate
         )
         let preparedWindow = task.taskIdentifier == preparedOriginalTaskID
-        if !upstreamIsNetworkLibraryBridge, !isStartupPrimer, !preparedWindow,
-           !observation.clientFinished, !isFinished, task === self.task,
-           !isPlaylist, (!isHLSChildRequest || isHLSSegment), let measurementSeconds {
-            PlaybackRecentThroughputStore.shared.record(
-                traceID: playbackTraceID,
-                bytes: task.countOfBytesReceived,
-                seconds: measurementSeconds,
-                backpressureSeconds: backpressureSeconds,
-                now: ProcessInfo.processInfo.systemUptime,
-                isServerRendition: isHLSSegment
-            )
+        let httpStatusCode = (transaction.response as? HTTPURLResponse)?.statusCode
+        let isLocalCacheHit = transaction.resourceFetchType == .localCache
+        let isLoopbackHost = ["127.0.0.1", "localhost", "::1"].contains(upstreamURL.host?.lowercased() ?? "")
+        let fetchTypeLabel: String = {
+            switch transaction.resourceFetchType {
+            case .networkLoad: return "networkLoad"
+            case .localCache: return "localCache"
+            case .serverPush: return "serverPush"
+            case .unknown: return "unknown"
+            @unknown default: return "other"
+            }
+        }()
+        let throughputOutcome: PlaybackRecentThroughputStore.TransferSampleOutcome
+        if upstreamIsNetworkLibraryBridge {
+            throughputOutcome = .rejected(reason: "networkLibraryBridge")
+        } else if isStartupPrimer {
+            throughputOutcome = .rejected(reason: "startupPrimer")
+        } else if preparedWindow {
+            throughputOutcome = .rejected(reason: "preparedOriginalWindow")
+        } else if debugThrottleActive {
+            throughputOutcome = .rejected(reason: "debugThrottleActive")
+        } else if observation.clientFinished || isFinished || task !== self.task {
+            throughputOutcome = .rejected(reason: "clientFinishedOrSuperseded")
+        } else if isPlaylist {
+            throughputOutcome = .rejected(reason: "playlistManifest")
+        } else if isHLSChildRequest && !isHLSSegment {
+            throughputOutcome = .rejected(reason: "nonSegmentHLSChild_\(hlsRole)")
+        } else if isLoopbackHost {
+            throughputOutcome = .rejected(reason: "loopbackOrigin")
+        } else if isLocalCacheHit {
+            throughputOutcome = .rejected(reason: "localCache")
+        } else if let status = httpStatusCode, !(200..<300).contains(status) {
+            throughputOutcome = .rejected(reason: "nonSuccessStatus_\(status)")
+        } else if httpStatusCode == nil {
+            throughputOutcome = .rejected(reason: "missingHTTPStatus")
+        } else if let measurementSeconds {
+            if isHLSSegment {
+                throughputOutcome = PlaybackRecentThroughputStore.shared.recordHLSSegment(
+                    traceID: playbackTraceID,
+                    bytes: task.countOfBytesReceived,
+                    seconds: measurementSeconds,
+                    backpressureSeconds: backpressureSeconds,
+                    now: now,
+                    isLoopbackHost: isLoopbackHost,
+                    isLocalCacheHit: isLocalCacheHit,
+                    httpStatusCode: httpStatusCode
+                )
+            } else {
+                throughputOutcome = PlaybackRecentThroughputStore.shared.record(
+                    traceID: playbackTraceID,
+                    bytes: task.countOfBytesReceived,
+                    seconds: measurementSeconds,
+                    backpressureSeconds: backpressureSeconds,
+                    now: now,
+                    isServerRendition: false
+                )
+            }
+        } else {
+            throughputOutcome = .rejected(reason: "missingTiming")
         }
         func milliseconds(_ start: Date?, _ end: Date?) -> String {
             guard let start, let end else { return "-" }
@@ -6017,6 +6382,8 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
                     : preparedWindow ? "ineligiblePreparedResponse" : isHLSSegment ? "fetchToResponseEnd" : "responseBody",
                 "adaptiveTransferMs": upstreamIsNetworkLibraryBridge || preparedWindow ? "unknown"
                     : measurementSeconds.map { String(Int($0 * 1_000)) } ?? "unknown",
+                "httpResourceFetchType": fetchTypeLabel,
+                "throughputOutcome": throughputOutcome.diagnosticLabel,
                 "target": DiagnosticLogStore.redactedURL(upstreamURL),
                 "dnsMs": milliseconds(
                     transaction.domainLookupStartDate,
@@ -6522,7 +6889,8 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
             allowsSelfSignedCertificates,
             let credential = CertificatePinStore.shared.credential(
                 for: challenge,
-                expectedHost: upstreamURL.host
+                expectedHost: upstreamURL.host,
+                context: TLSPinDiagnosticsContext(stage: "authenticatedMediaProxy", targetURL: upstreamURL)
             )
         else {
             let shouldReject = allowsSelfSignedCertificates
@@ -6643,10 +7011,17 @@ private struct LocalFilePreview: Identifiable {
 final class FilePreviewTrustDelegate: NSObject, URLSessionDelegate {
     let trustedHost: String?
     let allowsSelfSignedCertificates: Bool
+    let stage: String
+    let requestID: String?
+    let targetURL: URL?
 
-    init(trustedHost: String?, allowsSelfSignedCertificates: Bool) {
+    init(trustedHost: String?, allowsSelfSignedCertificates: Bool,
+         stage: String = "filePreview", requestID: String? = nil, targetURL: URL? = nil) {
         self.trustedHost = trustedHost
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
+        self.stage = stage
+        self.requestID = requestID
+        self.targetURL = targetURL
     }
 
     func urlSession(
@@ -6665,7 +7040,8 @@ final class FilePreviewTrustDelegate: NSObject, URLSessionDelegate {
             allowsSelfSignedCertificates,
             let credential = CertificatePinStore.shared.credential(
                 for: challenge,
-                expectedHost: trustedHost
+                expectedHost: trustedHost,
+                context: TLSPinDiagnosticsContext(stage: stage, requestID: requestID, targetURL: targetURL)
             )
         else {
             let shouldReject = allowsSelfSignedCertificates
@@ -6777,7 +7153,7 @@ private struct LocalFilePreviewScreen: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button("action.done") {
+                        MediaNavigationActionButton(Text("action.done")) {
                             dismiss()
                         }
                     }
@@ -6830,12 +7206,12 @@ private struct NetworkDetailView: View {
     var body: some View {
         List {
             Section {
-                LabeledContent("devices.network.address", value: baseURL?.absoluteString ?? "-")
-                LabeledContent("devices.network.protocol", value: baseURL?.scheme?.uppercased() ?? "-")
-                LabeledContent("devices.network.scope") {
+                NastartIconValueRow("devices.network.address", symbol: "link", value: baseURL?.absoluteString ?? "-")
+                NastartIconValueRow("devices.network.protocol", symbol: "lock.shield", value: baseURL?.scheme?.uppercased() ?? "-")
+                NastartIconValueRow("devices.network.scope", symbol: "globe") {
                     Text(LocalizedStringKey(networkScopeKey))
                 }
-                LabeledContent("devices.network.actual_route") {
+                NastartIconValueRow("devices.network.actual_route", symbol: "point.topleft.down.to.point.bottomright.curvepath") {
                     Text(LocalizedStringKey(actualRoute?.titleKey ?? "status.unknown"))
                 }
             } header: {
@@ -6843,16 +7219,16 @@ private struct NetworkDetailView: View {
             }.nastartListSection()
 
             Section {
-                LabeledContent("devices.network.primary_domain", value: endpointSummary(endpoints?.primaryDomain))
-                LabeledContent("devices.network.lan_address", value: endpointSummary(endpoints?.lanAddress))
-                LabeledContent("devices.network.public_address", value: endpointSummary(endpoints?.publicAddress))
+                NastartIconValueRow("devices.network.primary_domain", symbol: "network", value: endpointSummary(endpoints?.primaryDomain))
+                NastartIconValueRow("devices.network.lan_address", symbol: "wifi", value: endpointSummary(endpoints?.lanAddress))
+                NastartIconValueRow("devices.network.public_address", symbol: "antenna.radiowaves.left.and.right", value: endpointSummary(endpoints?.publicAddress))
             } header: {
                 Text("devices.network.endpoints")
             }.nastartListSection()
 
             Section {
-                LabeledContent("devices.network.online_count", value: "\(reachableEntries.count)")
-                LabeledContent("devices.network.proxy_count", value: "\(reverseProxyCount)")
+                NastartIconValueRow("devices.network.online_count", symbol: "checkmark.circle", value: "\(reachableEntries.count)")
+                NastartIconValueRow("devices.network.proxy_count", symbol: "arrow.triangle.branch", value: "\(reverseProxyCount)")
             } header: {
                 Text("devices.network.summary")
             }.nastartListSection()
@@ -6860,7 +7236,7 @@ private struct NetworkDetailView: View {
             Section {
                 if reachableEntries.isEmpty {
                     Text("devices.network.entries.empty")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 } else {
                     ForEach(reachableEntries) { service in
                         VStack(alignment: .leading, spacing: 6) {
@@ -6870,11 +7246,11 @@ private struct NetworkDetailView: View {
                                 Spacer()
                                 Text(LocalizedStringKey(service.sourceTitleKey))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
                             Text(endpointSummary(service.preferredEndpoint(for: baseURL)))
                                 .font(.footnote.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -6885,9 +7261,9 @@ private struct NetworkDetailView: View {
                 Text("devices.network.available_entries")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("devices.resource.network")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var reachableEntries: [LaunchpadService] {
@@ -6928,6 +7304,14 @@ private struct NetworkDetailView: View {
     }
 }
 
+private func certificateTrustText(_ certificate: NASCertificateInfo?) -> String {
+    guard let certificate else { return "-" }
+    return NSLocalizedString(
+        certificate.usesCustomTrust ? "devices.cert.trust.custom" : "devices.cert.trust.system",
+        comment: ""
+    )
+}
+
 private struct CertificateSecurityView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
@@ -6941,17 +7325,17 @@ private struct CertificateSecurityView: View {
     var body: some View {
         List {
             Section {
-                LabeledContent("devices.detail.certificate", value: certificateDaysText(device.certificateDaysRemaining))
-                LabeledContent("devices.cert.domain", value: device.certificate?.subject ?? "-")
-                LabeledContent("devices.cert.issuer", value: device.certificate?.issuer ?? "-")
-                LabeledContent("devices.cert.trust", value: certificateTrustText(device.certificate))
+                NastartIconValueRow("devices.detail.certificate", symbol: "checkmark.seal", value: certificateDaysText(device.certificateDaysRemaining))
+                NastartIconValueRow("devices.cert.domain", symbol: "globe", value: device.certificate?.subject ?? "-")
+                NastartIconValueRow("devices.cert.issuer", symbol: "building.columns", value: device.certificate?.issuer ?? "-")
+                NastartIconValueRow("devices.cert.trust", symbol: "lock.shield", value: certificateTrustText(device.certificate))
                 if let validFrom = device.certificate?.validFrom {
-                    LabeledContent("devices.cert.valid_from") {
+                    NastartIconValueRow("devices.cert.valid_from", symbol: "calendar") {
                         Text(validFrom, style: .date)
                     }
                 }
                 if let validUntil = device.certificate?.validUntil {
-                    LabeledContent("devices.cert.valid_until") {
+                    NastartIconValueRow("devices.cert.valid_until", symbol: "calendar.badge.clock") {
                         Text(validUntil, style: .date)
                     }
                 }
@@ -6960,22 +7344,23 @@ private struct CertificateSecurityView: View {
             }.nastartListSection()
 
             Section {
-                LabeledContent("devices.security.ssh", value: sshStatusText(device.sshStatus))
+                NastartIconValueRow("devices.security.ssh", symbol: "terminal", value: sshStatusText(device.sshStatus))
             } footer: {
                 Text("devices.security.ssh.footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
 
             Section {
                 NavigationLink {
                     ReminderCreateView(defaultKind: .certificate)
                 } label: {
-                    Label("devices.cert.create_task", systemImage: "bell.badge")
+                    NastartIconRowLabel("devices.cert.create_task", symbol: "bell.badge")
                 }
                 Button {
                     checkNow()
                 } label: {
                     HStack {
-                        Text("devices.cert.check_now")
+                        NastartIconRowLabel("devices.cert.check_now", symbol: "arrow.clockwise")
                         Spacer()
                         if isChecking {
                             ProgressView()
@@ -6987,9 +7372,7 @@ private struct CertificateSecurityView: View {
                 Text("devices.cert.actions")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .padding(.top, -12)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("devices.maintenance.certificate")
         .navigationBarTitleDisplayMode(.inline)
         .alert(
@@ -7018,49 +7401,128 @@ private struct CertificateSecurityView: View {
 private struct AgentStatusView: View {
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @EnvironmentObject private var dataStore: AppDataStore
+    @State private var isCheckingAgent = false
+
+    private var pairedHealth: AgentHealthSnapshot? {
+        guard let connection = connectionStore.agentConnection,
+              let health = dataStore.agentHealth,
+              health.agentID == connection.agentID else {
+            return nil
+        }
+        return health
+    }
+
+    private func statusDisplayKey(at now: Date) -> String {
+        AgentMonitoringPresentation.statusKey(
+            isPaired: connectionStore.usesAgent,
+            health: pairedHealth,
+            at: now
+        )
+    }
+
+    private func statusMessageKey(at now: Date) -> String {
+        guard connectionStore.usesAgent else { return "devices.agent.state.not_configured" }
+        switch pairedHealth?.state(at: now) {
+        case .connected:
+            return "devices.agent.connected"
+        case .stale:
+            return "devices.agent.state.stale"
+        case .failed:
+            return "devices.agent.state.failed"
+        case nil:
+            return "devices.agent.state.awaiting"
+        }
+    }
+
+    private func statusColor(at now: Date) -> Color {
+        guard connectionStore.usesAgent else { return .secondary }
+        switch pairedHealth?.state(at: now) {
+        case .connected: return .green
+        case .stale: return .orange
+        case .failed: return .red
+        case nil: return .secondary
+        }
+    }
 
     var body: some View {
-        List {
-            Section {
-                LabeledContent(
-                    "devices.agent.mode",
-                    value: NSLocalizedString(connectionStore.usesAgent ? "state.connected" : "state.not_connected", comment: "")
-                )
-                LabeledContent(
-                    "devices.security.ssh",
-                    value: sshStatusText(dataStore.device.sshStatus)
-                )
-            }.nastartListSection()
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = context.date
+            List {
+                Section {
+                    NastartIconValueRow(
+                        "devices.agent.mode",
+                        symbol: "antenna.radiowaves.left.and.right",
+                        value: NSLocalizedString(statusDisplayKey(at: now), comment: "")
+                    )
+                    if let seenAt = pairedHealth?.lastSeenAt {
+                        NastartIconValueRow("devices.agent.last_seen", symbol: "clock") {
+                            Text(seenAt, style: .time)
+                        }
+                    }
+                    NastartIconValueRow(
+                        "devices.security.ssh",
+                        symbol: "terminal",
+                        value: sshStatusText(dataStore.device.sshStatus)
+                    )
+                }.nastartListSection()
 
-            Section {
-                NavigationLink {
-                    AgentSetupGuideView()
-                } label: {
-                    Label("devices.agent.ssh.desktop", systemImage: "desktopcomputer")
-                }
-            } header: {
-                Text("devices.agent.setup_paths")
-            } footer: {
-                Text("devices.agent.ssh.footer")
-            }.nastartListSection()
+                Section {
+                    NavigationLink {
+                        AgentSetupGuideView()
+                    } label: {
+                        NastartIconRowLabel(
+                            connectionStore.usesAgent ? "devices.agent.ssh.desktop" : "agent.action.pair",
+                            symbol: "desktopcomputer"
+                        )
+                    }
+                    if connectionStore.usesAgent {
+                        Button {
+                            guard !isCheckingAgent else { return }
+                            isCheckingAgent = true
+                            Task {
+                                defer { isCheckingAgent = false }
+                                await dataStore.refreshAgentStatusOrSnapshot(using: connectionStore, force: true)
+                            }
+                        } label: {
+                            HStack {
+                                NastartIconRowLabel("devices.agent.refresh", symbol: "arrow.clockwise")
+                                Spacer()
+                                if isCheckingAgent { ProgressView() }
+                            }
+                        }
+                        .disabled(isCheckingAgent)
+                    }
+                } header: {
+                    Text("devices.agent.setup_paths")
+                } footer: {
+                    Text("devices.agent.ssh.footer")
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }.nastartListSection()
 
-            Section {
-                Label {
-                    Text(LocalizedStringKey(
-                        connectionStore.usesAgent
-                            ? "devices.agent.connected"
-                            : "devices.agent.not_connected"
-                    ))
-                } icon: {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                }
-                    .foregroundStyle(connectionStore.usesAgent ? .green : .secondary)
-            }.nastartListSection()
+                Section {
+                    HStack(alignment: .top, spacing: 12) {
+                        NastartRowIcon(symbol: "antenna.radiowaves.left.and.right", color: statusColor(at: now))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(LocalizedStringKey(statusMessageKey(at: now)))
+                            if !connectionStore.usesAgent {
+                                Text("tasks.watch.agent.detail_unpaired")
+                                    .font(.caption)
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                            } else if pairedHealth?.state(at: now) == .failed,
+                                      let reasonKey = pairedHealth?.failureReasonKey {
+                                Text(LocalizedStringKey(reasonKey))
+                                    .font(.caption)
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                            }
+                        }
+                    }
+                    .foregroundStyle(statusColor(at: now))
+                }.nastartListSection()
+            }
+            .nastartInlineStackedPageList()
+            .navigationTitle("devices.maintenance.agent")
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.maintenance.agent")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

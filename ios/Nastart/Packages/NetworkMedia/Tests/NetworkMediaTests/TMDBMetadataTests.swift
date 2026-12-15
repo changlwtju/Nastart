@@ -1,4 +1,5 @@
 import XCTest
+import Security
 @testable import NetworkMedia
 
 private final class FakeTMDB: TMDBTransport, @unchecked Sendable {
@@ -19,6 +20,8 @@ private final class FakeTMDB: TMDBTransport, @unchecked Sendable {
            lock.withLock({ routes[key + "#" + language] != nil }) { key += "#" + language }
         if let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "query" })?.value,
            lock.withLock({ routes[key + "?" + query] != nil }) { key += "?" + query }
+        if let languages = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "include_image_language" })?.value,
+           lock.withLock({ routes[key + "#" + languages] != nil }) { key += "#" + languages }
         let (status, body) = lock.withLock { () -> (Int, String) in
             captured.append(request)
             return routes[key] ?? (404, "{}")
@@ -82,6 +85,73 @@ final class TMDBMetadataTests: XCTestCase {
         XCTAssertEqual(match?.cast, [.init(name: "周星驰", role: "阿星"), .init(name: "元秋", role: "演员")])
         XCTAssertEqual(match?.posterPath, "/abc_1.jpg"); XCTAssertNil(match?.backdropPath)
     }
+    func testMovieSearchAndDetailsKeepPosterAndBackdropIndependent() async throws {
+        let fake = FakeTMDB()
+        fake.route("/3/search/movie", #"{"results":[{"id":78,"title":"星海剧场版：远航"}]}"#)
+        fake.route("/3/movie/78", #"{"title":"星海剧场版：远航","overview":"影片简介","poster_path":null,"backdrop_path":"/wide.png"}"#)
+        let titles = ["星海剧场版 远航", "星海剧场版远航", "星海剧场版：远航"]
+        let metadata = service(fake)
+        for title in titles {
+            let value = try await metadata.match(TMDBLookup(kind: .movie, title: title))
+            let match = try XCTUnwrap(value)
+            XCTAssertEqual(match.id, 78)
+            XCTAssertNil(match.posterPath)
+            XCTAssertEqual(match.backdropPath, "/wide.png")
+        }
+        let requests = fake.requests
+        XCTAssertTrue(requests.contains { $0.url?.path == "/3/search/movie" })
+        XCTAssertTrue(requests.contains { $0.url?.path == "/3/movie/78" })
+        XCTAssertFalse(requests.contains { $0.url?.path.hasSuffix("/images") == true })
+    }
+    #if DEBUG
+    func testDebugInventoryReadsNoCacheAndKeepsComparisonIndependent() async throws {
+        let fake = FakeTMDB(), trace = ArtworkTraceRecorder()
+        let lookup = TMDBLookup(kind: .movie, title: "诊断用途的合成标题")
+        fake.route("/3/search/movie", #"{"results":[]}"#)
+        fake.route("/3/movie/88", #"{"title":"合成对照","overview":"简介","poster_path":"/portrait.png"}"#)
+        fake.route("/3/movie/88/images", #"{"posters":[],"backdrops":[]}"#)
+        let service = TMDBService(directory: directory, transport: fake, trace: trace.sink, credential: { TMDBCredential(String(repeating: "f", count: 40)) })
+        let match = try await service.inspectUncachedLookup(lookup)
+        XCTAssertNil(match)
+        try await service.inspectComparisonDetail(lookup, providerID: 88)
+        try await service.inspectImageList(for: lookup, providerID: 88, includeNeutral: false)
+        let afterComparison = try await service.inspectUncachedLookup(lookup)
+        XCTAssertNil(afterComparison)
+        XCTAssertEqual(fake.requests.compactMap { $0.url?.path }, ["/3/search/movie", "/3/movie/88", "/3/movie/88/images", "/3/search/movie"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testArtworkDiagnosticsSeparateSearchDetailsAndExplicitImageLists() async throws {
+        let fake = FakeTMDB(), trace = ArtworkTraceRecorder()
+        let key = String(repeating: "a1", count: 16)
+        let lookup = TMDBLookup(kind: .movie, title: "星海剧场版 远航")
+        fake.route("/3/search/movie", #"{"results":[{"id":78,"title":"星海剧场版：远航"}]}"#)
+        fake.route("/3/movie/78", #"{"title":"星海剧场版：远航","overview":"影片简介","poster_path":null,"backdrop_path":"/wide.png"}"#)
+        fake.route("/3/movie/78/images", #"{"posters":[{"file_path":"/portrait-fr.png","iso_639_1":"fr"}],"backdrops":[{"file_path":"/wide.png","iso_639_1":null},{"file_path":"/wide-en.jpg","iso_639_1":"en"}]}"#)
+        fake.route("/3/movie/78/images#zh,en,null", #"{"posters":[],"backdrops":[{"file_path":"/wide.png","iso_639_1":null},{"file_path":"/wide-en.jpg","iso_639_1":"en"}]}"#)
+        let metadata = TMDBService(directory: directory, transport: fake, language: "zh-CN", trace: trace.sink, credential: { TMDBCredential(key) })
+        let match = try await metadata.match(lookup)
+        let id = try XCTUnwrap(match?.id)
+        XCTAssertEqual(fake.requests.compactMap { $0.url?.path }, ["/3/search/movie", "/3/movie/78"])
+        try await metadata.inspectImageList(for: lookup, providerID: id, includeNeutral: false)
+        try await metadata.inspectImageList(for: lookup, providerID: id, includeNeutral: true)
+        XCTAssertEqual(trace.events.map { "\($0.role)|\($0.stage)|\($0.result)" }, [
+            "tmdb|search|http-200", "tmdb|search|count=1 selected=true", "tmdb|details|http-200",
+            "tmdb-poster|details|absent", "tmdb-backdrop|details|usable",
+            "tmdb|images-unfiltered|http-200", "tmdb-poster|images-unfiltered|count=1 usable=1 neutral=0",
+            "tmdb-backdrop|images-unfiltered|count=2 usable=2 neutral=1",
+            "tmdb|images-selected-languages|http-200", "tmdb-poster|images-selected-languages|count=0 usable=0 neutral=0",
+            "tmdb-backdrop|images-selected-languages|count=2 usable=2 neutral=1"
+        ])
+        fake.route("/3/movie/78/images", status: 403, "{}")
+        await assertThrows(TMDBError.unavailable) { try await metadata.inspectImageList(for: lookup, providerID: id, includeNeutral: false) }
+        XCTAssertEqual(trace.events.last?.result, "http-403")
+        XCTAssertEqual(Set(trace.events.map(\.id)).count, 1)
+        XCTAssertTrue(trace.events.allSatisfy { $0.id.count == 16 })
+        let log = String(describing: trace.events)
+        for secret in [key, lookup.title, "/wide.png", "portrait-fr", "api.tmdb.org"] { XCTAssertFalse(log.contains(secret)) }
+    }
+    #endif
     func testBearerStaysInHeaderAndV3KeyInQuery() async throws {
         let fake = FakeTMDB()
         fake.route("/3/search/movie", #"{"results":[]}"#)
@@ -198,8 +268,213 @@ final class TMDBMetadataTests: XCTestCase {
         XCTAssertEqual(filled.runtimeMinutes, 99); XCTAssertEqual(filled.studios, ["S"]); XCTAssertEqual(filled.people.first?.name, "C")
         XCTAssertNil(match.filling(nil, displayTitle: "O").originalTitle, "no repeat of the displayed title")
     }
+    func testDecodesAndFillsActorAndDirectorProfilePaths() async throws {
+        let fake = FakeTMDB()
+        fake.route("/3/search/movie", #"{"results":[{"id":55,"title":"变形金刚2","release_date":"2009-06-24"}]}"#)
+        fake.route("/3/movie/55", #"""
+        {"title":"变形金刚2","credits":{
+            "cast":[
+                {"name":"Shia LaBeouf","character":"Sam Witwicky","profile_path":"/sam.jpg"},
+                {"name":"Megan Fox","character":"Mikaela","profile_path":"/megan.jpg"}
+            ],
+            "crew":[
+                {"name":"Michael Bay","job":"Director","profile_path":"/bay.jpg"}
+            ]
+        }}
+        """#)
+        let service = service(fake)
+        let match = try await service.match(.init(kind: .movie, title: "变形金刚2", year: 2009))
+        XCTAssertEqual(match?.cast.first?.profilePath, "/sam.jpg")
+        XCTAssertEqual(match?.directorProfiles?["michael bay"], "/bay.jpg")
+
+        var nfoLocal = LocalMediaDetails()
+        nfoLocal.directors = ["Michael Bay"]
+        nfoLocal.people = [.init(name: "Shia LaBeouf", role: "Sam")]
+        let enriched = match?.filling(nfoLocal, displayTitle: "变形金刚2")
+        let display = enriched?.displayPeople ?? []
+        XCTAssertEqual(display.first(where: { $0.name == "Michael Bay" })?.profilePath, "/bay.jpg")
+        XCTAssertEqual(display.first(where: { $0.name == "Shia LaBeouf" })?.profilePath, "/sam.jpg")
+    }
     private func assertThrows(_ expected: TMDBError, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> Void) async {
         do { try await body(); XCTFail("did not throw", file: file, line: line) }
         catch { XCTAssertEqual(error as? TMDBError, expected, file: file, line: line) }
     }
+}
+
+private final class InMemoryKeychainBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (data: Data, accessible: String)] = [:]
+    var updateCalls = 0
+    var addCalls = 0
+    var deleteCalls = 0
+    var queuedUpdateStatuses: [OSStatus] = []
+    var nextAddStatus: OSStatus?
+
+    private func entryKey(_ query: [String: Any]) -> String {
+        let service = query[kSecAttrService as String] as? String ?? ""
+        let account = query[kSecAttrAccount as String] as? String ?? ""
+        let sync = (query[kSecAttrSynchronizable as String] as? Bool) ?? false
+        return "\(service)|\(account)|\(sync)"
+    }
+
+    var backend: TMDBCredentialVault.KeychainBackend {
+        TMDBCredentialVault.KeychainBackend(
+            copyMatching: { [self] query in
+                lock.withLock {
+                    guard let entry = entries[entryKey(query)] else {
+                        return (errSecItemNotFound, nil)
+                    }
+                    return (errSecSuccess, entry.data)
+                }
+            },
+            update: { [self] query, attributes in
+                lock.withLock {
+                    updateCalls += 1
+                    if !queuedUpdateStatuses.isEmpty {
+                        return queuedUpdateStatuses.removeFirst()
+                    }
+                    let key = entryKey(query)
+                    guard var existing = entries[key] else {
+                        return errSecItemNotFound
+                    }
+                    if let data = attributes[kSecValueData as String] as? Data {
+                        existing.data = data
+                    }
+                    if let accessible = attributes[kSecAttrAccessible as String] as? String {
+                        existing.accessible = accessible
+                    }
+                    entries[key] = existing
+                    return errSecSuccess
+                }
+            },
+            add: { [self] attributes in
+                lock.withLock {
+                    addCalls += 1
+                    if let forced = nextAddStatus {
+                        nextAddStatus = nil
+                        return forced
+                    }
+                    let key = entryKey(attributes)
+                    guard entries[key] == nil else {
+                        return errSecDuplicateItem
+                    }
+                    guard let data = attributes[kSecValueData as String] as? Data else {
+                        return errSecParam
+                    }
+                    let accessible = attributes[kSecAttrAccessible as String] as? String ?? ""
+                    entries[key] = (data, accessible)
+                    return errSecSuccess
+                }
+            },
+            delete: { [self] query in
+                lock.withLock {
+                    deleteCalls += 1
+                    let removed = entries.removeValue(forKey: entryKey(query))
+                    return removed == nil ? errSecItemNotFound : errSecSuccess
+                }
+            }
+        )
+    }
+}
+
+final class TMDBCredentialVaultTests: XCTestCase {
+    func testFirstSaveReplaceFailurePreservesOldKeyAndExplicitDelete() throws {
+        let keychain = InMemoryKeychainBox()
+        let store = TMDBCredentialVault.Store(
+            service: "tests.tmdb.\(UUID().uuidString)",
+            account: "api-credential",
+            backend: keychain.backend
+        )
+        let firstKey = try XCTUnwrap(TMDBCredential(String(repeating: "a1", count: 16)))
+        let secondKey = try XCTUnwrap(TMDBCredential(String(repeating: "b2", count: 16)))
+        let failedKey = try XCTUnwrap(TMDBCredential(String(repeating: "c3", count: 16)))
+
+        XCTAssertNil(store.load())
+
+        // 1. First save writes when item is absent without deleting.
+        try store.save(firstKey)
+        XCTAssertEqual(store.load()?.value, firstKey.value)
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(keychain.addCalls, 1)
+
+        // 2. Replace updates existing item in place without calling delete.
+        try store.save(secondKey)
+        XCTAssertEqual(store.load()?.value, secondKey.value)
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(keychain.addCalls, 1)
+
+        // 3. Failed replace must throw localStore and keep the previous credential intact.
+        keychain.queuedUpdateStatuses = [errSecInteractionNotAllowed]
+        XCTAssertThrowsError(try store.save(failedKey)) { error in
+            XCTAssertEqual(error as? NetworkMediaError, .localStore)
+        }
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(store.load()?.value, secondKey.value)
+
+        // 4. Simulated concurrent insert race + retry update failure still keeps existing credential.
+        keychain.queuedUpdateStatuses = [errSecItemNotFound, errSecIO]
+        keychain.nextAddStatus = errSecDuplicateItem
+        XCTAssertThrowsError(try store.save(failedKey)) { error in
+            XCTAssertEqual(error as? NetworkMediaError, .localStore)
+        }
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertEqual(store.load()?.value, secondKey.value)
+
+        // 5. Explicit remove deletes the stored credential.
+        store.remove()
+        XCTAssertEqual(keychain.deleteCalls, 1)
+        XCTAssertNil(store.load())
+    }
+
+    func testInitialSaveFailureLeavesVaultEmpty() throws {
+        let keychain = InMemoryKeychainBox()
+        keychain.nextAddStatus = errSecIO
+        let store = TMDBCredentialVault.Store(
+            service: "tests.tmdb.\(UUID().uuidString)",
+            account: "api-credential",
+            backend: keychain.backend
+        )
+        let dummyKey = try XCTUnwrap(TMDBCredential(String(repeating: "d4", count: 16)))
+
+        XCTAssertThrowsError(try store.save(dummyKey)) { error in
+            XCTAssertEqual(error as? NetworkMediaError, .localStore)
+        }
+        XCTAssertEqual(keychain.deleteCalls, 0)
+        XCTAssertNil(store.load())
+    }
+
+    #if os(iOS) || os(tvOS)
+    func testLiveKeychainFirstSaveReplaceAndExplicitRemove() throws {
+        let service = "tests.tmdb.live.\(UUID().uuidString)"
+        var probe: CFTypeRef?
+        let probeStatus = SecItemCopyMatching([
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "api-credential",
+            kSecAttrSynchronizable as String: false
+        ] as CFDictionary, &probe)
+        try XCTSkipIf(probeStatus == errSecMissingEntitlement, "Requires host app keychain entitlement")
+
+        let store = TMDBCredentialVault.Store(
+            service: service,
+            account: "api-credential",
+            backend: .live
+        )
+        defer { store.remove() }
+        store.remove()
+
+        let firstKey = try XCTUnwrap(TMDBCredential(String(repeating: "e5", count: 16)))
+        let replacedKey = try XCTUnwrap(TMDBCredential(String(repeating: "f6", count: 16)))
+
+        XCTAssertNil(store.load())
+        try store.save(firstKey)
+        XCTAssertEqual(store.load()?.value, firstKey.value)
+
+        try store.save(replacedKey)
+        XCTAssertEqual(store.load()?.value, replacedKey.value)
+
+        store.remove()
+        XCTAssertNil(store.load())
+    }
+    #endif
 }

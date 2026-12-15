@@ -24,7 +24,59 @@ public final class MEPlayerItem: Sendable {
     private var openOperation: BlockOperation?
     private var readOperation: BlockOperation?
     private var closeOperation: BlockOperation?
-    private var seekingCompletionHandler: ((Bool) -> Void)?
+    // Immutable across the seek and demux queues. The legacy MediaPlayback
+    // completion is always called on the main queue.
+    private struct SeekRequest: @unchecked Sendable {
+        let id: UUID
+        let time: TimeInterval
+        let pausedTimestampPreview: Bool
+        let subtitlePrerollReady: (@MainActor @Sendable () -> Void)?
+        let playingAudioTrackID: Int32?
+        let completion: (Bool) -> Void
+        var diagnosticGeneration: Int?
+    }
+    private let seekLock = NSLock()
+    private var pendingSeek: SeekRequest?
+    private var seekGeneration: UInt64 = 0
+    private struct AudioSwitchRecovery {
+        let id: UUID
+        let track: Int32
+        let target: TimeInterval
+        var waiting = true
+    }
+    private var audioSwitchRecovery: AudioSwitchRecovery?
+    private var audioClockRunning = false
+    private var audioClockEpoch = 0
+    // Owned by the demux read operation, including cancellation on the next seek.
+    private var activeSubtitlePreroll: (time: TimeInterval, ready: @MainActor @Sendable () -> Void)?
+    #if DEBUG
+    // The read thread owns the packet window. The seek lock protects output observations.
+    private struct SeekReadWindow {
+        let id: String
+        let target: TimeInterval
+        var packets = 0
+        var firstByte: Int64?
+        var lastByte: Int64?
+        var firstVideoSeen = false
+        var lastTime: TimeInterval?
+    }
+    private var seekReadWindow: SeekReadWindow?
+    private var currentReadSeekID: String?
+    private var currentReadSeekGeneration: Int?
+    private var awaitingAudioSwitchVideoKey = false
+    private struct SeekOutputDiagnostic {
+        let id: String
+        let generation: String
+        let target: TimeInterval
+        let audioTrack: Int32?
+        var loggedAudioPacket = false
+        var loggedPlayable = false
+        var bufferBlocker: String?
+        var loggedPull = false
+        var loggedPCM = false
+    }
+    private var seekOutputDiagnostic: SeekOutputDiagnostic?
+    #endif
     // 没有音频数据可以渲染
     private var isAudioStalled = true
     private var audioClock = KSClock()
@@ -42,13 +94,14 @@ public final class MEPlayerItem: Sendable {
     private var hasDisplayedVideoFrame = false
     private var readPacketLogCount = 0
     private var seekByBytes = false
+    private var didReportFirstAudioPCM = false
     private var lastVideoDisplayTime = CACurrentMediaTime()
     public private(set) var chapters: [Chapter] = []
     public var currentPlaybackTime: TimeInterval {
-        state == .seeking ? seekTime : (mainClock().time - startTime).seconds
+        if state == .seeking, let target = seekLock.withLock({ pendingSeek?.time }) { return target }
+        return (mainClock().time - startTime).seconds
     }
 
-    private var seekTime = TimeInterval(0)
     private var startTime = CMTime.zero
     public private(set) var duration: TimeInterval = 0
     public private(set) var fileSize: Double = 0
@@ -256,7 +309,7 @@ extension MEPlayerItem {
         if result == AVError.eof.code {
             NSLog("KSPlayer: avformat_open_input eof code=\(result)")
             state = .finished
-            delegate?.sourceDidFinished()
+            delegate?.sourceDidFinished(generation: seekLock.withLock { seekGeneration })
             return
         }
         guard result == 0 else {
@@ -546,9 +599,10 @@ extension MEPlayerItem {
                 condition.wait()
             }
             if state == .seeking {
-                let seekToTime = seekTime
+                guard let request = seekLock.withLock({ pendingSeek }) else { continue }
+                let seekToTime = request.time
                 let time = mainClock().time
-                var increase = Int64(seekTime + startTime.seconds - time.seconds)
+                var increase = Int64(seekToTime + startTime.seconds - time.seconds)
                 var seekFlags = options.seekFlags
                 let timeStamp: Int64
                 if seekByBytes {
@@ -581,9 +635,28 @@ extension MEPlayerItem {
                 let seekMax = accurateTimestampSeek ? timeStamp : (increase < 0 ? timeStamp - increase - 2 : Int64.max)
                 // can not seek to key frame
                 let seekStartTime = CACurrentMediaTime()
-                var result = options.prefersTimestampSeeking
-                    ? av_seek_frame(formatCtx, -1, timeStamp, AVSEEK_FLAG_BACKWARD)
-                    : avformat_seek_file(formatCtx, -1, seekMin, timeStamp, seekMax, seekFlags)
+                #if DEBUG
+                if options.seekDiagnostic != nil {
+                    let id = String(request.id.uuidString.prefix(8))
+                    options.diagnosticNativeSeek = request.diagnosticGeneration.map { ($0, id) }
+                    options.seekDiagnostic?("nativeSeekStarted", ["id": id,
+                        "generation": request.diagnosticGeneration.map(String.init) ?? "-", "target": String(seekToTime),
+                        "targetAudioTrack": request.playingAudioTrackID.map { String(Int($0)) } ?? "-"])
+                }
+                #endif
+                var result: Int32 = -1
+                var readFrom = seekToTime
+                if request.subtitlePrerollReady != nil || (request.pausedTimestampPreview && options.prefersTimestampSeeking) {
+                    readFrom = max(0, seekToTime - 5)
+                    let prerollTimestamp = Int64((readFrom + startTime.seconds) * Double(AV_TIME_BASE))
+                    result = av_seek_frame(formatCtx, -1, prerollTimestamp, AVSEEK_FLAG_BACKWARD)
+                }
+                if result < 0 {
+                    readFrom = seekToTime
+                    result = options.prefersTimestampSeeking
+                        ? av_seek_frame(formatCtx, -1, timeStamp, AVSEEK_FLAG_BACKWARD)
+                        : avformat_seek_file(formatCtx, -1, seekMin, timeStamp, seekMax, seekFlags)
+                }
 //                var result = av_seek_frame(formatCtx, -1, timeStamp, seekFlags)
                 // When seeking before the beginning of the file, and seeking fails,
                 // try again without the backwards flag to make it seek to the
@@ -598,19 +671,51 @@ extension MEPlayerItem {
                 if state == .closed {
                     break
                 }
-                if seekToTime != seekTime {
-                    continue
+                let succeeded = result >= 0
+                let finished = seekLock.withLock {
+                    // Track switches can submit the exact same paused timestamp.
+                    guard pendingSeek?.id == request.id, state == .seeking else { return false }
+                    audioSwitchRecovery = succeeded ? request.playingAudioTrackID.map {
+                        AudioSwitchRecovery(id: request.id, track: $0, target: seekToTime)
+                    } : nil
+                    #if DEBUG
+                    if options.seekDiagnostic != nil {
+                        let id = String(request.id.uuidString.prefix(8))
+                        currentReadSeekID = result >= 0 ? id : nil
+                        currentReadSeekGeneration = result >= 0 ? request.diagnosticGeneration : nil
+                        awaitingAudioSwitchVideoKey = result >= 0 && request.playingAudioTrackID != nil
+                        seekReadWindow = result >= 0 ? SeekReadWindow(id: id, target: seekToTime) : nil
+                        let audioID = assetTracks.first { $0.mediaType == .audio && $0.isEnabled }?.trackID
+                        seekOutputDiagnostic = result >= 0 ? SeekOutputDiagnostic(id: id,
+                            generation: request.diagnosticGeneration.map(String.init) ?? "-",
+                            target: seekToTime, audioTrack: audioID) : nil
+                    }
+                    #endif
+                    isSeek = true
+                    activeSubtitlePreroll = succeeded ? request.subtitlePrerollReady.map { (seekToTime, $0) } : nil
+                    // The first queue flush may already have installed the
+                    // requested frame filter. Release it on failure so the
+                    // next actual packets are not discarded up to that target.
+                    allPlayerItemTracks.forEach { $0.seek(time: succeeded ? seekToTime : 0) }
+                    if succeeded {
+                        let targetTime = CMTime(seconds: seekToTime, preferredTimescale: time.timescale) + startTime
+                        audioClock.time = targetTime
+                        videoClock.time = targetTime
+                        isAudioStalled = audioTrack == nil
+                    }
+                    pendingSeek = nil
+                    state = .reading
+                    return true
                 }
-                isSeek = true
-                allPlayerItemTracks.forEach { $0.seek(time: seekToTime) }
-                // Capture this completion before returning to the UI queue.
-                // A later seek must not receive an earlier demux result.
-                let completion = seekingCompletionHandler
-                seekingCompletionHandler = nil
-                DispatchQueue.main.async { completion?(result >= 0) }
-                audioClock.time = CMTime(seconds: seekToTime, preferredTimescale: time.timescale) + startTime
-                videoClock.time = CMTime(seconds: seekToTime, preferredTimescale: time.timescale) + startTime
-                state = .reading
+                if finished {
+                    #if DEBUG
+                    options.seekDiagnostic?("demuxSeek", ["id": String(request.id.uuidString.prefix(8)),
+                        "generation": request.diagnosticGeneration.map(String.init) ?? "-", "target": String(seekToTime),
+                        "requestedReadFrom": String(readFrom), "originPTS": String(startTime.seconds),
+                        "byteAfterSeek": String(avio_tell(formatCtx?.pointee.pb)), "result": String(result)])
+                    #endif
+                    DispatchQueue.main.async { request.completion(succeeded) }
+                }
             } else if state == .reading {
                 autoreleasepool {
                     _ = reading()
@@ -662,6 +767,12 @@ extension MEPlayerItem {
             }
             if let first, first.isEnabled {
                 packet.assetTrack = first
+                if first.mediaType == .video || first.mediaType == .audio {
+                    packet.audioSwitchSeekID = seekLock.withLock { audioSwitchRecovery?.id }
+                }
+                #if DEBUG
+                recordSeekPacket(packet, track: first)
+                #endif
                 if first.mediaType == .video {
                     if options.readVideoTime == 0 {
                         options.readVideoTime = CACurrentMediaTime()
@@ -673,6 +784,20 @@ extension MEPlayerItem {
                     options.videoStartupTiming.recordWork(.videoPutPacket, start: putStart,
                         end: CACurrentMediaTime(), generation: startupGeneration)
                 } else if first.mediaType == .audio {
+                    #if DEBUG
+                    let mediaTime = packet.seconds - startTime.seconds
+                    if let delay = options.audioPacketSupplyDelayForTesting?(first.trackID, mediaTime), delay > 0 {
+                        Thread.sleep(forTimeInterval: delay)
+                    }
+                    if options.seekDiagnostic != nil, let context = seekLock.withLock({ () -> SeekOutputDiagnostic? in
+                        guard let trace = seekOutputDiagnostic, trace.audioTrack == first.trackID, !trace.loggedAudioPacket else { return nil }
+                        seekOutputDiagnostic?.loggedAudioPacket = true
+                        return trace
+                    }) {
+                        options.seekDiagnostic?("firstAudioPacket", ["id": context.id, "generation": context.generation,
+                            "track": String(first.trackID), "time": String(mediaTime), "byte": String(packet.position)])
+                    }
+                    #endif
                     if options.readAudioTime == 0 {
                         options.readAudioTime = CACurrentMediaTime()
                     }
@@ -685,18 +810,32 @@ extension MEPlayerItem {
                 } else {
                     first.subtitle?.putPacket(packet: packet)
                 }
+                if let scan = activeSubtitlePreroll, first.mediaType != .subtitle,
+                   corePacket.pointee.dts != Int64.min,
+                   (first.timebase.cmtime(for: corePacket.pointee.dts) - startTime).seconds >= scan.time + 0.25 {
+                    finishSubtitlePreroll()
+                }
             }
         } else {
             NSLog(
                 "KSPlayer: av_read_frame ended result=\(readResult) feof=\(avio_feof(formatCtx?.pointee.pb)) position=\(avio_tell(formatCtx?.pointee.pb)) state=\(state) loggedPackets=\(readPacketLogCount) videoPackets=\(videoTrack?.packetCount ?? -1) videoFrames=\(videoTrack?.frameCount ?? -1) audioPackets=\(audioTrack?.packetCount ?? -1) audioFrames=\(audioTrack?.frameCount ?? -1)"
             )
             if readResult == AVError.eof.code || avio_feof(formatCtx?.pointee.pb) > 0 {
+                #if DEBUG
+                finishSeekReadWindow(reason: "eof")
+                #endif
+                finishSubtitlePreroll()
                 if options.isLoopPlay, allPlayerItemTracks.allSatisfy({ !$0.isLoopModel }) {
                     allPlayerItemTracks.forEach { $0.isLoopModel = true }
                     _ = av_seek_frame(formatCtx, -1, startTime.value, AVSEEK_FLAG_BACKWARD)
                 } else {
-                    allPlayerItemTracks.forEach { $0.isEndOfFile = true }
-                    state = .finished
+                    seekLock.withLock {
+                        // The read can return EOF after a new seek has already
+                        // been queued. Leave that seek for the demux loop.
+                        guard state == .reading else { return }
+                        allPlayerItemTracks.forEach { $0.isEndOfFile = true }
+                        state = .finished
+                    }
                 }
             } else {
                 //                        if IS_AVERROR_INVALIDDATA(readResult)
@@ -705,6 +844,59 @@ extension MEPlayerItem {
         }
         return readResult
     }
+
+    private func finishSubtitlePreroll() {
+        guard let ready = activeSubtitlePreroll?.ready else { return }
+        activeSubtitlePreroll = nil
+        #if DEBUG
+        options.seekDiagnostic?("subtitlePrerollReady", ["id": seekLock.withLock({ seekOutputDiagnostic?.id }) ?? "-"])
+        #endif
+        DispatchQueue.main.async { ready() }
+    }
+
+    #if DEBUG
+    private func recordSeekPacket(_ packet: Packet, track: FFmpegAssetTrack) {
+        if track.mediaType != .subtitle {
+            packet.seekDiagnosticID = currentReadSeekID
+            packet.seekDiagnosticGeneration = currentReadSeekGeneration
+        }
+        if awaitingAudioSwitchVideoKey, track.mediaType == .video, packet.isKeyFrame, let id = currentReadSeekID {
+            awaitingAudioSwitchVideoKey = false
+            options.seekDiagnostic?("firstVideoKeyPacket", ["id": id,
+                "generation": currentReadSeekGeneration.map(String.init) ?? "-", "track": String(track.trackID),
+                "pts": String(packet.seconds), "time": String(packet.seconds - startTime.seconds), "byte": String(packet.position)])
+        }
+        guard var window = seekReadWindow else { return }
+        packet.seekDiagnosticID = window.id
+        window.packets += 1
+        if packet.position >= 0 {
+            if window.firstByte == nil { window.firstByte = packet.position }
+            window.lastByte = packet.position
+        }
+        let time = packet.seconds - startTime.seconds
+        window.lastTime = time
+        if track.mediaType == .subtitle || window.packets == 1 || (track.mediaType == .video && !window.firstVideoSeen) {
+            options.seekDiagnostic?(track.mediaType == .subtitle ? "subtitlePacket" : "firstPacket",
+                ["id": window.id, "generation": currentReadSeekGeneration.map(String.init) ?? "-", "media": track.mediaType.rawValue, "track": String(track.trackID),
+                "pts": String(packet.seconds), "time": String(time), "byte": String(packet.position),
+                "key": String(packet.isKeyFrame)])
+        }
+        if track.mediaType == .video { window.firstVideoSeen = true }
+        seekReadWindow = window
+        if window.packets >= 1_200 || (track.mediaType == .video && time >= window.target + 1) {
+            finishSeekReadWindow(reason: "sampleLimit")
+        }
+    }
+
+    private func finishSeekReadWindow(reason: String) {
+        guard let window = seekReadWindow else { return }
+        options.seekDiagnostic?("readWindow", ["id": window.id, "reason": reason,
+            "generation": currentReadSeekGeneration.map(String.init) ?? "-",
+            "packets": String(window.packets), "lastTime": window.lastTime.map { String($0) } ?? "-",
+            "firstByte": window.firstByte.map { String($0) } ?? "-", "lastByte": window.lastByte.map { String($0) } ?? "-"])
+        seekReadWindow = nil
+    }
+    #endif
 
     private func pause() {
         if state == .reading {
@@ -800,38 +992,115 @@ extension MEPlayerItem: MediaPlayback {
     }
 
     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, pausedTimestampPreview: false, subtitlePrerollReady: nil, completion: completion)
+    }
+
+    func seek(time: TimeInterval, pausedTimestampPreview: Bool, subtitlePrerollReady: (@MainActor @Sendable () -> Void)?,
+              playingAudioTrackID: Int32? = nil, requestID: UUID = UUID(),
+              completion: @escaping ((Bool) -> Void)) {
         // Releasing buffered 4K frames/packets can take multiple display frames.
         // Keep that work off the gesture/main thread and serialize submissions.
-        seekQueue.async { [weak self] in
-            self?.performSeek(time: time, completion: completion)
+        var request = SeekRequest(id: requestID, time: time, pausedTimestampPreview: pausedTimestampPreview,
+            subtitlePrerollReady: subtitlePrerollReady, playingAudioTrackID: playingAudioTrackID, completion: completion)
+        #if DEBUG
+        request.diagnosticGeneration = options.seekDiagnosticGeneration
+        #endif
+        let submitted = request
+        seekQueue.async { [weak self] in self?.performSeek(submitted) }
+    }
+
+    func ownsEnd(generation: UInt64) -> Bool {
+        seekLock.withLock {
+            seekGeneration == generation && pendingSeek == nil && state != .closed
         }
     }
 
-    private func performSeek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
-        if state == .reading || state == .paused {
-            seekTime = time
-            seekingCompletionHandler = completion
-            state = .seeking
-            condition.broadcast()
-            allPlayerItemTracks.forEach { $0.seek(time: time) }
-        } else if state == .finished {
-            seekTime = time
-            seekingCompletionHandler = completion
-            state = .seeking
-            read()
-        } else if state == .seeking {
-            seekTime = time
-            seekingCompletionHandler = completion
-        } else {
-            DispatchQueue.main.async { completion(false) }
+    func hasCommittedAudioSwitch(id: UUID) -> Bool {
+        seekLock.withLock { audioSwitchRecovery?.id == id && pendingSeek == nil }
+    }
+
+    private func performSeek(_ request: SeekRequest) {
+        let previous = seekLock.withLock {
+            let previous = state
+            switch previous {
+            case .reading, .paused, .finished, .seeking:
+                seekGeneration &+= 1
+                audioSwitchRecovery = nil
+                #if DEBUG
+                seekOutputDiagnostic = nil
+                #endif
+                pendingSeek = request
+                state = .seeking
+                if previous == .reading || previous == .paused {
+                    allPlayerItemTracks.forEach { $0.seek(time: request.time) }
+                }
+            default: break
+            }
+            return previous
         }
-        isAudioStalled = audioTrack == nil
+        switch previous {
+        case .reading, .paused:
+            condition.broadcast()
+        case .finished:
+            read()
+        case .seeking: break
+        default:
+            DispatchQueue.main.async { request.completion(false) }
+        }
     }
 }
 
 extension MEPlayerItem: CodecCapacityDelegate {
     func codecDidChangeCapacity() {
-        let loadingState = options.playable(capacitys: videoAudioTracks, isFirst: isFirst, isSeek: isSeek)
+        let (recovery, waitingForDemux) = seekLock.withLock { (audioSwitchRecovery, pendingSeek?.playingAudioTrackID != nil) }
+        guard !waitingForDemux else { return }
+        var loadingState = options.playable(capacitys: videoAudioTracks, isFirst: isFirst, isSeek: isSeek)
+        var recoveryReason = loadingState.isPlayable ? "steadyBuffer" : "steadyBufferPending"
+        let decoded = recovery?.waiting == true ? decodedAudioSwitchQueues(for: recovery) : nil
+        let earlyBlocker = recovery.flatMap { decoded?.blocker(at: $0.target) }
+        if let recovery, let decoded {
+            let missingOutput = decoded.missingOutput(at: recovery.target,
+                audioEnded: audioTrack.map { $0.isEndOfFile && $0.packetCount == 0 } ?? true,
+                videoEnded: videoTrack.map { $0.isEndOfFile && $0.packetCount == 0 } ?? true)
+            let ready = missingOutput == nil && (loadingState.isPlayable || earlyBlocker == nil)
+            recoveryReason = missingOutput ?? (loadingState.isPlayable ? "steadyBuffer" : earlyBlocker ?? "decodedAudioSwitchReserve")
+            if ready != loadingState.isPlayable {
+                loadingState = LoadingState(loadedTime: loadingState.loadedTime, progress: ready ? 100 : loadingState.progress,
+                    packetCount: loadingState.packetCount, frameCount: loadingState.frameCount,
+                    isEndOfFile: loadingState.isEndOfFile, isPlayable: ready,
+                    isFirst: loadingState.isFirst, isSeek: loadingState.isSeek)
+            }
+            // A concurrent seek must never consume this seek's readiness.
+            guard seekLock.withLock({
+                guard audioSwitchRecovery?.id == recovery.id, pendingSeek == nil else { return false }
+                if loadingState.isPlayable { audioSwitchRecovery?.waiting = false }
+                return true
+            }) else { return }
+        }
+        #if DEBUG
+        if options.seekDiagnostic != nil,
+           let context = seekLock.withLock({ () -> SeekOutputDiagnostic? in
+               guard let trace = seekOutputDiagnostic, !trace.loggedPlayable,
+                     trace.bufferBlocker != recoveryReason,
+                     recovery == nil || trace.id == recovery.map({ String($0.id.uuidString.prefix(8)) }),
+                     decoded != nil || (trace.loggedAudioPacket && (loadingState.isPlayable || loadingState.frameCount >= 2)) else { return nil }
+               seekOutputDiagnostic?.bufferBlocker = recoveryReason
+               seekOutputDiagnostic?.loggedPlayable = loadingState.isPlayable
+               return trace
+           }) {
+            let queues = decoded ?? decodedAudioSwitchQueues(for: nil)
+            var fields = ["id": context.id, "generation": context.generation, "reason": recoveryReason,
+                "track": context.audioTrack.map { String(Int($0)) } ?? "-", "target": String(context.target),
+                "frames": String(loadingState.frameCount), "bufferSeconds": String(loadingState.loadedTime),
+                "preferredSeconds": String(options.preferredForwardBufferDuration), "earlyBlocker": earlyBlocker ?? "-"]
+            fields.merge(queues.audio.fields(prefix: "audio", target: context.target)) { _, new in new }
+            fields.merge(queues.video.fields(prefix: "video", target: context.target)) { _, new in new }
+            fields["audioPackets"] = audioTrack.map { String($0.packetCount) }
+            fields["videoPackets"] = videoTrack.map { String($0.packetCount) }
+            let waitEvent = decoded == nil ? "bufferWaitWithDecodedFrames" : "audioSwitchBufferWait"
+            options.seekDiagnostic?(loadingState.isPlayable ? "playableAfterSeek" : waitEvent, fields)
+        }
+        #endif
         if isFirst, loadingState.isPlayable {
             recordStartupCapacity(.firstPlayable)
         }
@@ -851,12 +1120,32 @@ extension MEPlayerItem: CodecCapacityDelegate {
         }
     }
 
+    private func decodedAudioSwitchQueues(for recovery: AudioSwitchRecovery?) -> AudioSwitchDecodedQueues {
+        let origin = startTime.seconds
+        let audio = audioTrack?.outputRenderQueue.diagnosticSnapshot(limit: 256) { frame -> DecodedInterval? in
+            guard frame.numberOfSamples > 0,
+                  recovery.map({ frame.audioSwitchSeekID == $0.id && frame.decodedTrackID == $0.track }) ?? true else { return nil }
+            return DecodedInterval(start: frame.cmtime.seconds - origin,
+                duration: Double(frame.numberOfSamples) / frame.audioFormat.sampleRate)
+        }
+        let video = videoTrack?.outputRenderQueue.diagnosticSnapshot(limit: 256) { frame -> DecodedInterval? in
+            guard frame.corePixelBuffer != nil,
+                  recovery.map({ frame.audioSwitchSeekID == $0.id }) ?? true else { return nil }
+            let duration = frame.timebase.cmtime(for: frame.duration).seconds
+            return DecodedInterval(start: frame.cmtime.seconds - origin, duration: duration > 0 ? duration : 1 / Double(frame.fps))
+        }
+        return AudioSwitchDecodedQueues(
+            audio: DecodedReserve(count: audio?.count ?? 0, intervals: audio?.values.compactMap { $0 } ?? []),
+            video: DecodedReserve(count: video?.count ?? 0, intervals: video?.values.compactMap { $0 } ?? []))
+    }
+
     func codecDidFinished(track: some CapacityProtocol) {
         if track.mediaType == .audio {
             isAudioStalled = true
         }
-        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
-        if allSatisfy {
+        let generation = seekLock.withLock { seekGeneration }
+        let drained = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
+        if drained, ownsEnd(generation: generation) {
             if isFirst, !hasDisplayedVideoFrame {
                 let trackSummary = videoAudioTracks
                     .map { "\($0.mediaType.rawValue):eof=\($0.isEndOfFile),frames=\($0.frameCount),packets=\($0.packetCount)" }
@@ -866,7 +1155,7 @@ extension MEPlayerItem: CodecCapacityDelegate {
                     "FFmpeg reached EOF before first frame state=\(state) duration=\(duration) startTime=\(startTime.seconds) tracks=[\(trackSummary)] bytesRead=\(dynamicInfo.bytesRead)"
                 )
             }
-            delegate?.sourceDidFinished()
+            delegate?.sourceDidFinished(generation: generation)
             timer.fireDate = Date.distantFuture
             if options.isLoopPlay {
                 isAudioStalled = audioTrack == nil
@@ -933,18 +1222,44 @@ extension MEPlayerItem: OutputRenderSourceDelegate {
         }
     }
 
+    func setAudioClockRunning(_ running: Bool) {
+        seekLock.withLock {
+            guard audioClockRunning != running else { return }
+            audioClockRunning = running
+            audioClockEpoch &+= 1
+        }
+    }
+
     public func setAudio(time: CMTime, position: Int64) {
-//        print("[audio] setAudio: \(time.seconds)")
-        // 切换到主线程的话，那播放起来会更顺滑
+        let epoch = seekLock.withLock { audioClockRunning ? audioClockEpoch : nil }
+        // Render callbacks may already be in flight while pause or seek stops output.
+        // They must not overwrite the target clock, including after a quick resume.
         runOnMainThread {
-            self.audioClock.time = time
-            self.audioClock.position = position
+            let accepted = self.seekLock.withLock {
+                guard self.audioClockRunning, epoch == self.audioClockEpoch else { return false }
+                self.audioClock.time = time
+                self.audioClock.position = position
+                return true
+            }
+            guard !accepted else { return }
+            #if DEBUG
+            if self.options.seekDiagnostic != nil,
+               let diagnostic = self.seekLock.withLock({ self.seekOutputDiagnostic }), !diagnostic.loggedPCM,
+               abs(time.seconds - self.startTime.seconds - diagnostic.target) > 0.5 {
+                self.options.seekDiagnostic?("audioClockDropped", ["id": diagnostic.id,
+                    "time": String(time.seconds - self.startTime.seconds), "target": String(diagnostic.target)])
+            }
+            #endif
         }
     }
 
     public func getVideoOutputRender(force: Bool) -> VideoVTBFrame? {
         guard let videoTrack else {
             return nil
+        }
+        let recoveryID = seekLock.withLock { audioSwitchRecovery?.id }
+        if let recoveryID {
+            while videoTrack.getOutputRender(where: { frame, _ in frame.audioSwitchSeekID != recoveryID }) != nil {}
         }
         var type: ClockProcessType = force ? .next : .remain
         let predicate: ((VideoVTBFrame, Int) -> Bool)? = force ? nil : { [weak self] frame, count -> Bool in
@@ -1006,8 +1321,54 @@ extension MEPlayerItem: OutputRenderSourceDelegate {
             tracks: tracks, generation: startup.generation)
     }
 
+    private func getCurrentAudioFrame() -> AudioFrame? {
+        while let frame = audioTrack?.getOutputRender(where: nil) {
+            let current = seekLock.withLock {
+                if pendingSeek?.playingAudioTrackID != nil { return false }
+                guard let recovery = audioSwitchRecovery else { return true }
+                return frame.audioSwitchSeekID == recovery.id && frame.decodedTrackID == recovery.track
+            }
+            if current { return frame }
+        }
+        return nil
+    }
+
     public func getAudioOutputRender() -> AudioFrame? {
-        if let frame = audioTrack?.getOutputRender(where: nil) {
+        let frame = getCurrentAudioFrame()
+        #if DEBUG
+        if options.seekDiagnostic != nil, let context = seekLock.withLock({ () -> SeekOutputDiagnostic? in
+            guard let trace = seekOutputDiagnostic, !trace.loggedPull else { return nil }
+            seekOutputDiagnostic?.loggedPull = true
+            return trace
+        }) {
+            options.seekDiagnostic?("audioOutputPull", ["id": context.id, "generation": context.generation,
+                "frameTrack": frame?.decodedTrackID.map { String(Int($0)) } ?? "-"])
+        }
+        #endif
+        if let frame {
+            if frame.numberOfSamples > 0 {
+                let firstPCMCallback: ((TimeInterval) -> Void)? = seekLock.withLock {
+                    guard !didReportFirstAudioPCM else { return nil }
+                    didReportFirstAudioPCM = true
+                    return options.audioFirstPCMRendered
+                }
+                if let firstPCMCallback {
+                    firstPCMCallback(CACurrentMediaTime())
+                }
+            }
+            #if DEBUG
+            if let id = frame.decodedTrackID, frame.numberOfSamples > 0 {
+                options.audioPCMDequeued?(id, (frame.cmtime - startTime).seconds, CACurrentMediaTime())
+                if options.seekDiagnostic != nil, let context = seekLock.withLock({ () -> SeekOutputDiagnostic? in
+                    guard let state = seekOutputDiagnostic, !state.loggedPCM, state.audioTrack == id else { return nil }
+                    seekOutputDiagnostic?.loggedPCM = true
+                    return state
+                }) {
+                    options.seekDiagnostic?("firstPCMDequeued", ["id": context.id, "generation": context.generation, "track": String(id),
+                        "pts": String((frame.cmtime - startTime).seconds)])
+                }
+            }
+            #endif
             SubtitleModel.audioRecognizes.first {
                 $0.isEnabled
             }?.append(frame: frame)
@@ -1015,6 +1376,70 @@ extension MEPlayerItem: OutputRenderSourceDelegate {
         } else {
             return nil
         }
+    }
+}
+
+struct DecodedInterval {
+    let start: TimeInterval
+    let end: TimeInterval
+
+    init?(start: TimeInterval, duration: TimeInterval) {
+        guard start.isFinite, duration.isFinite, duration > 0 else { return nil }
+        self.start = start
+        end = start + duration
+    }
+}
+
+struct DecodedReserve {
+    let count: Int
+    let intervals: [DecodedInterval]
+
+    func contiguous(at target: TimeInterval) -> (start: TimeInterval, end: TimeInterval)? {
+        // Ignore pre-target frames, allow rounding across adjacent timestamps.
+        let tolerance = 0.006
+        guard let index = intervals.firstIndex(where: { $0.end > target }) else { return nil }
+        let start = intervals[index].start
+        var end = intervals[index].end
+        for frame in intervals.dropFirst(index + 1) {
+            guard frame.start <= end + tolerance else { break }
+            end = max(end, frame.end)
+        }
+        return (start, end)
+    }
+
+    #if DEBUG
+    func fields(prefix: String, target: TimeInterval) -> [String: String] {
+        let interval = contiguous(at: target)
+        return ["\(prefix)Queued": String(count), "\(prefix)MatchedFrames": String(intervals.count),
+            "\(prefix)StartPTS": interval.map { String($0.start) } ?? "-",
+            "\(prefix)EndPTS": interval.map { String($0.end) } ?? "-",
+            "\(prefix)StartDelta": interval.map { String($0.start - target) } ?? "-",
+            "\(prefix)CoversTarget": String(interval.map { $0.start <= target && target < $0.end } ?? false),
+            "\(prefix)DecodedSeconds": interval.map { String(max(0, $0.end - max(target, $0.start))) } ?? "0"]
+    }
+    #endif
+}
+
+struct AudioSwitchDecodedQueues {
+    let audio: DecodedReserve
+    let video: DecodedReserve
+
+    func missingOutput(at target: TimeInterval, audioEnded: Bool, videoEnded: Bool) -> String? {
+        if !audioEnded, audio.contiguous(at: target) == nil { return "newAudioMissing" }
+        if !videoEnded, video.contiguous(at: target) == nil { return "presentableVideoMissing" }
+        return nil
+    }
+
+    func blocker(at target: TimeInterval) -> String? {
+        let minimumReserve = 0.25
+        guard let a = audio.contiguous(at: target) else { return "newAudioMissing" }
+        guard let v = video.contiguous(at: target) else { return "presentableVideoMissing" }
+        guard v.start - target <= minimumReserve else { return "videoStartsAfterTargetWindow" }
+        guard a.start - target <= minimumReserve else { return "audioStartsAfterTargetWindow" }
+        let alignedStart = max(target, a.start, v.start)
+        if a.end - max(target, a.start) < minimumReserve || a.end <= alignedStart { return "newAudioDecodedReserve" }
+        if v.end - max(target, v.start) < minimumReserve || v.end <= alignedStart { return "videoDecodedReserve" }
+        return nil
     }
 }
 

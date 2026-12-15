@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C01205050000000000000001 /* OfflineMediaUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01205050000000000000002 /* OfflineMediaUITests.swift */; };
+		E11226000000000000000102 /* EmbyLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11226000000000000000202 /* EmbyLibraryView.swift */; };
+		E11226000000000000000101 /* EmbyLibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11226000000000000000201 /* EmbyLibraryStore.swift */; };
+		AD1130000000000000000101 /* NavidromeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1130000000000000000201 /* NavidromeStore.swift */; };
+		AD1130000000000000000102 /* NavidromeLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1130000000000000000202 /* NavidromeLibraryView.swift */; };
+		AD1130000000000000000103 /* PlexStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1130000000000000000203 /* PlexStore.swift */; };
+		AD1130000000000000000104 /* PlexLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1130000000000000000204 /* PlexLibraryView.swift */; };
         1288C82C18B921AD931082AC /* PlaybackKSOptionsPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AC15821D124878CE6128AC8; };
         992741065E3781297B79510C /* LocalPlaybackResumeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AAA36221FB7E286554FEDC0; };
 		C02610260000000000000003 /* NetworkMedia in Frameworks */ = {isa = PBXBuildFile; productRef = C02610260000000000000002 /* NetworkMedia */; };
@@ -22,36 +29,60 @@
 		010101010101010101010008 /* SectionHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020008 /* SectionHeader.swift */; };
 		010101010101010101010009 /* ServiceCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020009 /* ServiceCardView.swift */; };
 		010101010101010101010010 /* LaunchpadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020010 /* LaunchpadView.swift */; };
+		F2BF6F20779A41D8A9DE7D2F /* JellyfinPosterImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DADDE441FE1141F9B9D3C55D /* JellyfinPosterImage.swift */; };
 		010101010101010101010061 /* LaunchpadLayoutViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020060 /* LaunchpadLayoutViews.swift */; };
 		010101010101010101010062 /* LaunchpadServiceDetailViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020061 /* LaunchpadServiceDetailViews.swift */; };
 		010101010101010101010063 /* LaunchpadConnectionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020062 /* LaunchpadConnectionViews.swift */; };
+		A11228020000000000000001 /* AgentPairingImports.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11228020000000000000002 /* AgentPairingImports.swift */; };
+		A11228030000000000000001 /* AgentInstallWizard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11228030000000000000002 /* AgentInstallWizard.swift */; };
 		010101010101010101010064 /* LaunchpadSharedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020063 /* LaunchpadSharedViews.swift */; };
 		010101010101010101010065 /* LaunchpadPlaybackCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020064 /* LaunchpadPlaybackCore.swift */; };
 		010101010101010101010066 /* LaunchpadMediaLibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020065 /* LaunchpadMediaLibraryViews.swift */; };
 		010101010101010101010067 /* LaunchpadDirectMediaSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020066 /* LaunchpadDirectMediaSetupView.swift */; };
 		010101010101010101010011 /* DevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020011 /* DevicesView.swift */; };
+		D890F40015AB4E20AB29DD3B /* DeviceStatusViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE1481AB9DE479FBCEDAB28 /* DeviceStatusViews.swift */; };
 		010101010101010101010012 /* TasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020012 /* TasksView.swift */; };
 		010101010101010101010013 /* MineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020013 /* MineView.swift */; };
+		5B62C9D127464DBC8469CB41 /* LaunchpadThemeTaskPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B62C9D127464DBC8469CB42 /* LaunchpadThemeTaskPreview.swift */; };
 		010101010101010101010014 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 030303030303030303030001 /* Localizable.strings */; };
 		010101010101010101010015 /* PlaceholderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020016 /* PlaceholderView.swift */; };
 		010101010101010101010016 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020017 /* Assets.xcassets */; };
+		978D9EDC541C4630ACF49041 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 978D9EDC541C4630ACF49042 /* PrivacyInfo.xcprivacy */; };
+		30C99FF667D94EB0AE191001 /* ThirdPartyAcknowledgementsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30C99FF667D94EB0AE191002 /* ThirdPartyAcknowledgementsView.swift */; };
+		30C99FF667D94EB0AE191003 /* ThirdPartyAcknowledgements in Resources */ = {isa = PBXBuildFile; fileRef = 30C99FF667D94EB0AE191004 /* ThirdPartyAcknowledgements */; };
+		30C99FF667D94EB0AE191005 /* Pods-Nastart-acknowledgements.plist in Resources */ = {isa = PBXBuildFile; fileRef = 30C99FF667D94EB0AE191006 /* Pods-Nastart-acknowledgements.plist */; };
 		010101010101010101010017 /* AppStateStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020018 /* AppStateStores.swift */; };
+		9AFADD3D59C44F5E9F30CE21 /* PlusStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AFADD3D59C44F5E9F30CE22 /* PlusStore.swift */; };
 		010101010101010101010018 /* JellyfinAPI in Frameworks */ = {isa = PBXBuildFile; productRef = 0B0B0B0B0B0B0B0B0B0B0002 /* JellyfinAPI */; };
+		AE1128000000000000000001 /* AudioLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128000000000000000101 /* AudioLyrics.swift */; };
+		AE1128000000000000000002 /* AudioTrackMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128000000000000000102 /* AudioTrackMetadata.swift */; };
+		AE1129200000000000000001 /* AudioArtworkAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1129200000000000000101 /* AudioArtworkAppearance.swift */; };
+		AE1129200000000000000002 /* AudioStationLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1129200000000000000102 /* AudioStationLibraryView.swift */; };
+		C103C54A0FFC4E01AF41C5F6 /* AudioStationPlayedArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 948038543B48415C8A39708E /* AudioStationPlayedArtwork.swift */; };
 		010101010101010101010019 /* AudioPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020020 /* AudioPlayerView.swift */; };
+		971D8D3094914B11B455DC59 /* AudioPlayerOptionsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE59DD7069D46EC9A49A5B9 /* AudioPlayerOptionsPanel.swift */; };
+		A14120000000000000000001 /* AudioAirPlayDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14120000000000000000002 /* AudioAirPlayDiagnostics.swift */; };
 		010101010101010101010020 /* ISOPlaybackAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020021 /* ISOPlaybackAdapter.swift */; };
 		010101010101010101010021 /* CloudSyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020022 /* CloudSyncStore.swift */; };
 		B11222030000000000000002 /* CloudSyncRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11222030000000000000002 /* CloudSyncRecord.swift */; };
 		010101010101010101010022 /* AgentClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020024 /* AgentClient.swift */; };
 		010101010101010101010023 /* SSHAgentInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020025 /* SSHAgentInstaller.swift */; };
+		AD1131000000000000000101 /* NIOSSHSFTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1131000000000000000201 /* NIOSSHSFTPTransport.swift */; };
 		010101010101010101010024 /* nastart_agent.py in Resources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020026 /* nastart_agent.py */; };
 		010101010101010101010025 /* Dockerfile in Resources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020027 /* Dockerfile */; };
 		010101010101010101010026 /* compose.yaml in Resources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020028 /* compose.yaml */; };
 		010101010101010101010027 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 0B0B0B0B0B0B0B0B0B0B0004 /* NIOSSH */; };
 		010101010101010101010030 /* ServiceHealthProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020030 /* ServiceHealthProbe.swift */; };
+		AE1128010000000000000003 /* MediaPlaybackQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128010000000000000103 /* MediaPlaybackQueueTests.swift */; };
+		AE1129030000000000000002 /* MiniPlayerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1129030000000000000102 /* MiniPlayerTests.swift */; };
+		AE1128000000000000000003 /* AudioLyricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128000000000000000103 /* AudioLyricsTests.swift */; };
 		010101010101010101010031 /* NonPlaybackPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020031 /* NonPlaybackPolicyTests.swift */; };
 		B11222030000000000000003 /* ServiceVisibilityIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C11222030000000000000003 /* ServiceVisibilityIdentityTests.swift */; };
+		AD1131000000000000000102 /* SFTPTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1131000000000000000202 /* SFTPTransportTests.swift */; };
+		AD1132000000000000000101 /* TaskNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1132000000000000000201 /* TaskNotificationTests.swift */; };
 		010101010101010101010032 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 020202020202020202020032 /* XCTest.framework */; };
 		010101010101010101010033 /* DSMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020033 /* DSMClient.swift */; };
+		A11228040000000000000001 /* FileThumbnailCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11228040000000000000002 /* FileThumbnailCache.swift */; };
 		010101010101010101010034 /* LANDiscoveryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020034 /* LANDiscoveryService.swift */; };
 		010101010101010101010035 /* ManualLaunchpadServiceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020035 /* ManualLaunchpadServiceStore.swift */; };
 		010101010101010101010036 /* DiagnosticLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020036 /* DiagnosticLogStore.swift */; };
@@ -74,7 +105,17 @@
 		010101010101010101010053 /* PlaybackPlanningPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020053 /* PlaybackPlanningPolicy.swift */; };
 		010101010101010101010054 /* URLPlaybackSourceResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020054 /* URLPlaybackSourceResolver.swift */; };
 		010101010101010101010055 /* PlaybackSessionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020055 /* PlaybackSessionCoordinator.swift */; };
+		AE1128010000000000000001 /* MediaPlaybackQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128010000000000000101 /* MediaPlaybackQueue.swift */; };
+		AE1128010000000000000002 /* FolderPlaybackPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128010000000000000102 /* FolderPlaybackPresentation.swift */; };
+		71F0EE120000000000000017 /* VideoAirPlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71F0EE120000000000000117 /* VideoAirPlay.swift */; };
+		AE11280C0000000000000001 /* CarPlayAudioSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE11280C0000000000000101 /* CarPlayAudioSupport.swift */; };
+		AE1129030000000000000001 /* MiniPlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1129030000000000000101 /* MiniPlayerBar.swift */; };
+		AE1129050000000000000001 /* VideoPlayerInteractionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1129050000000000000101 /* VideoPlayerInteractionPolicy.swift */; };
+		AE1128020000000000000001 /* NowPlayingListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1128020000000000000101 /* NowPlayingListView.swift */; };
 		010101010101010101010056 /* GreenfieldVideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020056 /* GreenfieldVideoPlayerView.swift */; };
+		CCDA17BCABA94A7185A75EC8 /* GreenfieldPiPDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A286AEF57BB74B49AB46B84D /* GreenfieldPiPDelegate.swift */; };
+		C01211010000000000000001 /* PlaybackLocalSubtitleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01211010000000000000002 /* PlaybackLocalSubtitleStore.swift */; };
+		C01212010000000000000001 /* PlaybackIntroStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01212010000000000000002 /* PlaybackIntroStore.swift */; };
 		010101010101010101010057 /* GreenfieldPlaybackBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020057 /* GreenfieldPlaybackBridge.swift */; };
 		010101010101010101010058 /* PlaybackEngineAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020058 /* PlaybackEngineAvailability.swift */; };
 		010101010101010101010059 /* GreenfieldKSPlayerRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020202020202020202020059 /* GreenfieldKSPlayerRenderer.swift */; };
@@ -87,6 +128,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		C01205050000000000000007 /* Nastart proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 060606060606060606060000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 060606060606060606060001;
+			remoteInfo = Nastart;
+		};
 		0C0C0C0C0C0C0C0C0C0C0002 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 060606060606060606060000 /* Project object */;
@@ -96,6 +144,14 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		C01205050000000000000002 /* OfflineMediaUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineMediaUITests.swift; sourceTree = "<group>"; };
+		C01205050000000000000003 /* NastartUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NastartUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E11226000000000000000202 /* EmbyLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbyLibraryView.swift; sourceTree = "<group>"; };
+		E11226000000000000000201 /* EmbyLibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbyLibraryStore.swift; sourceTree = "<group>"; };
+		AD1130000000000000000201 /* NavidromeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavidromeStore.swift; sourceTree = "<group>"; };
+		AD1130000000000000000202 /* NavidromeLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavidromeLibraryView.swift; sourceTree = "<group>"; };
+		AD1130000000000000000203 /* PlexStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexStore.swift; sourceTree = "<group>"; };
+		AD1130000000000000000204 /* PlexLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexLibraryView.swift; sourceTree = "<group>"; };
         8AC15821D124878CE6128AC8 /* PlaybackKSOptionsPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackKSOptionsPolicy.swift; sourceTree = "<group>"; };
         0AAA36221FB7E286554FEDC0 /* LocalPlaybackResumeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalPlaybackResumeStore.swift; sourceTree = "<group>"; };
 		020202020202020202020001 /* NastartApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NastartApp.swift; sourceTree = "<group>"; };
@@ -109,38 +165,63 @@
 		020202020202020202020008 /* SectionHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionHeader.swift; sourceTree = "<group>"; };
 		020202020202020202020009 /* ServiceCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceCardView.swift; sourceTree = "<group>"; };
 		020202020202020202020010 /* LaunchpadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadView.swift; sourceTree = "<group>"; };
+		DADDE441FE1141F9B9D3C55D /* JellyfinPosterImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinPosterImage.swift; sourceTree = "<group>"; };
 		020202020202020202020060 /* LaunchpadLayoutViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadLayoutViews.swift; sourceTree = "<group>"; };
 		020202020202020202020061 /* LaunchpadServiceDetailViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadServiceDetailViews.swift; sourceTree = "<group>"; };
 		020202020202020202020062 /* LaunchpadConnectionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadConnectionViews.swift; sourceTree = "<group>"; };
+		A11228020000000000000002 /* AgentPairingImports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPairingImports.swift; sourceTree = "<group>"; };
+		A11228030000000000000002 /* AgentInstallWizard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentInstallWizard.swift; sourceTree = "<group>"; };
 		020202020202020202020063 /* LaunchpadSharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadSharedViews.swift; sourceTree = "<group>"; };
 		020202020202020202020064 /* LaunchpadPlaybackCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadPlaybackCore.swift; sourceTree = "<group>"; };
 		020202020202020202020065 /* LaunchpadMediaLibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadMediaLibraryViews.swift; sourceTree = "<group>"; };
 		020202020202020202020066 /* LaunchpadDirectMediaSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadDirectMediaSetupView.swift; sourceTree = "<group>"; };
 		020202020202020202020011 /* DevicesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesView.swift; sourceTree = "<group>"; };
+		AFE1481AB9DE479FBCEDAB28 /* DeviceStatusViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStatusViews.swift; sourceTree = "<group>"; };
 		020202020202020202020012 /* TasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TasksView.swift; sourceTree = "<group>"; };
 		020202020202020202020013 /* MineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MineView.swift; sourceTree = "<group>"; };
+		5B62C9D127464DBC8469CB42 /* LaunchpadThemeTaskPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchpadThemeTaskPreview.swift; sourceTree = "<group>"; };
 		020202020202020202020014 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		020202020202020202020015 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		020202020202020202020016 /* PlaceholderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceholderView.swift; sourceTree = "<group>"; };
 		020202020202020202020017 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		978D9EDC541C4630ACF49042 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		30C99FF667D94EB0AE191002 /* ThirdPartyAcknowledgementsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThirdPartyAcknowledgementsView.swift; sourceTree = "<group>"; };
+		30C99FF667D94EB0AE191004 /* ThirdPartyAcknowledgements */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ThirdPartyAcknowledgements; sourceTree = "<group>"; };
+		30C99FF667D94EB0AE191006 /* Pods-Nastart-acknowledgements.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Pods-Nastart-acknowledgements.plist"; path = "Pods/Target Support Files/Pods-Nastart/Pods-Nastart-acknowledgements.plist"; sourceTree = SOURCE_ROOT; };
 		020202020202020202020018 /* AppStateStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStateStores.swift; sourceTree = "<group>"; };
+		9AFADD3D59C44F5E9F30CE22 /* PlusStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlusStore.swift; sourceTree = "<group>"; };
+		9AFADD3D59C44F5E9F30CE23 /* Nastart.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Nastart.storekit; sourceTree = "<group>"; };
 		020202020202020202020019 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AE1128000000000000000101 /* AudioLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLyrics.swift; sourceTree = "<group>"; };
+		AE1128000000000000000102 /* AudioTrackMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioTrackMetadata.swift; sourceTree = "<group>"; };
+		AE1129200000000000000101 /* AudioArtworkAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioArtworkAppearance.swift; sourceTree = "<group>"; };
+		AE1129200000000000000102 /* AudioStationLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStationLibraryView.swift; sourceTree = "<group>"; };
+		948038543B48415C8A39708E /* AudioStationPlayedArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStationPlayedArtwork.swift; sourceTree = "<group>"; };
 		020202020202020202020020 /* AudioPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayerView.swift; sourceTree = "<group>"; };
+		9BE59DD7069D46EC9A49A5B9 /* AudioPlayerOptionsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayerOptionsPanel.swift; sourceTree = "<group>"; };
+		A14120000000000000000002 /* AudioAirPlayDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioAirPlayDiagnostics.swift; sourceTree = "<group>"; };
 		020202020202020202020021 /* ISOPlaybackAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISOPlaybackAdapter.swift; sourceTree = "<group>"; };
 		020202020202020202020022 /* CloudSyncStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncStore.swift; sourceTree = "<group>"; };
 		C11222030000000000000002 /* CloudSyncRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncRecord.swift; sourceTree = "<group>"; };
 		020202020202020202020023 /* Nastart.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Nastart.entitlements; sourceTree = "<group>"; };
 		020202020202020202020024 /* AgentClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentClient.swift; sourceTree = "<group>"; };
 		020202020202020202020025 /* SSHAgentInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHAgentInstaller.swift; sourceTree = "<group>"; };
+		AD1131000000000000000201 /* NIOSSHSFTPTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NIOSSHSFTPTransport.swift; sourceTree = "<group>"; };
 		020202020202020202020026 /* nastart_agent.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; name = nastart_agent.py; path = ../../agent/nastart_agent.py; sourceTree = SOURCE_ROOT; };
 		020202020202020202020027 /* Dockerfile */ = {isa = PBXFileReference; lastKnownFileType = text; name = Dockerfile; path = ../../agent/Dockerfile; sourceTree = SOURCE_ROOT; };
 		020202020202020202020028 /* compose.yaml */ = {isa = PBXFileReference; lastKnownFileType = text.yaml; name = compose.yaml; path = ../../agent/compose.yaml; sourceTree = SOURCE_ROOT; };
 		020202020202020202020029 /* Nastart.Debug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Nastart.Debug.entitlements; sourceTree = "<group>"; };
 		020202020202020202020030 /* ServiceHealthProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceHealthProbe.swift; sourceTree = "<group>"; };
+		AE1128010000000000000103 /* MediaPlaybackQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPlaybackQueueTests.swift; sourceTree = "<group>"; };
+		AE1129030000000000000102 /* MiniPlayerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniPlayerTests.swift; sourceTree = "<group>"; };
+		AE1128000000000000000103 /* AudioLyricsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioLyricsTests.swift; sourceTree = "<group>"; };
 		020202020202020202020031 /* NonPlaybackPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NonPlaybackPolicyTests.swift; sourceTree = "<group>"; };
 		C11222030000000000000003 /* ServiceVisibilityIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceVisibilityIdentityTests.swift; sourceTree = "<group>"; };
+		AD1131000000000000000202 /* SFTPTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPTransportTests.swift; sourceTree = "<group>"; };
+		AD1132000000000000000201 /* TaskNotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskNotificationTests.swift; sourceTree = "<group>"; };
 		020202020202020202020032 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 		020202020202020202020033 /* DSMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSMClient.swift; sourceTree = "<group>"; };
+		A11228040000000000000002 /* FileThumbnailCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileThumbnailCache.swift; sourceTree = "<group>"; };
 		020202020202020202020034 /* LANDiscoveryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANDiscoveryService.swift; sourceTree = "<group>"; };
 		020202020202020202020035 /* ManualLaunchpadServiceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualLaunchpadServiceStore.swift; sourceTree = "<group>"; };
 		020202020202020202020036 /* DiagnosticLogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLogStore.swift; sourceTree = "<group>"; };
@@ -163,7 +244,17 @@
 		020202020202020202020053 /* PlaybackPlanningPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackPlanningPolicy.swift; sourceTree = "<group>"; };
 		020202020202020202020054 /* URLPlaybackSourceResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URLPlaybackSourceResolver.swift; sourceTree = "<group>"; };
 		020202020202020202020055 /* PlaybackSessionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSessionCoordinator.swift; sourceTree = "<group>"; };
+		AE1128010000000000000101 /* MediaPlaybackQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/MediaPlaybackQueue.swift; sourceTree = "<group>"; };
+		AE1128010000000000000102 /* FolderPlaybackPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderPlaybackPresentation.swift; sourceTree = "<group>"; };
+		71F0EE120000000000000117 /* VideoAirPlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoAirPlay.swift; sourceTree = "<group>"; };
+		AE11280C0000000000000101 /* CarPlayAudioSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlay/CarPlayAudioSupport.swift; sourceTree = "<group>"; };
+		AE1129030000000000000101 /* MiniPlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniPlayerBar.swift; sourceTree = "<group>"; };
+		AE1129050000000000000101 /* VideoPlayerInteractionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/VideoPlayerInteractionPolicy.swift; sourceTree = "<group>"; };
+		AE1128020000000000000101 /* NowPlayingListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingListView.swift; sourceTree = "<group>"; };
 		020202020202020202020056 /* GreenfieldVideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreenfieldVideoPlayerView.swift; sourceTree = "<group>"; };
+		A286AEF57BB74B49AB46B84D /* GreenfieldPiPDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreenfieldPiPDelegate.swift; sourceTree = "<group>"; };
+		C01211010000000000000002 /* PlaybackLocalSubtitleStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLocalSubtitleStore.swift; sourceTree = "<group>"; };
+		C01212010000000000000002 /* PlaybackIntroStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackIntroStore.swift; sourceTree = "<group>"; };
 		020202020202020202020057 /* GreenfieldPlaybackBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreenfieldPlaybackBridge.swift; sourceTree = "<group>"; };
 		020202020202020202020058 /* PlaybackEngineAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackEngineAvailability.swift; sourceTree = "<group>"; };
 		020202020202020202020059 /* GreenfieldKSPlayerRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreenfieldKSPlayerRenderer.swift; sourceTree = "<group>"; };
@@ -219,11 +310,18 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		C0120505000000000000000A /* NastartUITests */ = {
+			isa = PBXGroup;
+			children = (C01205050000000000000002 /* OfflineMediaUITests.swift */);
+			path = NastartUITests;
+			sourceTree = "<group>";
+		};
 		050505050505050505050000 = {
 			isa = PBXGroup;
 			children = (
 				050505050505050505050001 /* Nastart */,
 				050505050505050505050015 /* NastartTests */,
+				C0120505000000000000000A /* NastartUITests */,
 				050505050505050505050014 /* Agent Payload */,
 				050505050505050505050099 /* Products */,
 				449565943B579E90D5135CAF /* Pods */,
@@ -241,8 +339,12 @@
 				050505050505050505050005 /* Shared */,
 				020202020202020202020017 /* Assets.xcassets */,
 				020202020202020202020019 /* Info.plist */,
+				978D9EDC541C4630ACF49042 /* PrivacyInfo.xcprivacy */,
+				30C99FF667D94EB0AE191004 /* ThirdPartyAcknowledgements */,
+				30C99FF667D94EB0AE191006 /* Pods-Nastart-acknowledgements.plist */,
 				020202020202020202020023 /* Nastart.entitlements */,
 				020202020202020202020029 /* Nastart.Debug.entitlements */,
+				9AFADD3D59C44F5E9F30CE23 /* Nastart.storekit */,
 				030303030303030303030001 /* Localizable.strings */,
 			);
 			path = Nastart;
@@ -320,14 +422,30 @@
 			children = (
 				020202020202020202020009 /* ServiceCardView.swift */,
 				020202020202020202020010 /* LaunchpadView.swift */,
+				DADDE441FE1141F9B9D3C55D /* JellyfinPosterImage.swift */,
 				020202020202020202020060 /* LaunchpadLayoutViews.swift */,
 				020202020202020202020061 /* LaunchpadServiceDetailViews.swift */,
 				020202020202020202020062 /* LaunchpadConnectionViews.swift */,
+				A11228020000000000000002 /* AgentPairingImports.swift */,
+				A11228030000000000000002 /* AgentInstallWizard.swift */,
 				020202020202020202020063 /* LaunchpadSharedViews.swift */,
+				E11226000000000000000201 /* EmbyLibraryStore.swift */,
+				E11226000000000000000202 /* EmbyLibraryView.swift */,
+				AD1130000000000000000201 /* NavidromeStore.swift */,
+				AD1130000000000000000202 /* NavidromeLibraryView.swift */,
+				AD1130000000000000000203 /* PlexStore.swift */,
+				AD1130000000000000000204 /* PlexLibraryView.swift */,
 				020202020202020202020064 /* LaunchpadPlaybackCore.swift */,
 				020202020202020202020065 /* LaunchpadMediaLibraryViews.swift */,
 				020202020202020202020066 /* LaunchpadDirectMediaSetupView.swift */,
+				AE1128000000000000000101 /* AudioLyrics.swift */,
+				AE1128000000000000000102 /* AudioTrackMetadata.swift */,
+				AE1129200000000000000101 /* AudioArtworkAppearance.swift */,
+				AE1129200000000000000102 /* AudioStationLibraryView.swift */,
+				948038543B48415C8A39708E /* AudioStationPlayedArtwork.swift */,
 				020202020202020202020020 /* AudioPlayerView.swift */,
+				9BE59DD7069D46EC9A49A5B9 /* AudioPlayerOptionsPanel.swift */,
+				A14120000000000000000002 /* AudioAirPlayDiagnostics.swift */,
 				020202020202020202020021 /* ISOPlaybackAdapter.swift */,
 			);
 			path = Launchpad;
@@ -337,6 +455,7 @@
 			isa = PBXGroup;
 			children = (
 				020202020202020202020011 /* DevicesView.swift */,
+				AFE1481AB9DE479FBCEDAB28 /* DeviceStatusViews.swift */,
 			);
 			path = Devices;
 			sourceTree = "<group>";
@@ -353,6 +472,8 @@
 			isa = PBXGroup;
 			children = (
 				020202020202020202020013 /* MineView.swift */,
+				5B62C9D127464DBC8469CB42 /* LaunchpadThemeTaskPreview.swift */,
+				30C99FF667D94EB0AE191002 /* ThirdPartyAcknowledgementsView.swift */,
 			);
 			path = Mine;
 			sourceTree = "<group>";
@@ -361,12 +482,15 @@
 			isa = PBXGroup;
 			children = (
 				020202020202020202020018 /* AppStateStores.swift */,
+				9AFADD3D59C44F5E9F30CE22 /* PlusStore.swift */,
 				020202020202020202020022 /* CloudSyncStore.swift */,
 				C11222030000000000000002 /* CloudSyncRecord.swift */,
 				020202020202020202020024 /* AgentClient.swift */,
 				020202020202020202020025 /* SSHAgentInstaller.swift */,
+				AD1131000000000000000201 /* NIOSSHSFTPTransport.swift */,
 				020202020202020202020030 /* ServiceHealthProbe.swift */,
 				020202020202020202020033 /* DSMClient.swift */,
+				A11228040000000000000002 /* FileThumbnailCache.swift */,
 				020202020202020202020034 /* LANDiscoveryService.swift */,
 				020202020202020202020035 /* ManualLaunchpadServiceStore.swift */,
 				020202020202020202020036 /* DiagnosticLogStore.swift */,
@@ -391,8 +515,13 @@
 		050505050505050505050015 /* NastartTests */ = {
 			isa = PBXGroup;
 			children = (
+				AE1128010000000000000103 /* MediaPlaybackQueueTests.swift */,
+				AE1129030000000000000102 /* MiniPlayerTests.swift */,
+				AE1128000000000000000103 /* AudioLyricsTests.swift */,
 				020202020202020202020031 /* NonPlaybackPolicyTests.swift */,
 				C11222030000000000000003 /* ServiceVisibilityIdentityTests.swift */,
+				AD1131000000000000000202 /* SFTPTransportTests.swift */,
+				AD1132000000000000000201 /* TaskNotificationTests.swift */,
 				020202020202020202020052 /* PlaybackNextCoreTests.swift */,
 			);
 			path = NastartTests;
@@ -405,7 +534,17 @@
 				050505050505050505050018 /* IO */,
 				050505050505050505050019 /* Engines */,
 				050505050505050505050020 /* Diagnostics */,
+				AE1128010000000000000101 /* MediaPlaybackQueue.swift */,
+				AE1128010000000000000102 /* FolderPlaybackPresentation.swift */,
+				71F0EE120000000000000117 /* VideoAirPlay.swift */,
+				AE11280C0000000000000101 /* CarPlayAudioSupport.swift */,
+				AE1129030000000000000101 /* MiniPlayerBar.swift */,
+				AE1129050000000000000101 /* VideoPlayerInteractionPolicy.swift */,
+				AE1128020000000000000101 /* NowPlayingListView.swift */,
 				020202020202020202020056 /* GreenfieldVideoPlayerView.swift */,
+				A286AEF57BB74B49AB46B84D /* GreenfieldPiPDelegate.swift */,
+				C01211010000000000000002 /* PlaybackLocalSubtitleStore.swift */,
+				C01212010000000000000002 /* PlaybackIntroStore.swift */,
 				020202020202020202020057 /* GreenfieldPlaybackBridge.swift */,
 			);
 			path = Playback;
@@ -462,6 +601,7 @@
 			children = (
 				020202020202020202020099 /* Nastart.app */,
 				020202020202020202020100 /* NastartTests.xctest */,
+				C01205050000000000000003 /* NastartUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -489,6 +629,17 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		C01205050000000000000004 /* NastartUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C01205050000000000000009 /* NastartUITests configurations */;
+			buildPhases = (C01205050000000000000005 /* Sources */);
+			buildRules = ();
+			dependencies = (C01205050000000000000008 /* Nastart dependency */);
+			name = NastartUITests;
+			productName = NastartUITests;
+			productReference = C01205050000000000000003 /* NastartUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		060606060606060606060001 /* Nastart */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 090909090909090909090002 /* Build configuration list for PBXNativeTarget "Nastart" */;
@@ -577,6 +728,7 @@
 			targets = (
 				060606060606060606060001 /* Nastart */,
 				060606060606060606060002 /* NastartTests */,
+				C01205050000000000000004 /* NastartUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -587,6 +739,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				010101010101010101010016 /* Assets.xcassets in Resources */,
+				978D9EDC541C4630ACF49041 /* PrivacyInfo.xcprivacy in Resources */,
+				30C99FF667D94EB0AE191003 /* ThirdPartyAcknowledgements in Resources */,
+				30C99FF667D94EB0AE191005 /* Pods-Nastart-acknowledgements.plist in Resources */,
 				010101010101010101010014 /* Localizable.strings in Resources */,
 				010101010101010101010024 /* nastart_agent.py in Resources */,
 				010101010101010101010025 /* Dockerfile in Resources */,
@@ -677,6 +832,12 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		C01205050000000000000005 /* NastartUITests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (C01205050000000000000001 /* OfflineMediaUITests.swift in Sources */);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		070707070707070707070001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -692,26 +853,48 @@
 				010101010101010101010008 /* SectionHeader.swift in Sources */,
 				010101010101010101010009 /* ServiceCardView.swift in Sources */,
 				010101010101010101010010 /* LaunchpadView.swift in Sources */,
+				F2BF6F20779A41D8A9DE7D2F /* JellyfinPosterImage.swift in Sources */,
 				010101010101010101010061 /* LaunchpadLayoutViews.swift in Sources */,
 				010101010101010101010062 /* LaunchpadServiceDetailViews.swift in Sources */,
 				010101010101010101010063 /* LaunchpadConnectionViews.swift in Sources */,
+				A11228020000000000000001 /* AgentPairingImports.swift in Sources */,
+				A11228030000000000000001 /* AgentInstallWizard.swift in Sources */,
 				010101010101010101010064 /* LaunchpadSharedViews.swift in Sources */,
+				E11226000000000000000101 /* EmbyLibraryStore.swift in Sources */,
+				E11226000000000000000102 /* EmbyLibraryView.swift in Sources */,
+				AD1130000000000000000101 /* NavidromeStore.swift in Sources */,
+				AD1130000000000000000102 /* NavidromeLibraryView.swift in Sources */,
+				AD1130000000000000000103 /* PlexStore.swift in Sources */,
+				AD1130000000000000000104 /* PlexLibraryView.swift in Sources */,
 				010101010101010101010065 /* LaunchpadPlaybackCore.swift in Sources */,
 				010101010101010101010066 /* LaunchpadMediaLibraryViews.swift in Sources */,
 				010101010101010101010067 /* LaunchpadDirectMediaSetupView.swift in Sources */,
 				010101010101010101010011 /* DevicesView.swift in Sources */,
+				D890F40015AB4E20AB29DD3B /* DeviceStatusViews.swift in Sources */,
 				010101010101010101010012 /* TasksView.swift in Sources */,
 				010101010101010101010013 /* MineView.swift in Sources */,
+				5B62C9D127464DBC8469CB41 /* LaunchpadThemeTaskPreview.swift in Sources */,
+				30C99FF667D94EB0AE191001 /* ThirdPartyAcknowledgementsView.swift in Sources */,
 				010101010101010101010015 /* PlaceholderView.swift in Sources */,
 				010101010101010101010017 /* AppStateStores.swift in Sources */,
+				9AFADD3D59C44F5E9F30CE21 /* PlusStore.swift in Sources */,
+				AE1128000000000000000001 /* AudioLyrics.swift in Sources */,
+				AE1128000000000000000002 /* AudioTrackMetadata.swift in Sources */,
+				AE1129200000000000000001 /* AudioArtworkAppearance.swift in Sources */,
+				AE1129200000000000000002 /* AudioStationLibraryView.swift in Sources */,
+				C103C54A0FFC4E01AF41C5F6 /* AudioStationPlayedArtwork.swift in Sources */,
 				010101010101010101010019 /* AudioPlayerView.swift in Sources */,
+				971D8D3094914B11B455DC59 /* AudioPlayerOptionsPanel.swift in Sources */,
+				A14120000000000000000001 /* AudioAirPlayDiagnostics.swift in Sources */,
 				010101010101010101010020 /* ISOPlaybackAdapter.swift in Sources */,
 				010101010101010101010021 /* CloudSyncStore.swift in Sources */,
 				B11222030000000000000002 /* CloudSyncRecord.swift in Sources */,
 				010101010101010101010022 /* AgentClient.swift in Sources */,
 				010101010101010101010023 /* SSHAgentInstaller.swift in Sources */,
+				AD1131000000000000000101 /* NIOSSHSFTPTransport.swift in Sources */,
 				010101010101010101010030 /* ServiceHealthProbe.swift in Sources */,
 				010101010101010101010033 /* DSMClient.swift in Sources */,
+				A11228040000000000000001 /* FileThumbnailCache.swift in Sources */,
 				010101010101010101010034 /* LANDiscoveryService.swift in Sources */,
 				010101010101010101010035 /* ManualLaunchpadServiceStore.swift in Sources */,
 				010101010101010101010036 /* DiagnosticLogStore.swift in Sources */,
@@ -735,7 +918,17 @@
 				010101010101010101010053 /* PlaybackPlanningPolicy.swift in Sources */,
 				010101010101010101010054 /* URLPlaybackSourceResolver.swift in Sources */,
 				010101010101010101010055 /* PlaybackSessionCoordinator.swift in Sources */,
+				AE1128010000000000000001 /* MediaPlaybackQueue.swift in Sources */,
+				AE1128010000000000000002 /* FolderPlaybackPresentation.swift in Sources */,
+				71F0EE120000000000000017 /* VideoAirPlay.swift in Sources */,
+				AE11280C0000000000000001 /* CarPlayAudioSupport.swift in Sources */,
+				AE1129030000000000000001 /* MiniPlayerBar.swift in Sources */,
+				AE1129050000000000000001 /* VideoPlayerInteractionPolicy.swift in Sources */,
+				AE1128020000000000000001 /* NowPlayingListView.swift in Sources */,
 				010101010101010101010056 /* GreenfieldVideoPlayerView.swift in Sources */,
+				CCDA17BCABA94A7185A75EC8 /* GreenfieldPiPDelegate.swift in Sources */,
+				C01211010000000000000001 /* PlaybackLocalSubtitleStore.swift in Sources */,
+				C01212010000000000000001 /* PlaybackIntroStore.swift in Sources */,
 				010101010101010101010057 /* GreenfieldPlaybackBridge.swift in Sources */,
 				010101010101010101010058 /* PlaybackEngineAvailability.swift in Sources */,
 				010101010101010101010059 /* GreenfieldKSPlayerRenderer.swift in Sources */,
@@ -746,8 +939,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AE1128010000000000000003 /* MediaPlaybackQueueTests.swift in Sources */,
+				AE1129030000000000000002 /* MiniPlayerTests.swift in Sources */,
+				AE1128000000000000000003 /* AudioLyricsTests.swift in Sources */,
 				010101010101010101010031 /* NonPlaybackPolicyTests.swift in Sources */,
 				B11222030000000000000003 /* ServiceVisibilityIdentityTests.swift in Sources */,
+				AD1131000000000000000102 /* SFTPTransportTests.swift in Sources */,
+				AD1132000000000000000101 /* TaskNotificationTests.swift in Sources */,
 				010101010101010101010052 /* PlaybackNextCoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -755,6 +953,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		C01205050000000000000008 /* Nastart dependency */ = {
+			isa = PBXTargetDependency;
+			target = 060606060606060606060001 /* Nastart */;
+			targetProxy = C01205050000000000000007 /* Nastart proxy */;
+		};
 		0D0D0D0D0D0D0D0D0D0D0002 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 060606060606060606060001 /* Nastart */;
@@ -775,6 +978,21 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+		C01205050000000000000006 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.changliwen.nastart.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Nastart;
+			};
+			name = Debug;
+		};
 		090909090909090909090003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -908,13 +1126,14 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Nastart/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Nastart;
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
 				INFOPLIST_KEY_CFBundleLocalizations = "en zh-Hans";
-				INFOPLIST_KEY_NSBonjourServices = "_https._tcp _http._tcp _smb._tcp";
+				INFOPLIST_KEY_NSBonjourServices = "_https._tcp _http._tcp _smb._tcp _nastart-agent._tcp";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Nastart uses the local network to discover your NAS. Nastart 使用本地网络发现 NAS。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -948,13 +1167,14 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Nastart/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Nastart;
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
 				INFOPLIST_KEY_CFBundleLocalizations = "en zh-Hans";
-				INFOPLIST_KEY_NSBonjourServices = "_https._tcp _http._tcp _smb._tcp";
+				INFOPLIST_KEY_NSBonjourServices = "_https._tcp _http._tcp _smb._tcp _nastart-agent._tcp";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Nastart uses the local network to discover your NAS. Nastart 使用本地网络发现 NAS。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -1029,6 +1249,12 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		C01205050000000000000009 /* NastartUITests configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (C01205050000000000000006 /* Debug */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		090909090909090909090001 /* Build configuration list for PBXProject "Nastart" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

@@ -30,6 +30,7 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
     public let audioDescriptor: AudioDescriptor?
     // subtitle
     public let isImageSubtitle: Bool
+    public var isPGSSubtitle: Bool { codecpar.codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE }
     public var delay: TimeInterval = 0
     var subtitle: SyncPlayerItemTrack<SubtitleFrame>?
     let pausedImageSubtitleDisplay = PausedImageSubtitleDisplayCache()

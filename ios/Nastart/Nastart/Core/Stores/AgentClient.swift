@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import NetworkMedia
 
 struct StoredAgentConnection: Codable, Equatable {
     let baseURLString: String
@@ -59,15 +60,52 @@ struct AgentHealthSnapshot: Codable, Equatable {
         failureReasonKey = nil
     }
 
-    init(connection: StoredAgentConnection, failure: AgentClientError) {
+    init(connection: StoredAgentConnection, failure: AgentClientError, seenAt: Date? = nil) {
         agentID = connection.agentID
         hostIdentity = connection.hostIdentity
         providerHint = connection.providerHint
         agentVersion = nil
         apiVersion = nil
         capabilities = connection.capabilities
-        lastSeenAt = nil
+        lastSeenAt = seenAt
         failureReasonKey = failure.healthReasonKey
+    }
+
+    var isTransientConnectivityFailure: Bool {
+        failureReasonKey == AgentClientError.invalidResponse.healthReasonKey
+    }
+
+    func preservingLastSeen(_ seenAt: Date?) -> AgentHealthSnapshot {
+        AgentHealthSnapshot(
+            agentID: agentID,
+            hostIdentity: hostIdentity,
+            providerHint: providerHint,
+            agentVersion: agentVersion,
+            apiVersion: apiVersion,
+            capabilities: capabilities,
+            lastSeenAt: lastSeenAt ?? seenAt,
+            failureReasonKey: failureReasonKey
+        )
+    }
+
+    private init(
+        agentID: String,
+        hostIdentity: String,
+        providerHint: String,
+        agentVersion: String?,
+        apiVersion: Int?,
+        capabilities: [String],
+        lastSeenAt: Date?,
+        failureReasonKey: String?
+    ) {
+        self.agentID = agentID
+        self.hostIdentity = hostIdentity
+        self.providerHint = providerHint
+        self.agentVersion = agentVersion
+        self.apiVersion = apiVersion
+        self.capabilities = capabilities
+        self.lastSeenAt = lastSeenAt
+        self.failureReasonKey = failureReasonKey
     }
 }
 
@@ -86,6 +124,7 @@ struct AgentHandshake: Decodable {
 private struct AgentPairResponse: Decodable {
     let token: String
     let agentId: String
+    let apiVersion: Int?
     let hostIdentity: String
     let providerHint: String
     let capabilities: [String]
@@ -126,6 +165,27 @@ struct AgentSnapshot: Decodable {
         let status: String
         let ports: [String]
         let endpoints: [Endpoint]
+        let labels: [String: String]?
+
+        init(
+            id: String,
+            name: String,
+            image: String,
+            state: String,
+            status: String,
+            ports: [String],
+            endpoints: [Endpoint],
+            labels: [String: String]? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.image = image
+            self.state = state
+            self.status = status
+            self.ports = ports
+            self.endpoints = endpoints
+            self.labels = labels
+        }
     }
 
     struct Inventory: Decodable {
@@ -181,7 +241,11 @@ final class AgentClient {
     private let baseURL: URL
     private let session: URLSession
 
-    init(baseURL: URL, allowsSelfSignedCertificates: Bool) throws {
+    init(
+        baseURL: URL,
+        allowsSelfSignedCertificates: Bool,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) throws {
         guard
             let scheme = baseURL.scheme?.lowercased(),
             ["http", "https"].contains(scheme),
@@ -199,9 +263,9 @@ final class AgentClient {
             throw AgentClientError.insecureAddress
         }
         self.baseURL = baseURL
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 8
-        configuration.timeoutIntervalForResource = 15
+        let configuration = (sessionConfiguration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 25
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         if scheme == "https", allowsSelfSignedCertificates {
             session = URLSession(
@@ -212,6 +276,126 @@ final class AgentClient {
         } else {
             session = URLSession(configuration: configuration)
         }
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    /// Ordered Agent endpoints to try: primary paired address first, plus verified private LAN fallback
+    /// for plaintext HTTP or private/mDNS self-signed HTTPS pairings when an mDNS hostname stalls.
+    static func candidateURLs(
+        for connection: StoredAgentConnection,
+        sessionEndpoints: DSMConnectionEndpoints?
+    ) -> [URL] {
+        guard let primary = connection.baseURL else { return [] }
+        var candidates = [primary]
+        let scheme = primary.scheme?.lowercased()
+        let canFallbackToPrivateLAN = scheme == "http"
+            || (scheme == "https" && connection.allowsSelfSignedCertificates && NetworkHostClassifier.isPrivate(primary.host))
+        guard
+            canFallbackToPrivateLAN,
+            let lanAddress = sessionEndpoints?.lanAddress,
+            let lanHost = lanAddress.host,
+            !lanHost.isEmpty,
+            NetworkHostClassifier.isPrivate(lanHost),
+            lanHost.caseInsensitiveCompare(primary.host ?? "") != .orderedSame,
+            var components = URLComponents(url: primary, resolvingAgainstBaseURL: false)
+        else {
+            return candidates
+        }
+        components.host = lanHost
+        if let fallback = components.url, UserConfiguredServiceURLPolicy.allows(fallback) {
+            candidates.append(fallback)
+        }
+        return candidates
+    }
+
+    private static func errorPriority(_ error: Error) -> Int {
+        guard let clientError = error as? AgentClientError else { return 0 }
+        switch clientError {
+        case .unsupportedAPIVersion: return 4
+        case .unauthorized: return 3
+        case .pairingRejected: return 2
+        case .invalidAddress, .insecureAddress: return 1
+        case .invalidResponse: return 0
+        }
+    }
+
+    static func performWithCandidates<T>(
+        connection: StoredAgentConnection,
+        sessionEndpoints: DSMConnectionEndpoints?,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral,
+        operation: (AgentClient, URL) async throws -> T
+    ) async throws -> (value: T, baseURL: URL) {
+        let candidates = candidateURLs(for: connection, sessionEndpoints: sessionEndpoints)
+        guard !candidates.isEmpty else { throw AgentClientError.invalidAddress }
+        var bestError: Error?
+        for baseURL in candidates {
+            do {
+                let client = try AgentClient(
+                    baseURL: baseURL,
+                    allowsSelfSignedCertificates: connection.allowsSelfSignedCertificates,
+                    sessionConfiguration: sessionConfiguration
+                )
+                return (try await operation(client, baseURL), baseURL)
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                if let current = bestError {
+                    if errorPriority(error) > errorPriority(current) {
+                        bestError = error
+                    }
+                } else {
+                    bestError = error
+                }
+            }
+        }
+        throw bestError ?? AgentClientError.invalidResponse
+    }
+
+    static func pairInstalledAgent(
+        host: String,
+        port: Int = 8_787,
+        code: String,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) async throws -> (connection: StoredAgentConnection, handshake: AgentHandshake) {
+        let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPrivateHost = NetworkHostClassifier.isPrivate(normalizedHost)
+        let attempts: [(scheme: String, allowsSelfSigned: Bool)] = [
+            ("https", isPrivateHost),
+            ("http", false)
+        ]
+        var lastError: Error = AgentClientError.invalidResponse
+        for (index, attempt) in attempts.enumerated() {
+            var components = URLComponents()
+            components.scheme = attempt.scheme
+            components.host = normalizedHost
+            components.port = port
+            guard let baseURL = components.url else { throw AgentClientError.invalidAddress }
+            do {
+                let client = try AgentClient(
+                    baseURL: baseURL,
+                    allowsSelfSignedCertificates: attempt.allowsSelfSigned,
+                    sessionConfiguration: sessionConfiguration
+                )
+                let connection = try await client.pair(
+                    code: code,
+                    allowsSelfSignedCertificates: attempt.allowsSelfSigned
+                )
+                let handshake = try await client.handshake(connection: connection)
+                return (connection, handshake)
+            } catch let error as CancellationError {
+                throw error
+            } catch let error as AgentClientError
+                where error == .pairingRejected || error == .unsupportedAPIVersion || error == .insecureAddress || error == .invalidAddress {
+                throw error
+            } catch {
+                lastError = error
+                if index + 1 < attempts.count { continue }
+            }
+        }
+        throw lastError
     }
 
     func pair(code: String, allowsSelfSignedCertificates: Bool) async throws -> StoredAgentConnection {
@@ -231,6 +415,12 @@ final class AgentClient {
             throw http.statusCode == 401 ? AgentClientError.pairingRejected : AgentClientError.invalidResponse
         }
         let payload = try JSONDecoder().decode(AgentPairResponse.self, from: data)
+        if let apiVersion = payload.apiVersion, apiVersion != 1 {
+            throw AgentClientError.unsupportedAPIVersion
+        }
+        guard !payload.token.isEmpty, !payload.agentId.isEmpty else {
+            throw AgentClientError.invalidResponse
+        }
         return StoredAgentConnection(
             baseURLString: baseURL.absoluteString,
             agentID: payload.agentId,
@@ -268,16 +458,40 @@ final class AgentClient {
     }
 
     private func authenticatedData(path: String, connection: StoredAgentConnection) async throws -> Data {
-        var request = URLRequest(url: try endpoint(path))
-        request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw AgentClientError.invalidResponse
+        let url = try endpoint(path)
+        let maxAttempts = 2
+        for attempt in 0..<maxAttempts {
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(connection.token)", forHTTPHeaderField: "Authorization")
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else {
+                    throw AgentClientError.invalidResponse
+                }
+                if http.statusCode == 200 {
+                    return data
+                }
+                if http.statusCode == 401 {
+                    throw AgentClientError.unauthorized
+                }
+                let isRetryableStatus = (502...504).contains(http.statusCode)
+                if !isRetryableStatus || attempt + 1 >= maxAttempts {
+                    throw AgentClientError.invalidResponse
+                }
+            } catch let error as CancellationError {
+                throw error
+            } catch let error as AgentClientError {
+                throw error
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                if attempt + 1 >= maxAttempts {
+                    throw error
+                }
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
         }
-        guard http.statusCode == 200 else {
-            throw http.statusCode == 401 ? AgentClientError.unauthorized : AgentClientError.invalidResponse
-        }
-        return data
+        throw AgentClientError.invalidResponse
     }
 
     private func endpoint(_ path: String) throws -> URL {
@@ -309,7 +523,11 @@ private final class AgentCertificateTrustDelegate: NSObject, URLSessionTaskDeleg
     ) {
         guard let credential = CertificatePinStore.shared.credential(
             for: challenge,
-            expectedHost: expectedHost
+            expectedHost: expectedHost,
+            context: TLSPinDiagnosticsContext(
+                stage: "agentClient",
+                targetURL: task.currentRequest?.url ?? task.originalRequest?.url
+            )
         ) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
@@ -338,9 +556,21 @@ enum AgentSnapshotMerger {
         let memory = agent.host.memory.map { memory in
             memory.totalBytes > 0 ? memory.usedBytes / memory.totalBytes : 0
         }
-        let storage = agent.host.storage.totalBytes > 0
+        let fallbackStorage = agent.host.storage.totalBytes > 0
             ? agent.host.storage.usedBytes / agent.host.storage.totalBytes
-            : 0
+            : nil
+        // Keep DSM primary-volume storage when available; Agent inside Docker measures its
+        // container root mount rather than the NAS primary storage volume (e.g. /volume1).
+        let storageUsed = dsm.device.storageUsed ?? fallbackStorage
+        let storageUsedText = dsm.device.storageUsed != nil
+            ? dsm.device.storageUsedText
+            : (agent.host.storage.totalBytes > 0 ? byteText(agent.host.storage.usedBytes) : nil)
+        let storageTotalText = dsm.device.storageUsed != nil
+            ? dsm.device.storageTotalText
+            : (agent.host.storage.totalBytes > 0 ? byteText(agent.host.storage.totalBytes) : nil)
+        let storageFreeText = dsm.device.storageUsed != nil
+            ? dsm.device.storageFreeText
+            : (agent.host.storage.totalBytes > 0 ? byteText(agent.host.storage.freeBytes) : "-")
         let device = NASDevice(
             id: dsm.device.id,
             name: dsm.device.name,
@@ -352,10 +582,10 @@ enum AgentSnapshotMerger {
             memory: memory ?? dsm.device.memory,
             memoryUsedText: agent.host.memory.map { byteText($0.usedBytes) } ?? dsm.device.memoryUsedText,
             memoryTotalText: agent.host.memory.map { byteText($0.totalBytes) } ?? dsm.device.memoryTotalText,
-            storageUsed: storage,
-            storageUsedText: byteText(agent.host.storage.usedBytes),
-            storageTotalText: byteText(agent.host.storage.totalBytes),
-            storageFreeText: byteText(agent.host.storage.freeBytes),
+            storageUsed: storageUsed,
+            storageUsedText: storageUsedText,
+            storageTotalText: storageTotalText,
+            storageFreeText: storageFreeText,
             uptimeMinutes: dsm.device.uptimeMinutes,
             temperatureText: dsm.device.temperatureText,
             certificate: dsm.device.certificate,
@@ -393,55 +623,83 @@ enum AgentSnapshotMerger {
 
     private static func services(from snapshot: AgentSnapshot, baseURL: URL) -> [LaunchpadService] {
         snapshot.containers.compactMap { container in
-            guard let endpoint = container.endpoints.first,
-                  var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-                return nil
+            let sanitizedLabels = ServiceWebUIProber.sanitizeDockerLabels(container.labels ?? [:])
+            let labelHints = ServiceWebUIProber.parseDockerLabels(sanitizedLabels)
+
+            let primaryEndpoint = container.endpoints.first
+            var derivedURL: URL?
+            if let endpoint = primaryEndpoint,
+               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                components.scheme = endpoint.scheme
+                components.port = endpoint.port
+                components.path = ""
+                components.query = nil
+                components.fragment = nil
+                if let candidateURL = components.url,
+                   UserConfiguredServiceURLPolicy.allows(candidateURL),
+                   NetworkHostClassifier.isPrivate(baseURL.host) {
+                    let resolved = ServiceWebUIProber.resolveCandidateEndpoint(
+                        baseEndpoint: candidateURL,
+                        fallbackHostURL: nil,
+                        labelHints: labelHints
+                    )
+                    if let resolved, UserConfiguredServiceURLPolicy.allows(resolved) {
+                        derivedURL = resolved
+                    } else {
+                        derivedURL = candidateURL
+                    }
+                }
             }
-            components.scheme = endpoint.scheme
-            components.port = endpoint.port
-            components.path = ""
-            components.query = nil
-            components.fragment = nil
-            guard
-                let candidateURL = components.url,
-                UserConfiguredServiceURLPolicy.allows(candidateURL)
-            else { return nil }
-            // Reaching the Agent's public domain does not expose every Docker
-            // port on that domain. Keep discovery, but require an explicit
-            // endpoint when there is no private host to derive a LAN address.
-            let url = NetworkHostClassifier.isPrivate(baseURL.host) ? candidateURL : nil
+
             let identity = ServiceIconRegistry.identity(
                 name: container.name,
                 subtitle: container.image,
                 detail: container.ports.joined(separator: " ")
             )
-            let category = identity.category ?? .tools
-            let name = identity.displayName ?? container.name
+            let inferredCategory = identity.category
+                ?? labelHints.category.flatMap { ServiceCategory(rawValue: $0.rawValue) }
+                ?? ServiceCategory(
+                    rawValue: ServiceWebUIProber.inferCategory(
+                        name: container.name,
+                        image: container.image,
+                        title: labelHints.displayTitle,
+                        labels: labelHints
+                    ).rawValue
+                )
+                ?? .tools
+            let name = identity.displayName ?? labelHints.displayTitle ?? container.name
             let iconText = identity.badgeText
                 ?? ServiceIconRegistry.fallbackBadgeText(
-                    iconText: String(container.name.prefix(3)).uppercased(),
-                    name: container.name
+                    iconText: String(name.prefix(3)).uppercased(),
+                    name: name
                 )
+            let detailPort = primaryEndpoint.map { "Agent · \($0.port)" } ?? container.image
+            let isRunning = container.state.lowercased() == "running"
+            let visible = isRunning && LaunchpadDefaultVisibilityPolicy.shouldShowContainer(
+                name: container.name,
+                image: container.image,
+                hasEndpoint: derivedURL != nil,
+                verifiedWebUI: false,
+                dockerLabels: sanitizedLabels
+            )
             return LaunchpadService(
-                id: stableUUID("agent-service|\(container.id)|\(endpoint.port)"),
+                id: stableUUID("agent-service|\(container.id)|\(primaryEndpoint?.port ?? 0)"),
                 name: name,
                 iconText: iconText,
-                category: category,
-                status: container.state.lowercased() == "running" ? .online : .offline,
-                subtitle: container.image,
-                detail: "Agent · \(endpoint.port)",
-                isMedia: category == .media,
+                category: inferredCategory,
+                status: isRunning ? .online : .offline,
+                subtitle: labelHints.description ?? container.image,
+                detail: detailPort,
+                isMedia: inferredCategory == .media,
                 cpu: nil,
                 memoryText: nil,
                 ports: container.ports,
-                endpoint: url,
+                endpoint: derivedURL,
                 source: .container,
-                isLaunchpadVisible: container.state.lowercased() == "running"
-                    && LaunchpadDefaultVisibilityPolicy.shouldShowContainer(
-                        name: container.name,
-                        image: container.image,
-                        hasEndpoint: url != nil
-                    )
+                isLaunchpadVisible: visible,
+                sniffedWebTitle: nil,
+                isWebUISniffed: false,
+                dockerLabels: sanitizedLabels
             )
         }
     }
@@ -466,11 +724,25 @@ enum AgentSnapshotMerger {
         _ existing: LaunchpadService,
         with agent: LaunchpadService
     ) -> LaunchpadService {
-        LaunchpadService(
+        let mergedLabels = existing.dockerLabels.merging(agent.dockerLabels) { _, rhs in rhs }
+        let hints = ServiceWebUIProber.parseDockerLabels(mergedLabels)
+        let resolvedEndpoint = existing.endpoint ?? agent.endpoint
+        let promotedVisibility = existing.isLaunchpadVisible
+            || agent.isLaunchpadVisible
+            || (agent.status == .online && LaunchpadDefaultVisibilityPolicy.shouldShowContainer(
+                name: existing.name,
+                image: existing.detail,
+                hasEndpoint: resolvedEndpoint != nil,
+                verifiedWebUI: existing.isWebUISniffed || agent.isWebUISniffed,
+                dockerLabels: mergedLabels
+            ))
+        return LaunchpadService(
             id: existing.id,
-            name: existing.name,
+            name: (hints.displayTitle != nil && ServiceIconRegistry.identity(name: existing.name, subtitle: existing.subtitle, detail: existing.detail).displayName == nil)
+                ? (hints.displayTitle ?? existing.name)
+                : existing.name,
             iconText: existing.iconText,
-            category: existing.category,
+            category: hints.category.flatMap { ServiceCategory(rawValue: $0.rawValue) } ?? existing.category,
             status: agent.status,
             subtitle: existing.subtitle.isEmpty ? agent.subtitle : existing.subtitle,
             detail: existing.detail.isEmpty ? agent.detail : existing.detail,
@@ -480,10 +752,113 @@ enum AgentSnapshotMerger {
             memory: agent.memory ?? existing.memory,
             ports: Array(Set(existing.ports + agent.ports)).sorted(),
             iconURL: existing.iconURL ?? agent.iconURL,
-            endpoint: existing.endpoint ?? agent.endpoint,
+            endpoint: resolvedEndpoint,
             alternateEndpoint: existing.alternateEndpoint ?? agent.alternateEndpoint,
             source: existing.source,
-            isLaunchpadVisible: existing.isLaunchpadVisible
+            isLaunchpadVisible: promotedVisibility,
+            sniffedWebTitle: existing.sniffedWebTitle ?? agent.sniffedWebTitle,
+            isWebUISniffed: existing.isWebUISniffed || agent.isWebUISniffed,
+            dockerLabels: mergedLabels
+        )
+    }
+
+    /// Sniffs unknown running containers whose private-LAN endpoints may host an undocumented Web UI.
+    static func sniffUnknownServices(
+        in snapshot: DSMDataSnapshot,
+        transport: ServiceWebUIProber.ProbeTransport? = nil
+    ) async -> DSMDataSnapshot {
+        let candidates: [(index: Int, service: LaunchpadService, url: URL)] = snapshot.services.enumerated().compactMap { index, service in
+            guard service.source == .container || service.source == .reverseProxy,
+                  service.status == .online,
+                  !service.isLaunchpadVisible,
+                  !LaunchpadDefaultVisibilityPolicy.isInfrastructureContainer(image: service.detail),
+                  let endpoint = service.endpoint,
+                  NetworkHostClassifier.isPrivate(endpoint.host) || service.source == .reverseProxy else {
+                return nil
+            }
+            let hints = ServiceWebUIProber.parseDockerLabels(service.dockerLabels)
+            if hints.explicitVisibility == false {
+                return nil
+            }
+            return (index, service, endpoint)
+        }
+        guard !candidates.isEmpty else { return snapshot }
+
+        var updatedServices = snapshot.services
+        await withTaskGroup(of: (Int, WebUIProbeResult?).self) { group in
+            for candidate in candidates.prefix(12) {
+                group.addTask {
+                    let hints = ServiceWebUIProber.parseDockerLabels(candidate.service.dockerLabels)
+                    let probe = await ServiceWebUIProber.probeWebUI(
+                        url: candidate.url,
+                        serviceName: candidate.service.name,
+                        image: candidate.service.detail,
+                        labels: hints,
+                        timeout: 1.5,
+                        transport: transport
+                    )
+                    return (candidate.index, probe)
+                }
+            }
+
+            for await (index, probe) in group {
+                guard let probe, probe.isWebUI else { continue }
+                let existing = updatedServices[index]
+                let hints = ServiceWebUIProber.parseDockerLabels(existing.dockerLabels)
+                let knownIdentity = ServiceIconRegistry.identity(
+                    name: existing.name,
+                    subtitle: existing.subtitle,
+                    detail: existing.detail
+                )
+                let resolvedCategory = knownIdentity.category
+                    ?? hints.category.flatMap { ServiceCategory(rawValue: $0.rawValue) }
+                    ?? probe.inferredCategory.flatMap { ServiceCategory(rawValue: $0.rawValue) }
+                    ?? existing.category
+                let visible = LaunchpadDefaultVisibilityPolicy.shouldShowContainer(
+                    name: existing.name,
+                    image: existing.detail,
+                    hasEndpoint: true,
+                    verifiedWebUI: true,
+                    dockerLabels: existing.dockerLabels
+                )
+                updatedServices[index] = LaunchpadService(
+                    id: existing.id,
+                    name: existing.name,
+                    iconText: existing.iconText,
+                    category: resolvedCategory,
+                    status: existing.status,
+                    subtitle: existing.subtitle,
+                    detail: existing.detail,
+                    isMedia: existing.isMedia || resolvedCategory == .media,
+                    cpu: existing.cpu,
+                    memoryText: existing.memoryText,
+                    memory: existing.memory,
+                    ports: existing.ports,
+                    iconURL: existing.iconURL,
+                    endpoint: probe.finalURL,
+                    alternateEndpoint: existing.alternateEndpoint ?? (probe.finalURL != existing.endpoint ? existing.endpoint : nil),
+                    source: existing.source,
+                    isLaunchpadVisible: visible,
+                    sniffedWebTitle: probe.pageTitle,
+                    isWebUISniffed: true,
+                    dockerLabels: existing.dockerLabels
+                )
+            }
+        }
+
+        return DSMDataSnapshot(
+            device: snapshot.device,
+            services: updatedServices,
+            containers: snapshot.containers,
+            files: snapshot.files,
+            tasks: snapshot.tasks,
+            videoLibraryItems: snapshot.videoLibraryItems,
+            audioLibraryItems: snapshot.audioLibraryItems,
+            discoveredDevices: snapshot.discoveredDevices,
+            containerInventoryAvailable: snapshot.containerInventoryAvailable,
+            packageInventoryAvailable: snapshot.packageInventoryAvailable,
+            reverseProxyInventoryAvailable: snapshot.reverseProxyInventoryAvailable,
+            agentHealth: snapshot.agentHealth
         )
     }
 
@@ -498,6 +873,102 @@ enum AgentSnapshotMerger {
 
     private static func byteText(_ value: Double) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(max(value, 0)), countStyle: .file)
+    }
+
+    static func agentOnlySnapshot(
+        from agent: AgentSnapshot,
+        agentBaseURL: URL,
+        health: AgentHealthSnapshot
+    ) -> DSMDataSnapshot {
+        let agentContainers = agent.containers.map(container(from:))
+        let agentServices = services(from: agent, baseURL: agentBaseURL)
+        let memory = agent.host.memory.map { memory in
+            memory.totalBytes > 0 ? memory.usedBytes / memory.totalBytes : 0
+        }
+        let storageUsed = agent.host.storage.totalBytes > 0
+            ? agent.host.storage.usedBytes / agent.host.storage.totalBytes
+            : nil
+        let storageUsedText = agent.host.storage.totalBytes > 0 ? byteText(agent.host.storage.usedBytes) : nil
+        let storageTotalText = agent.host.storage.totalBytes > 0 ? byteText(agent.host.storage.totalBytes) : nil
+        let storageFreeText = agent.host.storage.totalBytes > 0 ? byteText(agent.host.storage.freeBytes) : "-"
+        let subtitle = agent.host.platformRelease.isEmpty
+            ? agent.host.platform
+            : "\(agent.host.platform) \(agent.host.platformRelease)"
+        let name = health.hostIdentity.isEmpty ? agent.host.hostname : health.hostIdentity
+        let device = NASDevice(
+            id: stableUUID("agent-device|\(agent.agentId)"),
+            name: name.isEmpty ? "NAS Agent" : name,
+            subtitle: subtitle,
+            model: agent.host.architecture,
+            dsmVersion: "Agent \(agent.agentVersion)",
+            mode: .agentOnly,
+            cpu: nil,
+            memory: memory,
+            memoryUsedText: agent.host.memory.map { byteText($0.usedBytes) },
+            memoryTotalText: agent.host.memory.map { byteText($0.totalBytes) },
+            storageUsed: storageUsed,
+            storageUsedText: storageUsedText,
+            storageTotalText: storageTotalText,
+            storageFreeText: storageFreeText,
+            uptimeMinutes: nil,
+            temperatureText: nil,
+            certificate: nil,
+            sshStatus: .unavailable
+        )
+        return DSMDataSnapshot(
+            device: device,
+            services: agentServices,
+            containers: agent.inventory.dockerAvailable ? agentContainers : [],
+            files: [],
+            tasks: [],
+            videoLibraryItems: [],
+            audioLibraryItems: [],
+            discoveredDevices: [],
+            containerInventoryAvailable: agent.inventory.dockerAvailable,
+            packageInventoryAvailable: false,
+            reverseProxyInventoryAvailable: false,
+            agentHealth: health
+        )
+    }
+
+    static func withoutAgent(from dsm: DSMDataSnapshot) -> DSMDataSnapshot {
+        let strippedDevice = NASDevice(
+            id: dsm.device.id,
+            name: dsm.device.name,
+            subtitle: dsm.device.subtitle,
+            model: dsm.device.model,
+            dsmVersion: dsm.device.dsmVersion,
+            mode: dsm.device.mode == .dsmWithAgent ? .dsmOnly : dsm.device.mode,
+            cpu: dsm.device.cpu,
+            memory: dsm.device.memory,
+            memoryUsedText: dsm.device.memoryUsedText,
+            memoryTotalText: dsm.device.memoryTotalText,
+            storageUsed: dsm.device.storageUsed,
+            storageUsedText: dsm.device.storageUsedText,
+            storageTotalText: dsm.device.storageTotalText,
+            storageFreeText: dsm.device.storageFreeText,
+            uptimeMinutes: dsm.device.uptimeMinutes,
+            temperatureText: dsm.device.temperatureText,
+            certificate: dsm.device.certificate,
+            sshStatus: dsm.device.sshStatus
+        )
+        let strippedServices = dsm.services.filter { service in
+            !(service.source == .container && service.detail.hasPrefix("Agent · "))
+        }
+        return DSMDataSnapshot(
+            device: strippedDevice,
+            services: strippedServices,
+            containers: dsm.containers,
+            files: dsm.files,
+            tasks: dsm.tasks,
+            videoLibraryItems: dsm.videoLibraryItems,
+            audioLibraryItems: dsm.audioLibraryItems,
+            discoveredDevices: dsm.discoveredDevices,
+            containerInventoryAvailable: dsm.containerInventoryAvailable,
+            packageInventoryAvailable: dsm.packageInventoryAvailable,
+            reverseProxyInventoryAvailable: dsm.reverseProxyInventoryAvailable,
+            agentHealth: nil
+        )
     }
 }
 

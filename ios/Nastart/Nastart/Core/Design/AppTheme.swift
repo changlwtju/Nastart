@@ -1,5 +1,8 @@
 import SwiftUI
 import NetworkMedia
+#if os(iOS)
+import StoreKit
+#endif
 
 /// Shared film-detail vocabulary; device layouts keep their own input model.
 enum MediaDetailDesign {
@@ -105,30 +108,68 @@ struct NastartSettingsText: View {
 }
 
 struct NastartSettingsItemLabel: View {
-    let destination: NastartSettingsDestination
+    let titleKey: String
+    let fallback: String
+    let symbolName: String
+    let televisionSubtitle: String
+
+    init(destination: NastartSettingsDestination) {
+        titleKey = destination.titleKey
+        fallback = destination.title
+        symbolName = destination.symbol
+        televisionSubtitle = destination.televisionSubtitle
+    }
+
+    init(titleKey: String, fallback: String, symbol: String, televisionSubtitle: String = "") {
+        self.titleKey = titleKey
+        self.fallback = fallback
+        self.symbolName = symbol
+        self.televisionSubtitle = televisionSubtitle
+    }
+
     var body: some View {
         #if os(tvOS)
         // Same badge-and-text rhythm as TVFeatureTile, so settings tiles match the other TV cards.
         HStack(spacing: 22) {
-            TVIconBadge(symbol: destination.symbol).accessibilityHidden(true)
+            TVIconBadge(symbol: symbolName).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
                 title.font(TVType.body.weight(.semibold)).lineLimit(1)
-                Text(destination.televisionSubtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !televisionSubtitle.isEmpty {
+                    Text(televisionSubtitle).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
         }.padding(24).frame(maxWidth: .infinity, alignment: .leading).frame(height: TVLayout.cardHeight)
         #else
-        HStack(spacing: 12) {
-            symbol(size: 16, side: 28, radius: 8)
+        HStack(spacing: AppTheme.informationRowGap) {
+            symbol(size: 16, side: AppTheme.informationIconWidth, radius: 8)
             title.foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-        }.padding(.vertical, 2)
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { _ in AppTheme.informationTitleOffset }
+        .padding(.vertical, 2)
         #endif
     }
-    private var title: some View { NastartSettingsText(key: destination.titleKey, fallback: destination.title) }
+    private var title: some View { NastartSettingsText(key: titleKey, fallback: fallback) }
     private func symbol(size: CGFloat, side: CGFloat, radius: CGFloat) -> some View {
-        Image(systemName: destination.symbol).font(.system(size: size, weight: .medium))
-            .foregroundStyle(AppTheme.accent).frame(width: side, height: side)
-            .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: radius))
+        NastartIconBadge(symbol: symbolName, side: side, iconSize: size, cornerRadius: radius)
+    }
+}
+
+/// Shared Claude-benchmark monochrome/terracotta icon badge across cards and rows.
+struct NastartIconBadge: View {
+    let symbol: String
+    var side: CGFloat = AppTheme.iconBadgeSize
+    var iconSize: CGFloat = 16
+    var cornerRadius: CGFloat = AppTheme.iconBadgeCornerRadius
+    var foreground: Color = AppTheme.accent
+    var background: Color = AppTheme.accent.opacity(0.11)
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: iconSize, weight: .medium))
+            .foregroundStyle(foreground)
+            .frame(width: side, height: side)
+            .background(background, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -155,6 +196,157 @@ struct NastartLaunchpadCardRows: View {
     }
 }
 
+/// Shared monochrome/terracotta icon column so vector symbols align on one vertical rail across cards.
+struct NastartRowIcon: View {
+    let symbol: String
+    var color: Color = AppTheme.accent
+    var size: CGFloat = 16
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: AppTheme.informationIconWidth, height: 22, alignment: .center)
+            .accessibilityHidden(true)
+    }
+}
+
+struct NastartIconRowLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var color: Color = AppTheme.accent
+
+    init(_ title: LocalizedStringKey, symbol: String, color: Color = AppTheme.accent) {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+    }
+
+    var body: some View {
+        HStack(spacing: AppTheme.informationRowGap) {
+            NastartRowIcon(symbol: symbol, color: color)
+            Text(title)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        #if os(iOS)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in AppTheme.informationTitleOffset }
+        #endif
+    }
+}
+
+struct NastartIconValueRow<Value: View>: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var color: Color = AppTheme.accent
+    @ViewBuilder let value: () -> Value
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(_ title: LocalizedStringKey, symbol: String, color: Color = AppTheme.accent, @ViewBuilder value: @escaping () -> Value) {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+        self.value = value
+    }
+
+    init(_ title: LocalizedStringKey, symbol: String, value text: String, color: Color = AppTheme.accent) where Value == Text {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+        self.value = { Text(text) }
+    }
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    NastartIconRowLabel(title, symbol: symbol, color: color)
+                    value()
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, AppTheme.informationTitleOffset)
+                }
+            } else {
+                LabeledContent {
+                    value()
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .multilineTextAlignment(.trailing)
+                } label: {
+                    NastartIconRowLabel(title, symbol: symbol, color: color)
+                }
+            }
+        }
+        #if os(iOS)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in AppTheme.informationTitleOffset }
+        #endif
+    }
+}
+
+#if !os(tvOS)
+/// Shared adaptive single-select menu row: title left and value+chevron right at standard size,
+/// wrapping the full selected value onto line 2 under accessibility sizes without truncation.
+struct NastartAdaptiveMenuRow<Value: Hashable>: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let selectedTitle: String
+    @Binding var selection: Value
+    let options: [(Value, String)]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Menu {
+            Picker("", selection: $selection) {
+                ForEach(options, id: \.0) { option in
+                    Text(option.1).tag(option.0)
+                }
+            }
+        } label: {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    stackedContent
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        NastartIconRowLabel(title, symbol: symbol)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        valueBadge(multiline: false)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: AppTheme.settingsRowMinHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .accessibilityElement(children: .combine)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in AppTheme.informationTitleOffset }
+    }
+
+    private var stackedContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NastartIconRowLabel(title, symbol: symbol)
+                .multilineTextAlignment(.leading)
+            valueBadge(multiline: true)
+                .padding(.leading, AppTheme.informationTitleOffset)
+        }
+    }
+
+    private func valueBadge(multiline: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(selectedTitle)
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.accentDeep)
+                .multilineTextAlignment(multiline ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(AppTheme.accentDeep)
+                .accessibilityHidden(true)
+        }
+    }
+}
+#endif
+
 private struct NastartLaunchpadCardOptionLabel: View {
     let key: String
     let fallback: String
@@ -162,8 +354,11 @@ private struct NastartLaunchpadCardOptionLabel: View {
     @Environment(\.isFocused) private var focused
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(iconColor)
-                .frame(width: 28).accessibilityHidden(true)
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(iconColor)
+                .frame(width: 28, height: 22, alignment: .center)
+                .accessibilityHidden(true)
             NastartSettingsText(key: key, fallback: fallback)
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(textColor)
@@ -321,7 +516,7 @@ struct NastartTVSyncOverview: View {
 }
 #endif
 
-/// Presentation only: the owner supplies the current membership, never a receipt.
+/// The membership shown by the iOS Plus page and the shared previews.
 enum NastartPlusMembership: Equatable {
     case free, active, expired, unavailable
     var key: String {
@@ -342,44 +537,62 @@ enum NastartPlusMembership: Equatable {
     }
 }
 
-/// The same read-only overview is mounted by both real Plus pages and previews.
-/// Its surface is supplied by the host so it never owns a theme/account store.
 struct NastartPlusOverview: View {
     let membership: NastartPlusMembership
     let surface: AnyView
     var showsMembership = true
+    #if os(iOS)
+    var subscriptionStore: EntitlementStore? = nil
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     private let features: [(key: String, title: String, symbol: String, detail: String)] = [
-        ("cards", "更多启动台卡片", "square.grid.2x2", "按需安排常用服务"),
-        ("icloud", "跨设备 iCloud 同步", "icloud", "同步已支持的设置与内容"),
-        ("themes", "高级启动台主题", "paintpalette", "选择适合自己的界面风格"),
-        ("reminders", "更多提醒与监测项", "bell.badge", "集中查看需要关注的事项")
+        ("themes", "流光高级外观", "sparkles", "解锁通透渐变「流光」界面，「清流」与「栈列」排版永久免费"),
+        ("icloud", "自动 iCloud 云同步", "icloud", "自动同步已支持的启动台布局、外观偏好与事项，过期保留本机数据")
     ]
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if showsMembership {
-            panel {
-                VStack(alignment: .leading, spacing: 16) {
-                    Label("Nastart Plus", systemImage: "sparkles")
-                        .font(titleFont).foregroundStyle(AppTheme.accent)
-                    NastartSettingsText(key: "plus.overview.intro", fallback: "为常用的设备、服务与日常管理，留出更多可能。")
-                        .font(bodyFont).fixedSize(horizontal: false, vertical: true)
-                    Label {
-                        NastartSettingsText(key: membership.key, fallback: membership.title)
-                    } icon: {
-                        Image(systemName: membership == .active ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(membership == .active ? Color.green : .secondary)
-                    }.font(bodyFont).accessibilityIdentifier("plus.overview.status")
+                panel {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Label("Nastart Plus", systemImage: "sparkles")
+                            .font(titleFont).foregroundStyle(AppTheme.accent)
+                        NastartSettingsText(key: "plus.overview.intro", fallback: "为常用的设备、服务与日常管理，留出更多可能。")
+                            .font(bodyFont).fixedSize(horizontal: false, vertical: true)
+                        Label {
+                            NastartSettingsText(key: membership.key, fallback: membership.title)
+                        } icon: {
+                            Image(systemName: membership == .active ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(membership == .active ? Color.green : .secondary)
+                        }.font(bodyFont).accessibilityIdentifier("plus.overview.status")
+                        #if os(iOS) && DEBUG
+                        if subscriptionStore?.isDebugPlusActive == true {
+                            Text("plus.status.debug_active")
+                                .font(captionFont).foregroundStyle(.secondary)
+                        }
+                        #elseif os(tvOS) && DEBUG
+                        if membership == .active {
+                            Text("plus.status.debug_active")
+                                .font(captionFont).foregroundStyle(.secondary)
+                        }
+                        #endif
+                    }
                 }
-            }
-            if membership != .active { panel {
-                VStack(alignment: .leading, spacing: 10) {
-                    NastartSettingsText(key: "plus.overview.purchase_title", fallback: "购买暂未开放")
-                        .font(sectionFont).accessibilityAddTraits(.isHeader)
-                    NastartSettingsText(key: "plus.overview.purchase_detail", fallback: "当前版本尚未开放购买与恢复。正式价格和购买方式将在开放时展示。")
-                        .font(bodyFont).fixedSize(horizontal: false, vertical: true)
-                }.accessibilityIdentifier("plus.overview.availability")
-            } }
+                #if os(iOS)
+                if let subscriptionStore {
+                    panel { NastartPlusPurchaseOptions(store: subscriptionStore) }
+                }
+                #else
+                if membership != .active {
+                    panel {
+                        VStack(alignment: .leading, spacing: 10) {
+                            NastartSettingsText(key: "plus.overview.purchase_title", fallback: "购买暂未开放")
+                                .font(sectionFont).accessibilityAddTraits(.isHeader)
+                            NastartSettingsText(key: "plus.overview.purchase_detail", fallback: "当前版本尚未开放购买与恢复。正式价格和购买方式将在开放时展示。")
+                                .font(bodyFont).fixedSize(horizontal: false, vertical: true)
+                        }.accessibilityIdentifier("plus.overview.availability")
+                    }
+                }
+                #endif
             }
             featureSection
         }.frame(maxWidth: contentWidth, alignment: .leading).frame(maxWidth: .infinity)
@@ -391,14 +604,11 @@ struct NastartPlusOverview: View {
             if typeSize.isAccessibilitySize {
                 ForEach(features, id: \.key) { feature in featurePanel(feature) }
             } else {
-                ForEach(0..<2, id: \.self) { row in
-                    HStack(alignment: .top, spacing: 12) {
-                        featurePanel(features[row * 2])
-                        featurePanel(features[row * 2 + 1])
-                    }.fixedSize(horizontal: false, vertical: true)
-                }
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(features, id: \.key) { feature in featurePanel(feature) }
+                }.fixedSize(horizontal: false, vertical: true)
             }
-            NastartSettingsText(key: "plus.overview.scope", fallback: "具体可用功能以当前设备为准，部分功能仍在完善中。")
+            NastartSettingsText(key: "plus.overview.scope", fallback: "核心功能（含卡片、多服务连接、提醒与「清流／栈列」主题）永久免费；Plus 到期后自动保留本机数据。")
                 .font(captionFont).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: contentWidth, alignment: .leading).frame(maxWidth: .infinity)
     }
@@ -410,7 +620,7 @@ struct NastartPlusOverview: View {
                 NastartSettingsText(key: "plus.feature." + feature.key, fallback: feature.title)
                     .font(sectionFont).fixedSize(horizontal: false, vertical: true)
                 if feature.key == "icloud" {
-                    #if os(tvOS)
+                    #if os(tvOS) && !NASTART_TV_ICLOUD
                     NastartSettingsText(key: "plus.overview.tv_sync", fallback: "此电视暂未提供 iCloud 同步")
                         .font(bodyFont).fixedSize(horizontal: false, vertical: true)
                     #else
@@ -470,8 +680,103 @@ struct NastartPlusOverview: View {
     }
 }
 
+#if os(iOS)
+private struct NastartPlusPurchaseOptions: View {
+    @ObservedObject var store: EntitlementStore
+    @State private var showsSubscriptionManagement = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if store.plusStatus == .active {
+                Button("plus.action.manage") { showsSubscriptionManagement = true }
+                    .accessibilityIdentifier("plus.subscription.manage")
+            } else {
+                Text("plus.pricing").font(.headline).accessibilityAddTraits(.isHeader)
+                catalog
+            }
+            Button("plus.action.restore") {
+                Task { await store.restorePurchases() }
+            }.accessibilityIdentifier("plus.purchase.restore")
+
+            if store.isOperating {
+                ProgressView().accessibilityLabel(Text("plus.purchase.processing"))
+            }
+            if let feedback = store.feedback {
+                Text(LocalizedStringKey(feedback.rawValue))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("plus.purchase.feedback")
+            }
+            Text("plus.subscription.footer")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .disabled(store.isOperating)
+        .manageSubscriptionsSheet(isPresented: $showsSubscriptionManagement)
+        .onChange(of: showsSubscriptionManagement) { isPresented in
+            if !isPresented { Task { await store.refreshEntitlements() } }
+        }
+    }
+
+    @ViewBuilder
+    private var catalog: some View {
+        if !AppStore.canMakePayments {
+            Text("plus.error.restricted").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            switch store.catalog {
+            case .loading:
+                ProgressView("plus.pricing.loading")
+            case .unavailable:
+                retryCatalog
+            case .available(let products):
+                ForEach(PlusStore.Plan.allCases, id: \.self) { plan in
+                    if let product = products[plan] {
+                        planButton(plan, product: product)
+                    }
+                }
+                if products.count < PlusStore.Plan.allCases.count { retryCatalog }
+                Text("plus.pricing.note").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var retryCatalog: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("plus.purchase.unavailable").font(.footnote).foregroundStyle(.secondary)
+            Button("plus.action.retry") { Task { await store.loadProducts() } }
+        }
+    }
+
+    private func planButton(_ plan: PlusStore.Plan, product: Product) -> some View {
+        let title: LocalizedStringKey = plan == .monthly ? "plus.plan.monthly" : "plus.plan.yearly"
+        let price: LocalizedStringKey = plan == .monthly
+            ? "plus.plan.monthly.display_price \(product.displayPrice)"
+            : "plus.plan.yearly.display_price \(product.displayPrice)"
+        return Button {
+            Task { await store.purchase(plan) }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title).fontWeight(.semibold)
+                    Spacer()
+                    Text(price)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).fontWeight(.semibold)
+                    Text(price)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.vertical, 5)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier(plan.rawValue)
+    }
+}
+#endif
+
 /// Storage scope, not a query of saved accounts or cached media.
 struct NastartPrivacyDataRows: View {
+    #if os(iOS)
+    var showsPolicyLink = false
+    #endif
+
     private let rows: [(id: String, title: String, symbol: String, detail: String)] = [
         ("credentials", "登录凭据", "key", "保存在当前设备的系统钥匙串中"),
         ("local", "本机内容", "internaldrive", "媒体索引、设备文件进度、事项与外观保存在本机"),
@@ -484,8 +789,7 @@ struct NastartPrivacyDataRows: View {
             if index > 0 { Divider() }
             #endif
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: row.symbol).foregroundStyle(AppTheme.accent)
-                    .frame(width: 26).accessibilityHidden(true)
+                NastartRowIcon(symbol: row.symbol)
                 VStack(alignment: .leading, spacing: 6) {
                     NastartSettingsText(key: "privacy.summary." + row.id + ".title", fallback: row.title)
                         .font(labelFont)
@@ -501,6 +805,13 @@ struct NastartPrivacyDataRows: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
         }
+        #if os(iOS)
+        if showsPolicyLink, let policyURL = URL(string: "https://nastart.lagransun.cn/privacy.html") {
+            Link(destination: policyURL) {
+                NastartPrivacyActionLabel(key: "mine.privacy.policy", symbol: "arrow.up.right.square")
+            }.accessibilityIdentifier("privacy.policy.link")
+        }
+        #endif
     }
     private func detail(_ row: (id: String, title: String, symbol: String, detail: String)) -> some View {
         NastartSettingsText(key: "privacy.summary." + row.id + ".detail", fallback: row.detail)
@@ -526,8 +837,7 @@ struct NastartPrivacyActionLabel: View {
     let symbol: String
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(AppTheme.accent)
-                .frame(width: 26).accessibilityHidden(true)
+            NastartRowIcon(symbol: symbol)
             Text(LocalizedStringKey(key)).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -683,8 +993,7 @@ struct NastartHelpTopicLabel: View {
     let topic: NastartHelpTopic
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: topic.symbol).foregroundStyle(AppTheme.accent)
-                .frame(width: 28).accessibilityHidden(true)
+            NastartRowIcon(symbol: topic.symbol)
             VStack(alignment: .leading, spacing: 6) {
                 NastartSettingsText(key: "help." + topic.id + ".title", fallback: topic.title)
                     .font(titleFont).foregroundStyle(.primary)
@@ -754,7 +1063,7 @@ enum NastartPlayerServiceState: String {
 }
 
 enum NastartPlayerIntegrations {
-    static let products: [MediaServiceProduct] = [.jellyfin, .emby, .plex, .navidrome]
+    static let products: [MediaServiceProduct] = [.jellyfin, .emby, .plex, .audioStation, .navidrome, .subsonic]
     static func symbol(for product: MediaServiceProduct) -> String {
         switch product {
         case .jellyfin: return "play.rectangle"
@@ -783,11 +1092,9 @@ struct NastartPlayerIntegrationRows: View {
                         status(product).multilineTextAlignment(.trailing)
                     }
                 }
-                if product != .jellyfin {
-                    NastartSettingsText(key: "mine.players.integration.native_pending", fallback: "原生媒体库尚未接入")
-                        .font(captionFont).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                NastartSettingsText(key: "mine.players.integration.native_ready", fallback: "已支持原生媒体库与播放")
+                    .font(captionFont).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("player.integration." + product.rawValue)
@@ -798,8 +1105,7 @@ struct NastartPlayerIntegrationRows: View {
     }
     private func label(_ product: MediaServiceProduct) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: NastartPlayerIntegrations.symbol(for: product))
-                .foregroundStyle(AppTheme.accent).frame(width: 28).accessibilityHidden(true)
+            NastartRowIcon(symbol: NastartPlayerIntegrations.symbol(for: product))
             Text(product.title).fixedSize(horizontal: false, vertical: true)
         }
         #if os(tvOS)
@@ -870,42 +1176,134 @@ struct NastartPlayerDefaultsRows: View {
         #endif
     }
     private func label(key: String, title: String, symbol: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(AppTheme.accent).accessibilityHidden(true)
+        HStack(spacing: 12) {
+            NastartRowIcon(symbol: symbol)
             NastartSettingsText(key: key, fallback: title)
         }.fixedSize(horizontal: false, vertical: true)
     }
 }
 
 enum AppTheme {
-    // Nastart's visual language: graphite surfaces, warm amber actions, and
-    // restrained translucency. Keep the palette semantic so every feature
-    // can share the same hierarchy in light and dark appearance.
-    static let accent = Color(red: 0.96, green: 0.56, blue: 0.19)
-    static let accentDeep = Color(red: 0.72, green: 0.31, blue: 0.08)
-    static let softAccent = Color(red: 1.0, green: 0.94, blue: 0.86)
-    static let primaryAction = Color(red: 0.13, green: 0.14, blue: 0.16)
+    // Claude-inspired warm monochrome visual language: warm paper #F9F9F7 in
+    // light mode, deep obsidian #121214 in dark mode, pure cards, full-pill
+    // capsules, and terracotta #CC7D5F / #D97953 accents.
     #if os(tvOS)
-    private static func adaptiveSurface(light: Double, dark: Double) -> Color {
+    private static func adaptiveRGB(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
         Color(uiColor: UIColor { traits in
-            let value = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(white: value, alpha: 1)
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
         })
     }
-    static let background = adaptiveSurface(light: 0.96, dark: 0.075)
-    static let groupedBackground = background
-    static let secondarySurface = adaptiveSurface(light: 1, dark: 0.14)
-    static let elevatedSurface = secondarySurface
-    static let hairline = Color.primary.opacity(0.08)
     #else
-    static let background = Color(.systemBackground)
-    static let groupedBackground = Color(.systemGroupedBackground)
-    static let secondarySurface = Color(.secondarySystemGroupedBackground)
-    static let elevatedSurface = Color(.secondarySystemBackground)
-    static let hairline = Color(.separator).opacity(0.38)
+    private static func adaptiveRGB(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+    }
     #endif
-    static let cardCornerRadius: CGFloat = 22
+
+    static let accent = adaptiveRGB(
+        light: (0.800, 0.490, 0.373), // #CC7D5F
+        dark: (0.851, 0.475, 0.325)   // #D97953
+    )
+    static let accentDeep = adaptiveRGB(
+        light: (0.651, 0.361, 0.255), // #A65C41
+        dark: (0.910, 0.560, 0.410)
+    )
+    static let softAccent = adaptiveRGB(
+        light: (0.953, 0.890, 0.863),
+        dark: (0.259, 0.165, 0.133)
+    )
+    static let primaryAction = Color(red: 0.122, green: 0.122, blue: 0.122) // #1F1F1F
+    static let primaryInk = adaptiveRGB(
+        light: (0.122, 0.122, 0.122), // #1F1F1F
+        dark: (0.957, 0.957, 0.945)   // #F4F4F1
+    )
+    static let secondaryInk = adaptiveRGB(
+        light: (0.340, 0.330, 0.310), // >= 7.5:1 on warm paper & white surfaces
+        dark: (0.745, 0.737, 0.718)   // >= 9.0:1 on dark surfaces
+    )
+    static let pillFill = adaptiveRGB(
+        light: (0.941, 0.937, 0.937), // #F0EFEF
+        dark: (0.204, 0.204, 0.204)   // #343434
+    )
+    static let pillFillSubtle = adaptiveRGB(
+        light: (0.933, 0.929, 0.914), // #EEEDE9
+        dark: (0.173, 0.173, 0.180)   // #2C2C2E
+    )
+    static let selectedRowFill = adaptiveRGB(
+        light: (0.937, 0.937, 0.918), // #EFEFEA
+        dark: (0.255, 0.255, 0.255)   // #414141
+    )
+    static let background = adaptiveRGB(
+        light: (0.976, 0.976, 0.969), // #F9F9F7
+        dark: (0.071, 0.071, 0.078)   // #121214
+    )
+    static let groupedBackground = background
+    static let secondarySurface = adaptiveRGB(
+        light: (1.000, 1.000, 1.000), // #FFFFFF
+        dark: (0.110, 0.110, 0.118)   // #1C1C1E
+    )
+    static let elevatedSurface = pillFill
+    static let hairline = adaptiveRGB(
+        light: (0.890, 0.886, 0.875),
+        dark: (0.220, 0.220, 0.235)
+    )
+    static let invertedBackground = adaptiveRGB(
+        light: (0.122, 0.122, 0.122), // #1F1F1F
+        dark: (0.957, 0.957, 0.945)   // #F4F4F1
+    )
+    static let invertedForeground = adaptiveRGB(
+        light: (1.000, 1.000, 1.000), // #FFFFFF
+        dark: (0.071, 0.071, 0.078)   // #121214
+    )
+
+    static let cardCornerRadius: CGFloat = 20
+    static let innerCardCornerRadius: CGFloat = 14
+    static let iconBadgeCornerRadius: CGFloat = 10
+    static let iconBadgeSize: CGFloat = 34
+    static let sheetCornerRadius: CGFloat = 24
+    static let barCornerRadius: CGFloat = 24
     static let actionCornerRadius: CGFloat = 14
+    static let smallCapsuleHeight: CGFloat = 36
+    static let mediumCapsuleHeight: CGFloat = 44
+    static let controlSpacing: CGFloat = 10
+    static let sectionSpacing: CGFloat = 12
+    static let inlineContentSpacing: CGFloat = 16
+    static let sectionHeaderHeight: CGFloat = 28
+    static let settingsRowMinHeight: CGFloat = 44
+    static let floatingMenuRowHeight: CGFloat = 42
+    static let floatingMenuRightMargin: CGFloat = 14
+    static let grabberWidth: CGFloat = 98
+    static let grabberHeight: CGFloat = 24
+    static let closeButtonSize: CGFloat = 36
+    static let backButtonSize: CGFloat = 44
+
+    static let statusHealthy = adaptiveRGB(
+        light: (0.180, 0.545, 0.341), // #2E8B57
+        dark: (0.310, 0.780, 0.490)   // #4FC77D
+    )
+    static let statusWarning = adaptiveRGB(
+        light: (0.765, 0.467, 0.078), // #C37714
+        dark: (0.961, 0.659, 0.145)   // #F5A825
+    )
+    static let statusDanger = adaptiveRGB(
+        light: (0.784, 0.243, 0.231), // #C83E3B
+        dark: (0.937, 0.325, 0.314)   // #EF5350
+    )
+
+    static let informationIconWidth: CGFloat = 28
+    static let informationRowGap: CGFloat = 12
+    static let informationTitleOffset = informationIconWidth + informationRowGap
+
+    static let heroSerifFont = Font.system(.title2, design: .serif)
+    static let pageTitleFont = Font.headline.weight(.semibold)
+    static let rowTitleFont = Font.body
+    static let bodyFont = Font.body
+    static let captionDetailFont = Font.subheadline
+    static let capsuleFont = Font.subheadline.weight(.medium)
+
     static func glassColors(dark: Bool) -> [Color] {
         dark
             ? [Color(red: 0.13, green: 0.16, blue: 0.36), Color(red: 0.32, green: 0.15, blue: 0.24), Color(red: 0.07, green: 0.31, blue: 0.34)]
@@ -914,7 +1312,7 @@ enum AppTheme {
     static let screenGradient = LinearGradient(
         colors: [
             groupedBackground,
-            accent.opacity(0.035),
+            accent.opacity(0.03),
             groupedBackground
         ],
         startPoint: .topLeading,
@@ -977,10 +1375,9 @@ struct NastartPrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(foregroundColor)
             .modifier(NastartPrimaryButtonSize())
             .padding(.horizontal, 18)
-            .background(backgroundColor)
-            .clipShape(RoundedRectangle(cornerRadius: AppTheme.actionCornerRadius, style: .continuous))
+            .background(backgroundColor, in: Capsule())
             .overlay {
-                RoundedRectangle(cornerRadius: AppTheme.actionCornerRadius, style: .continuous)
+                Capsule()
                     .stroke(focused ? AppTheme.accent : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0), lineWidth: focused ? 3 : 1)
             }
             .opacity(configuration.isPressed ? 0.82 : 1)
@@ -992,19 +1389,15 @@ struct NastartPrimaryButtonStyle: ButtonStyle {
     }
 
     private var foregroundColor: Color {
-        guard isEnabled else { return Color(.secondaryLabel) }
-        return focused || colorScheme == .dark ? .black : .white
+        guard isEnabled else { return AppTheme.secondaryInk }
+        return focused ? .black : AppTheme.invertedForeground
     }
 
     private var backgroundColor: Color {
         guard isEnabled else {
-            #if os(tvOS)
-            return Color.gray.opacity(0.3)
-            #else
-            return Color(.systemGray4)
-            #endif
+            return AppTheme.pillFill
         }
-        return focused ? AppTheme.accent : (colorScheme == .dark ? .white : AppTheme.primaryAction)
+        return focused ? AppTheme.accent : AppTheme.invertedBackground
     }
 }
 
@@ -1013,8 +1406,85 @@ private struct NastartPrimaryButtonSize: ViewModifier {
         #if os(tvOS)
         content.frame(minWidth: 220, minHeight: 56)
         #else
-        content.frame(maxWidth: .infinity, minHeight: 50)
+        content.frame(maxWidth: .infinity, minHeight: AppTheme.mediumCapsuleHeight)
         #endif
+    }
+}
+
+/// Full-pill capsule button adhering to Claude v0.1 heights (35.7pt small / 44pt medium)
+/// and automatic black<->white inversion across light and dark mode.
+struct NastartPillButtonStyle: ButtonStyle {
+    enum Size {
+        case small
+        case medium
+
+        var height: CGFloat {
+            switch self {
+            case .small: return AppTheme.smallCapsuleHeight
+            case .medium: return AppTheme.mediumCapsuleHeight
+            }
+        }
+
+        var minWidth: CGFloat {
+            switch self {
+            case .small: return 0
+            case .medium: return 104
+            }
+        }
+    }
+
+    enum Tone {
+        case inverted
+        case tonal
+        case accent
+    }
+
+    var size: Size = .medium
+    var tone: Tone = .inverted
+    var expandsHorizontally = false
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(tvOS)
+    @Environment(\.isFocused) private var focused
+    #else
+    private let focused = false
+    #endif
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(AppTheme.capsuleFont)
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 18)
+            .frame(minWidth: size.minWidth, maxWidth: expandsHorizontally ? .infinity : nil, minHeight: size.height, maxHeight: size.height)
+            .background(backgroundColor, in: Capsule())
+            .overlay {
+                if focused {
+                    Capsule().stroke(AppTheme.accent, lineWidth: 3)
+                } else {
+                    Capsule().stroke(AppTheme.hairline.opacity(tone == .tonal ? 0.85 : 0.25), lineWidth: 1)
+                }
+            }
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+    }
+
+    private var foregroundColor: Color {
+        if focused { return .black }
+        switch tone {
+        case .inverted: return AppTheme.invertedForeground
+        case .tonal: return AppTheme.primaryInk
+        case .accent: return .white
+        }
+    }
+
+    private var backgroundColor: Color {
+        if focused { return AppTheme.accent }
+        switch tone {
+        case .inverted: return AppTheme.invertedBackground
+        case .tonal: return AppTheme.pillFill
+        case .accent: return AppTheme.accent
+        }
     }
 }
 
@@ -1029,15 +1499,15 @@ struct NastartSecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(focused && isEnabled ? Color.black : (isEnabled ? AppTheme.accent : .secondary))
-            .frame(minHeight: 42)
-            .padding(.horizontal, 14)
-            .background(focused && isEnabled ? AppTheme.accent : AppTheme.accent.opacity(isEnabled ? 0.10 : 0.05))
+            .font(AppTheme.capsuleFont)
+            .foregroundStyle(focused && isEnabled ? Color.black : (isEnabled ? AppTheme.primaryInk : .secondary))
+            .frame(minHeight: AppTheme.mediumCapsuleHeight)
+            .padding(.horizontal, 18)
+            .background(focused && isEnabled ? AppTheme.accent : AppTheme.pillFill.opacity(isEnabled ? 1 : 0.55))
             .clipShape(Capsule())
             .overlay {
                 Capsule()
-                    .stroke(AppTheme.accent.opacity(focused ? 1 : (isEnabled ? 0.28 : 0.12)), lineWidth: focused ? 3 : 1)
+                    .stroke(focused ? AppTheme.accent : AppTheme.hairline, lineWidth: focused ? 3 : 1)
             }
             .opacity(configuration.isPressed && !reduceMotion ? 0.72 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
@@ -1066,7 +1536,7 @@ struct NastartStatusChip: View {
 #if !os(tvOS)
 
 extension View {
-    func nastartCard(cornerRadius: CGFloat = 22, elevated: Bool = false) -> some View {
+    func nastartCard(cornerRadius: CGFloat = AppTheme.cardCornerRadius, elevated: Bool = false) -> some View {
         self
             .modifier(NastartCardSurface())
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -1090,11 +1560,12 @@ extension View {
 
 // One theme canvas for root pages and destinations, including modal forms.
 struct NastartThemeBackground: View {
+    var continuousCanvas = false
     @EnvironmentObject private var appearance: AppearanceStore
     @EnvironmentObject private var entitlement: EntitlementStore
     @Environment(\.colorScheme) private var scheme
     private var theme: LaunchpadTheme {
-        entitlement.canUse(.advancedThemes) ? appearance.launchpadTheme : .cleanGrid
+        entitlement.effectiveLaunchpadTheme(appearance.launchpadTheme)
     }
     var body: some View {
         ZStack {
@@ -1102,61 +1573,177 @@ struct NastartThemeBackground: View {
             if theme == .glassDeck {
                 LinearGradient(colors: AppTheme.glassColors(dark: scheme == .dark),
                     startPoint: .topLeading, endPoint: .bottomTrailing)
-            } else if theme == .commandCenter {
-                LinearGradient(colors: [AppTheme.groupedBackground, AppTheme.accent.opacity(scheme == .dark ? 0.10 : 0.05)], startPoint: .top, endPoint: .bottom)
+            } else if theme == .commandCenter && !continuousCanvas {
+                LinearGradient(
+                    colors: [
+                        AppTheme.accent.opacity(scheme == .dark ? 0.14 : 0.08),
+                        AppTheme.groupedBackground,
+                        AppTheme.groupedBackground,
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
         }.ignoresSafeArea()
     }
 }
 
 private struct NastartPageTheme: ViewModifier {
-    @EnvironmentObject private var appearance: AppearanceStore
-    @EnvironmentObject private var entitlement: EntitlementStore
+    var continuousCanvas = false
     @ViewBuilder func body(content: Content) -> some View {
-        if appearance.launchpadTheme != .cleanGrid && entitlement.canUse(.advancedThemes) {
-            content.scrollContentBackground(.hidden)
-                .background { NastartThemeBackground() }
-        } else { content }
+        content
+            .scrollContentBackground(.hidden)
+            .background { NastartThemeBackground(continuousCanvas: continuousCanvas) }
     }
 }
 
-/// iPad 等宽屏上把列表和正文限制在约 720pt 的可读宽度并居中；滚动区域和背景仍铺满整屏，
-/// 页边空白处也能滚动。iPhone（紧凑宽度）不变；iOS 16 没有 `contentMargins`，保持原样。
-private struct NastartReadableWidth: ViewModifier {
-    static let maxWidth: CGFloat = 720
-    @Environment(\.horizontalSizeClass) private var widthClass
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 17.0, *), widthClass == .regular {
-            GeometryReader { proxy in
-                content.contentMargins(.horizontal, max(0, (proxy.size.width - Self.maxWidth) / 2), for: .scrollContent)
-            }
-        } else { content }
+private struct NastartAlignedInformationRowsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var nastartAlignedInformationRows: Bool {
+        get { self[NastartAlignedInformationRowsKey.self] }
+        set { self[NastartAlignedInformationRowsKey.self] = newValue }
     }
 }
 
 extension View {
-    func nastartReadableWidth() -> some View { modifier(NastartReadableWidth()) }
-    func nastartPageTheme() -> some View { modifier(NastartPageTheme()) }
+    func nastartPageList() -> some View {
+        listStyle(.insetGrouped)
+            .modifier(MediaInformationListMargins())
+            .environment(\.nastartAlignedInformationRows, true)
+    }
+
+    func nastartPageContent() -> some View {
+        nastartContentColumn(maxWidth: MediaInformationPageLayout.maximumContentWidth)
+    }
+
+    func nastartArticleContent() -> some View {
+        nastartContentColumn(maxWidth: 700)
+    }
+
+    private func nastartContentColumn(maxWidth: CGFloat) -> some View {
+        frame(maxWidth: maxWidth, alignment: .leading)
+            .padding(.horizontal, MediaInformationPageLayout.edge)
+            .frame(maxWidth: .infinity)
+    }
+
+    func nastartPageTheme(continuousCanvas: Bool = false) -> some View {
+        modifier(NastartPageTheme(continuousCanvas: continuousCanvas))
+    }
+
+    @ViewBuilder func nastartListTopMargin(_ spacing: CGFloat? = AppTheme.inlineContentSpacing) -> some View {
+        if #available(iOS 17.0, *), let spacing {
+            contentMargins(.top, spacing, for: .scrollContent)
+        } else {
+            self
+        }
+    }
+
+    func nastartRootNavigationTitle(_ title: LocalizedStringKey) -> some View {
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(title)
+                        .font(.headline.weight(.regular))
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+    }
     func nastartSurface() -> some View { background { NastartSurfaceBackground() } }
+    func nastartStackedGroup(highlightBorder: Bool = true) -> some View {
+        nastartSurface()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(highlightBorder ? AppTheme.accent.opacity(0.18) : AppTheme.hairline, lineWidth: 1)
+            }
+    }
+
+    func nastartStackedRoot() -> some View { modifier(NastartStackedRootStyle()) }
+    func nastartStackedPageList(
+        continuousCanvas: Bool = false,
+        topMargin: CGFloat? = nil
+    ) -> some View {
+        nastartListTopMargin(topMargin)
+            .nastartPageList()
+            .nastartStackedRoot()
+            .nastartPageTheme(continuousCanvas: continuousCanvas)
+    }
+    func nastartInlineStackedPageList() -> some View {
+        nastartStackedPageList(continuousCanvas: true, topMargin: AppTheme.inlineContentSpacing)
+    }
+    @ViewBuilder func nastartPaneNavigationTitle(_ title: LocalizedStringKey, embedded: Bool) -> some View {
+        if embedded { self } else { navigationTitle(title) }
+    }
     func nastartListSection() -> some View { modifier(NastartListSectionStyle()) }
+    @ViewBuilder func nastartCompactListSpacing() -> some View {
+        if #available(iOS 17.0, *) {
+            self.listSectionSpacing(AppTheme.sectionSpacing)
+        } else {
+            self
+        }
+    }
 }
 
-/// Keep native controls and Dynamic Type sizing while giving information lists
-/// the same compact status rail used by the command theme on the launchpad.
+struct NastartStackedPage<Content: View>: View {
+    @EnvironmentObject private var appearance: AppearanceStore
+    @EnvironmentObject private var entitlement: EntitlementStore
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: (CGFloat?) -> Content
+
+    var body: some View {
+        if entitlement.effectiveLaunchpadTheme(appearance.launchpadTheme) == .commandCenter {
+            GeometryReader { proxy in
+                let width = proxy.size.width
+                let split = UIDevice.current.userInterfaceIdiom == .pad &&
+                    MediaInformationPageLayout.usesStackedColumns(width: width, accessibilitySize: typeSize.isAccessibilitySize)
+                content(split ? MediaInformationPageLayout.stackedLeadingWidth(for: width) : nil)
+                    .frame(maxWidth: split ? MediaInformationPageLayout.maximumContentWidth + 2 * MediaInformationPageLayout.edge : .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            content(nil)
+        }
+    }
+}
+
+private struct NastartStackedRootStyle: ViewModifier {
+    @EnvironmentObject private var appearance: AppearanceStore
+    @EnvironmentObject private var entitlement: EntitlementStore
+
+    func body(content: Content) -> some View {
+        let stacked = entitlement.effectiveLaunchpadTheme(appearance.launchpadTheme) == .commandCenter
+        // A nil value inherits the existing system or screen-specific row floor.
+        content.transformEnvironment(\.defaultMinListRowHeight) { height in
+            if stacked { height = max(height, 44) }
+        }
+    }
+}
+
+/// Preserve native controls, grouping and Dynamic Type while aligning information rows.
 private struct NastartListSectionStyle: ViewModifier {
     @EnvironmentObject private var appearance: AppearanceStore
     @EnvironmentObject private var entitlement: EntitlementStore
+    @Environment(\.nastartAlignedInformationRows) private var alignsRows
+
+    private var isStacked: Bool {
+        entitlement.effectiveLaunchpadTheme(appearance.launchpadTheme) == .commandCenter
+    }
+
     @ViewBuilder func body(content: Content) -> some View {
-        if appearance.launchpadTheme == .commandCenter && entitlement.canUse(.advancedThemes) {
+        let rowInset = MediaInformationPageLayout.rowInset
+        let insets = EdgeInsets(top: 6, leading: rowInset, bottom: 6, trailing: rowInset)
+        if isStacked {
             content
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(
-                    NastartSurfaceBackground().overlay(alignment: .leading) {
-                        Rectangle().fill(AppTheme.accent.opacity(0.40)).frame(width: 2)
-                    }
-                )
-                .listRowSeparatorTint(AppTheme.accent.opacity(0.18))
+                .listRowInsets(insets)
+                .listRowBackground(NastartSurfaceBackground().mediaInformationRowMeasurement())
+                .listRowSeparatorTint(.primary.opacity(0.12))
                 .monospacedDigit()
+        } else if alignsRows {
+            content.listRowInsets(insets).listRowBackground(NastartSurfaceBackground().mediaInformationRowMeasurement())
         } else {
             content.listRowBackground(NastartSurfaceBackground())
         }
@@ -1172,7 +1759,7 @@ struct NastartSurfaceBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewBuilder var body: some View {
-        if appearance.launchpadTheme == .glassDeck && entitlement.canUse(.advancedThemes) {
+        if entitlement.effectiveLaunchpadTheme(appearance.launchpadTheme) == .glassDeck {
             if reduceTransparency {
                 scheme == .dark ? Color(red: 0.16, green: 0.20, blue: 0.30) : Color(red: 0.86, green: 0.88, blue: 0.95)
             } else {
@@ -1188,6 +1775,310 @@ private struct NastartCardSurface: ViewModifier {
     }
 }
 
+/// 40pt grouped section header matching Claude v0.1 spacing rhythm.
+struct NastartSectionHeader40: View {
+    let title: LocalizedStringKey
+    var trailing: String? = nil
+
+    var body: some View {
+        HStack(alignment: .lastTextBaseline) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(AppTheme.secondaryInk)
+            Spacer()
+            if let trailing {
+                Text(trailing)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
+            }
+        }
+        .frame(minHeight: AppTheme.sectionHeaderHeight, alignment: .bottom)
+        .padding(.bottom, 4)
+    }
+}
+
+/// Three-row skeleton placeholder (circle avatar + long bar + short bar) for loading states.
+struct NastartSkeletonRows: View {
+    var rowCount: Int = 3
+    @State private var shimmer = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(0..<max(1, rowCount), id: \.self) { _ in
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(AppTheme.pillFill)
+                        .frame(width: 42, height: 42)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule()
+                            .fill(AppTheme.pillFill)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 12)
+                            .padding(.trailing, 32)
+                        Capsule()
+                            .fill(AppTheme.pillFillSubtle)
+                            .frame(width: 120, height: 10)
+                    }
+                }
+                .opacity(shimmer ? 0.55 : 0.95)
+            }
+        }
+        .padding(.vertical, 8)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                shimmer = true
+            }
+        }
+    }
+}
+
+/// Unified empty state: centered icon badge, title, concise next-step description,
+/// and at most one primary/recovery action button.
+struct NastartEmptyStateCard: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let message: LocalizedStringKey
+    var actionTitle: LocalizedStringKey? = nil
+    var actionIdentifier: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(AppTheme.secondaryInk)
+                .frame(width: 56, height: 56)
+                .background(AppTheme.pillFill, in: Circle())
+                .accessibilityHidden(true)
+            Text(title)
+                .font(AppTheme.rowTitleFont.weight(.medium))
+                .foregroundStyle(AppTheme.primaryInk)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(message)
+                .font(AppTheme.captionDetailFont)
+                .foregroundStyle(AppTheme.secondaryInk)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(NastartSecondaryButtonStyle())
+                    .tint(AppTheme.accentDeep)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier(actionIdentifier ?? "")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .padding(.horizontal, 20)
+    }
+}
+
+/// Aesthetic/connection mode option card (115x102 proportion from Claude spec).
+struct NastartChoiceCard: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let isSelected: Bool
+    var badge: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.primaryInk)
+                    .frame(width: 36, height: 36)
+                    .background(isSelected ? AppTheme.softAccent : AppTheme.pillFill, in: Circle())
+                Text(title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 102)
+            .padding(.horizontal, 6)
+            .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius - 4, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius - 4, style: .continuous)
+                    .stroke(isSelected ? AppTheme.accent : AppTheme.hairline, lineWidth: isSelected ? 2 : 1)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// My Servers style 6-cell OTP box backed by an accessible TextField for native paste/keypad.
+struct NastartSixDigitOTPEntry: View {
+    @Binding var code: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let digits = Array(code.filter(\.isNumber).prefix(6))
+        ZStack {
+            TextField("", text: Binding(
+                get: { code },
+                set: { code = String($0.filter(\.isNumber).prefix(6)) }
+            ))
+            .keyboardType(.numberPad)
+            .textContentType(.oneTimeCode)
+            .focused($focused)
+            .opacity(0.015)
+            .frame(height: 52)
+            .accessibilityLabel("6 位配对码")
+
+            HStack(spacing: AppTheme.controlSpacing) {
+                ForEach(0..<6, id: \.self) { index in
+                    let charText = index < digits.count ? String(digits[index]) : ""
+                    let isCursor = focused && index == min(digits.count, 5)
+                    Text(charText.isEmpty ? "•" : charText)
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(charText.isEmpty ? AppTheme.secondaryInk.opacity(0.45) : AppTheme.primaryInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(AppTheme.pillFillSubtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(isCursor ? AppTheme.accent : AppTheme.hairline, lineWidth: isCursor ? 2 : 1)
+                        }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { focused = true }
+        }
+    }
+}
+
+/// Floating "..." action card (right edge 14pt, row height 42pt, 24pt radius + shadow, tap outside to close).
+struct NastartFloatingMenuOverlay<MenuContent: View>: View {
+    @Binding var isPresented: Bool
+    var topOffset: CGFloat = 58
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    var body: some View {
+        if isPresented {
+            ZStack(alignment: .topTrailing) {
+                Color.black.opacity(0.18)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.16)) { isPresented = false }
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    menuContent()
+                }
+                .padding(8)
+                .frame(width: 236)
+                .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
+                        .stroke(AppTheme.hairline, lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.16), radius: 22, x: 0, y: 10)
+                .padding(.top, topOffset)
+                .padding(.trailing, AppTheme.floatingMenuRightMargin)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .topTrailing)))
+            }
+            .zIndex(50)
+        }
+    }
+}
+
+struct NastartFloatingMenuRow: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var role: ButtonRole? = nil
+    var isSelected: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            HStack(spacing: AppTheme.controlSpacing) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(role == .destructive ? .red : AppTheme.primaryInk)
+                Spacer()
+                Image(systemName: symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(role == .destructive ? .red : (isSelected ? AppTheme.accent : AppTheme.secondaryInk))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: AppTheme.floatingMenuRowHeight)
+            .background(isSelected ? AppTheme.selectedRowFill : .clear, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Half-height sheet shell with centered 98x24 grabber and top-left 36x36 close button.
+struct NastartHalfSheetShell<Content: View>: View {
+    let title: LocalizedStringKey
+    @Environment(\.dismiss) private var dismiss
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppTheme.primaryInk)
+                            .frame(width: AppTheme.closeButtonSize, height: AppTheme.closeButtonSize)
+                            .background(AppTheme.pillFill, in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭")
+                    Spacer()
+                }
+                Capsule()
+                    .fill(AppTheme.secondaryInk.opacity(0.35))
+                    .frame(width: 40, height: 4)
+                    .frame(width: AppTheme.grabberWidth, height: AppTheme.grabberHeight)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            HStack {
+                Text(title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryInk)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+
+            content()
+        }
+        .background(AppTheme.groupedBackground.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.hidden)
+        .nastartSheetCornerRadius(AppTheme.sheetCornerRadius)
+    }
+}
+
+private extension View {
+    @ViewBuilder func nastartSheetCornerRadius(_ radius: CGFloat) -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationCornerRadius(radius)
+        } else {
+            self
+        }
+    }
+}
+
 #endif
 
 #if DEBUG
@@ -1196,6 +2087,7 @@ private struct NastartCardSurface: ViewModifier {
 /// disabled (see `OfflineAppearanceHost`); it never reads or writes the user's standard defaults.
 struct NastartOfflineUIRoot: View {
     let configuration: OfflineUIConfiguration
+    @Environment(\.dynamicTypeSize) private var systemTypeSize
     private var dark: Bool { configuration.appearance == .dark }
     private var background: AnyView {
         switch configuration.theme {
@@ -1217,6 +2109,14 @@ struct NastartOfflineUIRoot: View {
                 NastartOfflineThemeGalleryScene(background: background, surface: surface)
             } else if configuration.scenario == .localLibrary {
                 NastartOfflineLocalLibraryScene(configuration: configuration, background: background, surface: surface)
+            } else if configuration.scenario == .audioStationScroll {
+                NastartOfflineAudioStationScrollScene(configuration: configuration)
+            } else if configuration.scenario == .audioNowPlaying {
+                if ProcessInfo.processInfo.arguments.contains("--offline-video-panels") {
+                    OfflineVideoAccessoryScene(theme: LaunchpadTheme(rawValue: configuration.theme.rawValue) ?? .cleanGrid)
+                } else {
+                    OfflineAudioNowPlayingScene()
+                }
             } else if [.launchpadRoot, .devicesRoot, .tasksRoot].contains(configuration.scenario) {
                 NastartOfflineRootScene(configuration: configuration)
             } else if [.mineInfo, .diagnostics].contains(configuration.scenario) {
@@ -1229,26 +2129,243 @@ struct NastartOfflineUIRoot: View {
             #endif
         }
         .preferredColorScheme(dark ? .dark : .light)
-        .dynamicTypeSize(configuration.textSize == .large ? .accessibility2 : .large)
+        .environment(\.dynamicTypeSize, configuration.textSize == .large ? .accessibility2 : systemTypeSize)
         .tint(AppTheme.accent)
     }
     @ViewBuilder private var existingScene: some View {
+        let mediaAppearance = NetworkMediaAppearance(
+            accent: AppTheme.accent,
+            background: background,
+            surface: surface,
+            commandStyle: configuration.theme == .commandCenter,
+            offlineDynamicTypeSize: configuration.textSize == .large ? .accessibility2 : nil
+        )
         if [.settings, .syncSettings, .privacy, .privacyReset, .privacyCache, .privacyExport, .playerSettings, .help, .helpDetail, .plus, .plusActive, .plusExpired, .plusFeatures].contains(configuration.scenario) {
             NastartOfflineSettingsScene(configuration: configuration, background: background, surface: surface)
         } else if [.connection, .connectionHTTP, .connectionEdit, .connectionError, .connectionBusy, .connectionActions].contains(configuration.scenario) {
             NavigationStack {
-                OfflineWebDAVFormScene(configuration: configuration, appearance: NetworkMediaAppearance(
-                    accent: AppTheme.accent, background: background, surface: surface,
-                    commandStyle: configuration.theme == .commandCenter))
+                OfflineWebDAVFormScene(configuration: configuration, appearance: mediaAppearance)
             }
         } else {
-            OfflineMediaScene(configuration: configuration, appearance: NetworkMediaAppearance(
-                accent: AppTheme.accent, background: background,
-                surface: surface, commandStyle: configuration.theme == .commandCenter))
+            OfflineMediaScene(configuration: configuration, appearance: mediaAppearance)
         }
     }
 }
 #if os(iOS)
+private actor OfflineAudioPlaylistState {
+    var createdPlaylists: [[String: Any]] = []
+    var songsByPlaylist: [String: [[String: Any]]] = [
+        "personal-1": [["id": "seed-1", "title": "初始曲目", "path": "/Fixture/seed-1.mp3"]],
+    ]
+
+    func createPlaylist(named name: String) -> [String: Any] {
+        let id = "personal-created-\(createdPlaylists.count + 1)"
+        let row: [String: Any] = ["id": id, "name": name, "library": "personal", "is_readonly": false]
+        createdPlaylists.append(row)
+        songsByPlaylist[id] = []
+        return row
+    }
+
+    func allPlaylists() -> [[String: Any]] {
+        [
+            ["id": "shared", "name": "__SYNO_AUDIO_SHARED_SONGS__", "library": "shared"],
+            ["id": "readonly-1", "name": "只读精选歌单", "is_readonly": true, "library": "personal"],
+            ["id": "personal-1", "name": "合成可写歌单", "library": "personal"],
+        ] + createdPlaylists
+    }
+
+    func append(_ songID: String, to playlistID: String) {
+        var rows = songsByPlaylist[playlistID] ?? []
+        if !rows.contains(where: { ($0["id"] as? String) == songID }) {
+            rows.append(["id": songID, "title": "合成回填曲目", "path": "/Fixture/\(songID).mp3"])
+            songsByPlaylist[playlistID] = rows
+        }
+    }
+
+    func songsJSON(for playlistID: String) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "success": true,
+            "data": ["playlists": [["id": playlistID, "additional": ["songs": songsByPlaylist[playlistID] ?? []]]]],
+        ])
+    }
+}
+
+private struct NastartOfflineAudioStationScrollScene: View {
+    @StateObject private var host: OfflineRootStoresHost
+    @StateObject private var store: AudioStationStore
+    @StateObject private var navidromeStore: NavidromeStore
+    private let showsNavidrome: Bool
+
+    init(configuration: OfflineUIConfiguration) {
+        _host = StateObject(wrappedValue: OfflineRootStoresHost(
+            theme: LaunchpadTheme(rawValue: configuration.theme.rawValue) ?? .cleanGrid,
+            dark: configuration.appearance == .dark))
+        let navidromeCollections = ProcessInfo.processInfo.arguments.contains("--offline-navidrome-collections")
+        self.showsNavidrome = navidromeCollections
+        let collectionTracks = ProcessInfo.processInfo.arguments.contains("--offline-stacked-collection-tracks")
+        let playedArtworkDirectory = ProcessInfo.processInfo.environment["NASTART_OFFLINE_PLAYED_ARTWORK"]
+            .flatMap(UUID.init(uuidString:)).map {
+                FileManager.default.temporaryDirectory.appendingPathComponent("audio-played-fixture-\($0.uuidString)")
+            }
+        let playedArtworkFixture = playedArtworkDirectory != nil
+        let songActionsFixture = ProcessInfo.processInfo.arguments.contains("--offline-audio-song-actions")
+        let readOnlyPlaylistFixture = ProcessInfo.processInfo.arguments.contains("--offline-audio-readonly-playlist")
+        var audioURL: URL?
+        if let directory = playedArtworkDirectory {
+            let file = directory.appendingPathComponent("fixture.mp3")
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try OfflineAudioNowPlayingScene.playedArtworkMP3().write(to: file, options: .atomic)
+                audioURL = file
+            } catch { audioURL = nil }
+        }
+        let playlistFixtureState = OfflineAudioPlaylistState()
+        _store = StateObject(wrappedValue: AudioStationStore(offlineClient: AudioStationClient { request in
+            guard let url = request.url, url.host == "127.0.0.1" else { throw AudioStationError.invalidResponse }
+            var params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if let httpBody = request.httpBody, let form = String(data: httpBody, encoding: .utf8) {
+                params.append(contentsOf: URLComponents(string: "http://127.0.0.1/?" + form)?.queryItems ?? [])
+            }
+            func param(_ name: String) -> String? { params.first(where: { $0.name == name })?.value }
+            guard let api = param("api") else { throw AudioStationError.invalidResponse }
+            let data: [String: Any]
+            switch api {
+            case "SYNO.AudioStation.Album" where playedArtworkFixture:
+                data = ["albums": [["id": "fixture-album", "name": "合成回填专辑", "song_count": 1]]]
+            case "SYNO.AudioStation.Song" where playedArtworkFixture:
+                let insideAlbum = param("album") == "合成回填专辑"
+                let track: [String: Any] = ["id": "fixture-member", "title": "合成回填曲目", "album_id": "fixture-album",
+                    "additional": ["song_tag": ["album": "合成回填专辑", "album_artist": "合成专辑艺人", "year": 2005],
+                                   "song_audio": ["codec": "mp3", "duration": 46]]]
+                data = (insideAlbum || songActionsFixture) ? ["songs": [track], "total": 1] : ["songs": [], "total": 0]
+            case "SYNO.AudioStation.Song" where param("album") == "合成专辑 1" &&
+                ProcessInfo.processInfo.arguments.contains("--offline-stacked-album-tracks"):
+                let tracks: [[String: Any]] = (1...2).map { number in
+                    ["id": "stacked-album-\(number)", "title": "合成曲目 \(number)",
+                     "path": "/Fixture/\(number).mp3",
+                     "additional": ["song_tag": ["track": number, "album": "合成专辑 1", "artist": "合成歌手"],
+                                    "song_audio": ["codec": "mp3", "duration": 60]]]
+                }
+                data = ["songs": tracks, "total": tracks.count]
+            case "SYNO.AudioStation.Song" where collectionTracks && param("artist") == "合成歌手 1":
+                let tracks: [[String: Any]] = (1...2).map { number in
+                    ["id": "stacked-artist-\(number)", "title": "歌手曲目 \(number)",
+                     "path": "/Fixture/artist-\(number).mp3",
+                     "additional": ["song_tag": ["track": number, "album": "合成专辑 1", "artist": "合成歌手 1"],
+                                    "song_audio": ["codec": "flac", "duration": 95]]]
+                }
+                data = ["songs": tracks, "total": tracks.count]
+            case "SYNO.AudioStation.Artist" where collectionTracks:
+                data = ["artists": [["name": "合成歌手 1"]], "total": 1]
+            case "SYNO.AudioStation.Album":
+                let featured = ["合成专辑 1", "合成专辑 2", "合成发现红", "合成发现绿", "合成发现蓝"]
+                let catalog = (3...39).map { "合成专辑 \($0)" } + ["JAY"]
+                data = ["albums": (featured + catalog).map { ["name": $0, "album_artist": "合成歌手"] }]
+            case "SYNO.AudioStation.Playlist" where collectionTracks && param("method") == "getinfo":
+                let songs: [[String: Any]] = (1...2).map { number in
+                    ["id": "stacked-pl-\(number)", "title": "歌单曲目 \(number)",
+                     "path": "/Fixture/pl-\(number).flac",
+                     "additional": ["song_tag": ["track": number, "album": "合成专辑 1", "artist": "合成歌手 1"],
+                                    "song_audio": ["codec": "flac", "duration": 110]]]
+                }
+                data = ["playlists": [["id": param("id") ?? "playlist-1", "additional": ["songs": songs]]]]
+            case "SYNO.AudioStation.Playlist" where songActionsFixture:
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                if param("method") == "getinfo" {
+                    let id = param("id") ?? "personal-1"
+                    return (try await playlistFixtureState.songsJSON(for: id), response)
+                } else if param("method") == "create" {
+                    let name = param("name")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "新建歌单"
+                    let created = await playlistFixtureState.createPlaylist(named: name.isEmpty ? "新建歌单" : name)
+                    data = ["id": created["id"] as? String ?? "personal-created-1", "playlist": created]
+                } else if param("method") == "updatesongs" {
+                    if let id = param("id"), let songID = param("songs") {
+                        await playlistFixtureState.append(songID, to: id)
+                    }
+                    data = [:]
+                } else {
+                    data = ["playlists": await playlistFixtureState.allPlaylists()]
+                }
+            case "SYNO.AudioStation.Playlist":
+                data = ["playlists": (1...8).map { ["id": "playlist-\($0)", "name": "合成歌单 \($0)"] }]
+            default: data = [:]
+            }
+            return (try JSONSerialization.data(withJSONObject: ["success": true, "data": data]),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, playedArtworkCache: .init(directory: playedArtworkDirectory?.appendingPathComponent("cache")),
+           authorization: AudioStationSession(
+               baseURL: URL(string: "http://127.0.0.1:1/")!,
+               sid: "fixture",
+               username: "fixture",
+               canEditPlaylists: !readOnlyPlaylistFixture
+           ),
+           offlinePlaybackURL: audioURL))
+        let navSuite = "offline.navidrome." + UUID().uuidString
+        let navDefaults = UserDefaults(suiteName: navSuite) ?? .standard
+        let navEndpoint = URL(string: "https://nav.example.test:4533")!
+        let navStore = NavidromeStore(
+            title: "Navidrome",
+            endpoint: navEndpoint,
+            defaults: navDefaults,
+            clientFactory: { url, _ in
+                try SubsonicClient(endpoint: url, transport: { req, _ in
+                    let path = req.url?.path ?? ""
+                    let body: String
+                    if path.hasSuffix("rest/getAlbumList2.view") {
+                        body = #"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al-1","name":"合成专辑 A","artist":"合成歌手 1","songCount":2,"year":2024}]}}}"#
+                    } else if path.hasSuffix("rest/getArtists.view") {
+                        body = #"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"H","artist":[{"id":"ar-1","name":"合成歌手 1","albumCount":1}]}]}}}"#
+                    } else if path.hasSuffix("rest/getArtist.view") {
+                        body = #"{"subsonic-response":{"status":"ok","artist":{"id":"ar-1","name":"合成歌手 1","albumCount":1,"album":[{"id":"al-1","name":"合成专辑 A","artist":"合成歌手 1","songCount":2,"year":2024}]}}}"#
+                    } else if path.hasSuffix("rest/getAlbum.view") {
+                        body = #"{"subsonic-response":{"status":"ok","album":{"id":"al-1","name":"合成专辑 A","artist":"合成歌手 1","songCount":2,"song":[{"id":"s-1","title":"专辑曲目 1","artist":"合成歌手 1","album":"合成专辑 A","track":1,"duration":180,"suffix":"flac"},{"id":"s-2","title":"专辑曲目 2","artist":"合成歌手 1","album":"合成专辑 A","track":2,"duration":190,"suffix":"flac"}]}}}"#
+                    } else if path.hasSuffix("rest/getPlaylists.view") {
+                        body = #"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl-1","name":"合成歌单 A","owner":"alice","songCount":2,"duration":370}]}}}"#
+                    } else if path.hasSuffix("rest/getPlaylist.view") {
+                        body = #"{"subsonic-response":{"status":"ok","playlist":{"id":"pl-1","name":"合成歌单 A","owner":"alice","songCount":2,"duration":370,"entry":[{"id":"s-1","title":"歌单曲目 1","artist":"合成歌手 1","album":"合成专辑 A","track":1,"duration":180,"suffix":"flac"},{"id":"s-2","title":"歌单曲目 2","artist":"合成歌手 1","album":"合成专辑 A","track":2,"duration":190,"suffix":"flac"}]}}}"#
+                    } else {
+                        body = #"{"subsonic-response":{"status":"ok"}}"#
+                    }
+                    return PublicMediaServiceResponse(statusCode: 200, data: Data(body.utf8))
+                }, saltProvider: { "s1" })
+            }
+        )
+        if navidromeCollections {
+            navStore.installAuthenticatedSessionForTesting(SubsonicSession(endpoint: navEndpoint, username: "alice", password: "pw", serverType: "navidrome"))
+        }
+        _navidromeStore = StateObject(wrappedValue: navStore)
+    }
+
+    var body: some View {
+        AppTabRootView(sectionOverride: { section in
+            if section == .launchpad {
+                return AnyView(NavigationStack {
+                    if showsNavidrome {
+                        NavidromeLibraryView(offlineStore: navidromeStore)
+                            .task {
+                                if navidromeStore.playlists.isEmpty { await navidromeStore.loadOverview() }
+                            }
+                    } else {
+                        GeometryReader { viewport in
+                            let testsShortViewport = ProcessInfo.processInfo.arguments.contains("--offline-audio-short-portrait")
+                            AudioStationLibraryView(offlineStore: store)
+                                .frame(maxHeight: testsShortViewport ? min(480, viewport.size.height) : .infinity)
+                                .task {
+                                    if store.albums.isEmpty { await store.loadOverview() }
+                                }
+                        }
+                    }
+                })
+            }
+            return AnyView(Color.clear)
+        })
+        .environmentObject(host.connectionStore)
+        .environmentObject(host.appearanceStore)
+        .environmentObject(host.entitlementStore)
+        .environmentObject(host.dataStore)
+    }
+}
+
 /// 真实“存储与媒体”页，不带 NAS 上下文、服务或文件入口，因此不会恢复 NAS 会话或做局域网发现。
 /// 测试者手动添加本机回环只读 WebDAV（如 http://127.0.0.1:8089）。媒体库与连接写入本安装的
 /// 正式存储，仅在自建模拟器上使用。
@@ -1279,7 +2396,8 @@ private struct NastartOfflineLocalLibraryScene: View {
     let dataStore: AppDataStore
     let connectionStore: NASConnectionStore
     let appearanceStore: AppearanceStore
-    let entitlementStore = EntitlementStore()
+    let entitlementStore: EntitlementStore
+    let cloudSyncStore: CloudSyncStore
     let mediaLibraryRouter = MediaLibraryRouter()
 
     /// `theme`/`dark` 来自 `--offline-ui-theme`/`--offline-ui-appearance`，只写进临时域。
@@ -1291,9 +2409,35 @@ private struct NastartOfflineLocalLibraryScene: View {
         suite.set(theme.rawValue, forKey: LaunchpadTheme.storageKey)
         suite.set((dark ? AppThemeMode.dark : .light).rawValue, forKey: AppThemeMode.storageKey)
         self.suite = suite
-        dataStore = AppDataStore.offlineFixture(defaults: suite)
-        connectionStore = NASConnectionStore(offlineFixture: dataStore.device)
+        let unconnected = ProcessInfo.processInfo.arguments.contains("--offline-ui-unconnected")
+        let recoveryFailed = ProcessInfo.processInfo.arguments.contains("--offline-ui-recovery-failed")
+        dataStore = AppDataStore.offlineFixture(
+            defaults: suite,
+            provider: unconnected ? DisconnectedAppDataProvider() : MockAppDataProvider()
+        )
+        if recoveryFailed {
+            dataStore.setTestingConnectionRecoveryFailed()
+        }
+        if ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-layout") {
+            dataStore.setTestingP1Layout(
+                includesImageDigest: ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-image-digest"),
+                emptyServices: ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-empty")
+            )
+        }
+        if ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-tasks") {
+            dataStore.setTestingP1Tasks(empty: ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-empty"))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--offline-ui-healthy-services") {
+            dataStore.setTestingHealthyServices()
+        }
+        connectionStore = NASConnectionStore(
+            offlineFixture: dataStore.device,
+            connected: !unconnected && !recoveryFailed
+        )
         appearanceStore = AppearanceStore(defaults: suite, noteChange: {})
+        cloudSyncStore = CloudSyncStore(defaults: suite)
+        let freeEntitlement = ProcessInfo.processInfo.arguments.contains("--offline-ios-free-entitlement")
+        entitlementStore = EntitlementStore(offlineFixtureStatus: freeEntitlement ? .free : .active)
     }
 
     deinit {
@@ -1304,6 +2448,9 @@ private struct NastartOfflineLocalLibraryScene: View {
 private struct NastartOfflineRootScene: View {
     let scenario: OfflineUIConfiguration.Scenario
     @StateObject private var host: OfflineRootStoresHost
+    private var usesNarrowViewport: Bool {
+        ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-narrow")
+    }
     init(configuration: OfflineUIConfiguration) {
         scenario = configuration.scenario
         _host = StateObject(wrappedValue: OfflineRootStoresHost(
@@ -1315,15 +2462,21 @@ private struct NastartOfflineRootScene: View {
             switch scenario {
             case .devicesRoot: DevicesView()
             case .tasksRoot: TasksView()
-            default: LaunchpadView()
+            default:
+                if ProcessInfo.processInfo.arguments.contains("--offline-ui-mine-root") { MineView() }
+                else { LaunchpadView() }
             }
         }
         .environmentObject(host.dataStore)
         .environmentObject(host.connectionStore)
         .environmentObject(host.entitlementStore)
         .environmentObject(host.appearanceStore)
+        .environmentObject(host.cloudSyncStore)
         .environmentObject(host.mediaLibraryRouter)
+        .environmentObject(DiagnosticLogStore.shared)
         .defaultAppStorage(host.suite)
+        .transformEnvironment(\.horizontalSizeClass) { if usesNarrowViewport { $0 = .compact } }
+        .frame(maxWidth: usesNarrowViewport ? 440 : .infinity)
         .safeAreaInset(edge: .bottom) {
             Text("离线界面测试 · 示例数据，不联网、不保存").font(.caption2).dynamicTypeSize(.large)
                 .foregroundStyle(.secondary).padding(.vertical, 8)
@@ -1340,11 +2493,12 @@ final class OfflineAppearanceHost: ObservableObject {
     let suite: UserDefaults
     let store: AppearanceStore
 
-    init() {
+    init(theme: LaunchpadTheme? = nil) {
         UserDefaults.standard.removePersistentDomain(forName: Self.suiteName)
         guard let suite = UserDefaults(suiteName: Self.suiteName) else {
             preconditionFailure("离线界面测试：无法创建临时偏好域")
         }
+        if let theme { suite.set(theme.rawValue, forKey: LaunchpadTheme.storageKey) }
         self.suite = suite
         self.store = AppearanceStore(defaults: suite, noteChange: {})
     }
@@ -1431,7 +2585,7 @@ private struct NastartOfflineSettingsScene: View {
                 else { settings }
             }
             #if os(iOS)
-            .nastartReadableWidth()
+            .nastartPageList()
             #endif
             .background { background.ignoresSafeArea() }
             .navigationTitle(previewTitle)

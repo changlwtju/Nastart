@@ -6,12 +6,15 @@ public struct LocalSeriesMetadata: Codable, Equatable, Sendable {
     public let year: Int?
     public let plot: String?
     public var artwork: LocalArtworkReference?
-    init(folder: DAVPath, title: String, year: Int? = nil, plot: String? = nil, artwork: LocalArtworkReference? = nil) {
-        self.folder = folder; self.title = title; self.year = year; self.plot = plot; self.artwork = artwork
+    public var backdrop: LocalArtworkReference?
+    public var nfoFingerprint: String?
+    init(folder: DAVPath, title: String, year: Int? = nil, plot: String? = nil, artwork: LocalArtworkReference? = nil, nfoFingerprint: String? = nil) {
+        self.folder = folder; self.title = title; self.year = year; self.plot = plot; self.artwork = artwork; self.nfoFingerprint = nfoFingerprint
     }
     func isValid(root: DAVPath, video: DAVPath) -> Bool {
         folder.isWithin(root) && video.isWithin(folder) && !title.isEmpty && title.count <= 512
             && (artwork.map { $0.isValid(root: root) && $0.path.parent == folder } ?? true)
+            && (backdrop.map { $0.isValid(root: root) && $0.path.parent == folder } ?? true)
     }
 }
 

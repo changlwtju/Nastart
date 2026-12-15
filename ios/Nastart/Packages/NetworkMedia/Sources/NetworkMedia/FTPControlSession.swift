@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OSLog
 
 /// One logged-in FTP control connection. Owned by a single task at a time; any
 /// failure ends it, because the control stream may then be out of step.
@@ -13,6 +14,25 @@ final class FTPControlSession: @unchecked Sendable {
   private var control: FTPWire!
   private var replies: FTPReplies!
   private var peer = ""
+  private var stage = "controlConnect"
+  private static let log = Logger(subsystem: "com.changliwen.nastart", category: "FTP")
+
+  func diagnosed(_ error: Error, operation: String) -> Error {
+    if error is CancellationError || Task.isCancelled { return CancellationError() }
+    let mapped: Error
+    switch error {
+    case FTPListingError.limit: mapped = FTPReadError.limit
+    case FTPListingError.ambiguousListing: mapped = FTPReadError.directoryAmbiguous
+    case is FTPListingError: mapped = FTPReadError.directoryMalformed
+    case is NWError where ["dataConnect", "dataRead"].contains(stage): mapped = FTPReadError.dataConnectionUnavailable
+    case is NWError: mapped = stage == "controlConnect" ? FTPReadError.unreachable : FTPReadError.closed
+    default: mapped = error
+    }
+    let code = (error as NSError).code
+    let kind = (mapped as? FTPReadError).map { String(describing: $0) } ?? String(describing: type(of: mapped))
+    Self.log.error("operation=\(operation, privacy: .public) stage=\(self.stage, privacy: .public) kind=\(kind, privacy: .public) code=\(code, privacy: .public)")
+    return mapped
+  }
   private var protected: Bool { server.security != .plainFTP }
 
   init(
@@ -32,25 +52,30 @@ final class FTPControlSession: @unchecked Sendable {
   }
 
   func open() async throws {
+    stage = "controlConnect"
     control = try FTPWire(
       host: server.host, port: server.port, protected: protected,
       upgrade: server.security == .explicitTLS, name: server.host, anchor: anchor, pin: nil,
       owned: owned)
     do { try await control.ready() } catch is NWError { throw FTPReadError.unreachable }
+    stage = "controlGreeting"
     peer = try control.peer()
     replies = FTPReplies(control)
     if server.security != .explicitTLS { try await replies.expect(220) }
     if protected {
+      stage = "dataProtection"
       guard control.trust.snapshot().0 != nil else { throw FTPReadError.tlsUnverified }
       try await command("PBSZ 0")
       try await replies.expect(200)
       try await command("PROT P")
       try await replies.expect(200)
     }
+    stage = "features"
     try await command("FEAT")
     try await replies.expect(211)
     try FTPFeatureReply.validate(replies.lastLines)
     let needsFactSelection = !FTPFeatureReply.requiredFactsAreActive(replies.lastLines)
+    stage = "login"
     try await command("USER " + credential.username)
     let user = try await replies.read()
     if user.0 == 331 {
@@ -59,6 +84,7 @@ final class FTPControlSession: @unchecked Sendable {
     } else if user.0 != 230 {
       throw FTPReadError.unexpected(user.0)
     }
+    stage = "options"
     try await command("TYPE I")
     try await replies.expect(200)
     // RFC 2640 makes UTF-8 the default, but Synology DSM sends its legacy code page until asked.
@@ -67,13 +93,22 @@ final class FTPControlSession: @unchecked Sendable {
     _ = try await replies.read()
     if needsFactSelection {
       try await command("OPTS MLST type;size;modify;unique;")
-      try await replies.expect(200)
+      let options = try await replies.read()
+      // Some NAS servers advertise MLST but do not implement fact selection.
+      // The listing and playback validators still check the facts actually returned.
+      guard [200, 500, 501, 502, 504].contains(options.0) else {
+        throw FTPReadError.unexpected(options.0)
+      }
+      if options.0 != 200 {
+        Self.log.info("stage=options result=usingServerFacts reply=\(options.0, privacy: .public)")
+      }
     }
   }
 
   private func openData(_ prepare: (() async throws -> Void)? = nil, operation: String) async throws
     -> FTPWire
   {
+    stage = "passiveMode"
     try await command("EPSV")
     var passive = try await replies.read()
     var epsv = true
@@ -90,12 +125,14 @@ final class FTPControlSession: @unchecked Sendable {
     let data = try FTPWire(
       host: peer, port: port, protected: protected, name: server.host, anchor: anchor,
       pin: control.trust.snapshot().0, owned: owned)
+    stage = "transferCommand"
     try await prepare?()
     try await command(operation)
     let preliminary = try await replies.read(allowQueued: true)
     guard [125, 150].contains(preliminary.0) else {
       throw FTPReadError.unexpected(preliminary.0)
     }
+    stage = "dataConnect"
     try await data.ready()
     guard try data.peer() == peer else { throw FTPReadError.peerUnavailable }
     if protected {
@@ -109,6 +146,7 @@ final class FTPControlSession: @unchecked Sendable {
   func transfer(_ operation: String, maximum: Int, expectedLength: Int? = nil) async throws -> Data
   {
     let data = try await openData(operation: operation)
+    stage = "dataRead"
     var payload = Data()
     while true {
       let (chunk, ended) = try await data.receive()
@@ -121,6 +159,7 @@ final class FTPControlSession: @unchecked Sendable {
     }
     data.connection.cancel()
     owned.drop(data.connection)
+    stage = "transferCompletion"
     try await replies.expect(226)
     if let expectedLength, payload.count != expectedLength {
       throw FTPReadError.sourceChanged
@@ -136,37 +175,40 @@ final class FTPControlSession: @unchecked Sendable {
     let argument = directory.commandArgument
     var operation = "MLSD " + argument
     if argument.contains(where: { "[]*?".contains($0) }) {
+      stage = "changeDirectory"
       try await command("CWD " + argument)
       try await replies.expect(250)
       operation = "MLSD"
     }
     let bytes = try await transfer(operation, maximum: limits.bytes)
+    stage = "parseListing"
     return try FTPMLSDListing.parse(bytes, limits: limits)
   }
 
   func metadata(_ path: FTPPath) async throws -> FTPListingEntry {
     replies.beginOperation()
     let argument = path.commandArgument
+    stage = "fileFacts"
     try await command("MLST " + argument)
     do {
       try await replies.expect(250)
       return try FTPMetadataReply.mlst(
         replies.lastLines, relative: argument, absolute: argument, name: path.name)
-    } catch FTPReadError.invalidReply {
-      return try await listedMetadata(path)
-    } catch FTPReadError.unexpected(550) {
+    } catch FTPReadError.invalidReply, FTPReadError.metadataUnavailable,
+            FTPReadError.unexpected(550), FTPListingError.invalidListing {
       return try await listedMetadata(path)
     }
   }
 
   /// Synology DSM reports "No such file" inside a 250 MLST reply for some names its own MLSD
   /// lists, so the parent listing is the second source of the same facts.
-  private func listedMetadata(_ path: FTPPath) async throws -> FTPListingEntry {
+  func listedMetadata(_ path: FTPPath) async throws -> FTPListingEntry {
     guard let parent = path.parent else { throw FTPReadError.metadataUnavailable }
     let entries = try await listing(parent, limits: .library).entries
+    stage = "listedFileFacts"
     guard let entry = entries.first(where: { $0.name.utf8.elementsEqual(path.name.utf8) }),
-      entry.kind == .file, entry.size != nil, entry.modify != nil
-    else { throw FTPReadError.metadataUnavailable }
+          entry.kind == .file else { throw FTPReadError.fileMissing }
+    guard entry.size != nil, entry.modify != nil else { throw FTPReadError.metadataUnavailable }
     return entry
   }
 
@@ -195,6 +237,7 @@ final class FTPControlSession: @unchecked Sendable {
         try await self.command("REST \(offset)")
         try await self.replies.expect(350)
       }, operation: "RETR " + path.commandArgument)
+    stage = "dataRead"
     var remaining = count
     while remaining > 0 {
       activity.waiting()

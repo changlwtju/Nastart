@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nastart 栈列 · 布局原型</title>
+<style>
+:root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: #202020; background: #eee; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
+button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.shell { max-width: 1800px; margin: auto; padding: 22px 26px; }
+header.review h1 { margin: 0; font-size: 30px; font-weight: 620; }
+.review p { margin: 8px 0 0; color: #454545; font-size: 14px; }
+.review-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 17px 0 12px; }
+.review-nav button { background: #fafafa; border-radius: 6px; min-height: 38px; padding: 8px 12px; }
+.review-nav [aria-selected="true"] { background: #333; color: #fff; }
+.board { display: grid; grid-template-columns: 175px 200px 225px minmax(350px, 1fr) minmax(392px, 1.13fr); gap: 12px; }
+.scroller { overflow-x: auto; padding: 3px; }
+.device { min-width: 0; }
+.device h2 { font-size: 15px; font-weight: 650; margin: 5px 0 8px; }
+.device h2 small { color: #545454; font-size: 12px; font-weight: 500; margin-left: 4px; white-space: nowrap; }
+.stage { margin: 0 0 12px; }
+.stage > h3 { margin: 5px 0; font-size: 12px; font-weight: 520; color: #464646; }
+.screen { --ink: #191919; --sub: #535353; --canvas: #fbfbfb; --surface: #efefef; --separator: #d7d7d7; --sel: #dfdfdf; --gutter: 10px; --row: 28px; --gap: 12px; color: var(--ink); background: var(--canvas); border-radius: 10px; display: flex; flex-direction: column; height: 292px; min-width: 0; overflow: hidden; }
+.phone .screen { --gutter: 8px; }
+.wide .screen { --gutter: 15px; --gap: 14px; }
+.tv .screen { --ink: #f7f7f7; --sub: #c3c3c3; --canvas: #222; --surface: #333; --separator: #505050; --sel: #4a4a4a; --row: 29px; --gutter: 18px; --gap: 14px; }
+.nav { min-height: 28px; padding: 0 var(--gutter); display: flex; align-items: center; gap: 6px; justify-content: space-between; font-size: 10px; color: var(--sub); }
+.nav:empty { min-height: 13px; }
+.nav button { padding: 4px 0; }
+.tabbar { display: flex; justify-content: space-around; gap: 3px; background: var(--surface); padding: 4px var(--gutter); font-size: 10px; color: var(--sub); }
+.tabbar span { white-space: nowrap; padding: 3px 0; }
+.tabbar strong { color: var(--ink); }
+.view { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; padding: 0 var(--gutter) 10px; }
+h4 { font-size: 19px; font-weight: 500; margin: 1px 0 3px; line-height: 1.17; overflow-wrap: anywhere; }
+.tv h4 { font-size: 21px; }
+.heading-actions { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.heading-actions button, .text-action { color: var(--ink); font-size: 10px; text-align: left; }
+.heading-actions button { white-space: nowrap; padding: 4px 6px; }
+.text-action { display: block; padding: 6px 5px; margin: 2px 0 4px; }
+.connection { margin: 4px 0 2px; font-weight: 550; font-size: 13px; }
+.context { color: var(--sub); margin: 0 0 8px; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }
+.group + .group { margin-top: 9px; }
+.group h5 { margin: 0 0 4px; font-weight: 620; font-size: 10px; }
+.group .rows { background: var(--surface); border-radius: 5px; }
+.row { position: relative; width: 100%; display: grid; grid-template-columns: 13px minmax(0, 1fr) auto; align-items: center; gap: 5px; min-height: var(--row); padding: 4px 6px; text-align: left; }
+.row + .row::before { content: ""; position: absolute; left: 24px; right: 6px; top: 0; height: 1px; background: var(--separator); }
+.row strong { font-size: 10.5px; font-weight: 530; overflow-wrap: anywhere; line-height: 1.28; }
+.row .mark { color: var(--sub); font-size: 11px; text-align: center; }
+.row .tail { color: var(--sub); font-size: 9px; text-align: right; white-space: nowrap; }
+.row .tail:empty { display: none; }
+.row.selected { background: var(--sel); border-radius: 5px; }
+.row.action:hover, .tile:hover, .nav button:hover { text-decoration: underline; }
+.tv button:focus-visible, .tv .demo-focus { outline: none; background: #f1f1f1; color: #161616; border-radius: 5px; }
+.tv button:focus-visible :is(.mark,.tail), .tv .demo-focus :is(.mark,.tail) { color: #393939; }
+.split { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.5fr); gap: var(--gap); align-items: start; }
+.split.album { grid-template-columns: minmax(0,.75fr) minmax(0,1.5fr); }
+.split > div, .poster-board > div { min-width: 0; }
+.art { display: grid; place-items: center; background: var(--sel); color: var(--sub); border-radius: 5px; font-size: 10px; }
+.album-head { display: flex; gap: 8px; align-items: center; margin: 3px 0 6px; }
+.album-head .art { width: 48px; height: 48px; flex: 0 0 48px; }
+.album .album-head { align-items: start; flex-direction: column; }
+.album .album-head .art { width: 100%; height: auto; max-width: 116px; aspect-ratio: 1; flex: none; }
+.album-head p { margin: 4px 0 0; font-size: 10px; color: var(--sub); }
+.poster-board { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+.wide .poster-board, .tv .poster-board { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.tile { text-align: left; font-size: 10px; line-height: 1.2; padding: 0; width: 100%; display: block; }
+.tile .art { aspect-ratio: 1; margin-bottom: 3px; }
+.tile .poster-title { display: block; min-height: 19px; padding: 2px 3px; }
+.tile.selected .poster-title { background: var(--sel); border-radius: 4px; }
+.primary { width: 100%; display: block; padding: 6px 8px; margin-bottom: 7px; border-radius: 5px; background: var(--sel); text-align: center; font-size: 10px; }
+.tv .primary { text-align: left; }
+.metrics { margin: 8px 0 9px; display: grid; grid-template-columns: repeat(3,minmax(0, 1fr)); gap: 7px; }
+.metric { font-size: 9px; line-height: 14px; }
+.track { display: block; height: 2px; background: var(--separator); border-radius: 2px; margin-top: 3px; }
+.bar { display: block; height: 100%; background: var(--sub); border-radius: 2px; }
+.segments { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.segments button { border-radius: 4px; font-size: 10px; padding: 3px 5px; background: var(--surface); }
+.segments button[aria-pressed="true"] { background: var(--sel); font-weight: 630; }
+.hint { font-size: 10px; color: var(--sub); margin: 6px 0 0; }
+.caption { margin: 4px var(--gutter, 9px) 0; font-size: 10px; color: #505050; min-height: 13px; }
+.print .review-nav, .print .instructions { display: none; }
+.print .review { margin-bottom: 10px; }
+.print .scroller { overflow: visible; }
+.print .screen { height: 274px; }
+body[data-flow="home"] .screen { height: 385px; }
+.print .stage { break-inside: avoid; margin-bottom: 9px; }
+.print .poster-board .art { max-width: 66px; }
+.print .stage:last-child { margin-bottom: 0; }
+@media (max-width: 1410px) { .board { min-width: 1387px; } }
+@media print { .review-nav, .instructions { display: none; } .scroller { overflow: visible; } }
+</style>
+</head>
+<body>
+<main class="shell">
+<header class="review">
+<h1>Nastart 栈列</h1>
+<p id="subtitle"></p>
+<p class="instructions">同数据灰度原型。点击任一视口内的入口独立往返；电视可用方向键、Enter 和 Esc。浏览器焦点演示供设计评审。</p>
+</header>
+<nav class="review-nav" aria-label="原型路线" role="tablist" id="tabs"></nav>
+<div class="scroller"><div class="board" id="board"></div></div>
+</main>
+<script>
+"use strict";
+const devices = [
+  { id: "phone", title: "iPhone 窄屏", measure: "360 pt" },
+  { id: "narrow", title: "iPad 窄窗", measure: "550 pt" },
+  { id: "portrait", title: "iPad 竖窗", measure: "820 pt" },
+  { id: "wide", title: "iPad 宽窗", measure: "1180 pt", split: true },
+  { id: "tv", title: "Apple TV", measure: "1920 × 1080", split: true, tv: true }
+];
+const flows = {
+  files: { label: "设备与文件", subtitle: "设备 → 共享目录 → Backup → 文件详情", stages: [0, 1, 2, 3] },
+  music: { label: "音乐媒体库", subtitle: "存储与媒体 → 音乐媒体库 → 专辑详情", stages: [0, 1, 2] },
+  settings: { label: "我的与设置", subtitle: "我的 → 外观 → App 主题", stages: [0, 1, 2, 3] },
+  home: { label: "启动台与事项", subtitle: "通栏概览、分类清单与事项列表", stages: [0, 1] }
+};
+const params = new URLSearchParams(location.search);
+let flow = Object.hasOwn(flows, params.get("flow")) ? params.get("flow") : "files";
+const printing = params.has("print");
+if (printing) document.body.classList.add("print");
+const board = document.querySelector("#board");
+const tabs = document.querySelector("#tabs");
+const state = Object.fromEntries(devices.map(d => [d.id, {
+  stage: 0, origins: {}, scroll: {}, theme: "stack", category: "media", task: "pending", audit: false, attention: false
+}]));
+const data = {
+  themes: [["clean", "清流"], ["stack", "栈列"], ["glass", "流光"]],
+  albums: [["steps", "山间来信"], ["coast", "海边的日子"], ["time", "凌晨四点"], ["walk", "行走的人"]],
+  tracks: [["first", "山间来信", "03:42"], ["second", "旧站台", "04:16"], ["third", "雾里", "03:08"], ["fourth", "月光下", "04:01"]],
+  roots: ["启动台", "设备", "事项", "我的"]
+};
+function row(label, { id, mark = "·", tail = "", action, selected = false, focus = false, toggle = false } = {}) {
+  const cls = "row" + (selected ? " selected" : "") + (focus ? " demo-focus" : "") + (action ? " action" : "");
+  const attributes = ' class="' + cls + '"' + (id ? ' data-id="' + id + '"' : "");
+  const content = '<span class="mark" aria-hidden="true">' + mark + '</span><strong>' + label + '</strong><span class="tail">' + tail + '</span>';
+  if (!action) return "<div" + attributes + ">" + content + "</div>";
+  return "<button" + attributes + ' data-action="' + action + '"' + (toggle ? ' aria-pressed="' + selected + '"' : "") + ">" + content + "</button>";
+}
+function group(title, rows) {
+  return '<section class="group">' + (title ? "<h5>" + title + "</h5>" : "") + '<div class="rows">' + rows + "</div></section>";
+}
+function heading(title, text = "") { return "<h4>" + title + "</h4>" + (text ? '<p class="context">' + text + "</p>" : ""); }
+function panes(left, right, extra = "") {
+  return '<div class="split ' + extra + '"><div data-lane="left">' + left + '</div><div data-lane="right">' + right + "</div></div>";
+}
+function go(label, id, mark, stage, tail = "›", options = {}) { return row(label, { id, mark, tail, action: "go:" + stage, ...options }); }
+function sample(d, on) {
+  return '<div class="tabbar" aria-label="根导航">' + data.roots.map(text => "<span>" + (text === on ? "<strong>" + text + "</strong>" : text) + "</span>").join("") + '</div>';
+}
+function frame(d, stage, body, back, active, note) {
+  const isRoot = active && stage === 0 || flow === "home";
+  const backButton = back ? '<button data-action="back" data-id="back">‹ ' + back + '</button>' : "";
+  const screen = '<div class="screen">' + (isRoot && d.tv ? sample(d, active) : "") + '<div class="nav">' + backButton + '</div>'
+    + '<div class="view" tabindex="0" aria-label="页面内容">' + body + "</div>" + (isRoot && !d.tv ? sample(d, active) : "") + "</div>";
+  return screen + (note ? '<p class="caption">' + note + "</p>" : printing ? '<p class="caption" aria-hidden="true">&nbsp;</p>' : "");
+}
+function files(d, stage, s) {
+  if (stage === 0) {
+    const body = heading("设备") + group("资源", row("资源概览", { mark:"▤" }) + row("服务资源", { mark:"▦" }) + go("设备文件", "files", "▰", 1))
+      + group("维护", row("网络", { mark:"◎" }) + row("证书与安全", { mark:"◇" }));
+    return frame(d, stage, body, "", "设备");
+  }
+  if (stage === 1) {
+    const body = heading("设备文件", "共享文件夹") + group("目录", go("Backup", "backup", "▰", 2, "›", { selected: s.origins[1] === "backup" })
+      + row("Media", { mark:"▰" }) + row("Public", { mark:"▰" }));
+    return frame(d, stage, body, "设备", null);
+  }
+  const chosen = stage === 3 || s.origins[2] === "notes";
+  const sourceRows = [
+    ["archive", "Archive", "▰", "›"], ["notes", "server-notes.txt", "▤", stage === 3 ? "✓" : "2 KB"],
+    ["inventory", "inventory.csv", "▤", "8 KB"], ["readme", "readme.txt", "▤", "3 KB"],
+    ["report", "report.pdf", "▤", "64 KB"], ["settings", "settings.txt", "▤", "5 KB"],
+    ["status", "status.txt", "▤", "3 KB"], ["history", "history.txt", "▤", "34 KB"]
+  ].map(([id, name, mark, tail]) => id === "notes" ? go(name, id, mark, 3, tail, { selected: chosen }) : row(name, { id, mark, tail })).join("");
+  const fileInfo = heading("server-notes.txt", "设备文件 / Backup") + group("文件信息", row("类型", { tail:"文本" }) + row("大小", { tail:"2 KB" }) + row("修改时间", { tail:"12 月 13 日" }))
+    + (d.tv ? '<button class="primary" data-id="fileBack" data-action="back">关闭</button>' : "");
+  if (stage === 2) return frame(d, stage, heading("Backup", "设备文件 / Backup") + group("文件", sourceRows), "设备文件", null);
+  const body = d.split ? heading("Backup", "设备文件") + panes(group("文件", sourceRows), fileInfo) : fileInfo;
+  return frame(d, stage, body, "Backup", null, d.tv ? "左栏保留文件行 · 右栏显示详情" : "");
+}
+function music(d, stage, s) {
+  if (stage === 0) {
+    return frame(d, stage, heading("存储与媒体") + group("浏览", row("浏览文件", { mark:"▰" }))
+      + group("已有媒体库", go("音乐媒体库", "library", "♪", 1) + row("影视媒体库", { mark:"▷" })), "启动台", null);
+  }
+  if (stage === 1) {
+    const albums = data.albums.map(([id, name]) => {
+      const chosen = s.origins[1] === id;
+      return id === "steps" ? '<button class="tile' + (chosen ? ' selected' : '') + '" data-action="go:2" data-id="' + id + '"><span class="art" aria-hidden="true">封面</span><span class="poster-title">' + name + '</span></button>'
+        : '<div class="tile"><span class="art">封面</span><span class="poster-title">' + name + '</span></div>';
+    }).join("");
+    return frame(d, stage, heading("音乐媒体库", "专辑") + '<div class="poster-board">' + albums + "</div>", "存储与媒体", null);
+  }
+  const title = '<div class="album-head"><div class="art" aria-hidden="true">封面</div><div>' + heading("山间来信")
+    + "<p>合成样本 · 4 首</p></div></div>";
+  const action = '<button class="primary" data-id="play" data-action="track:all">▷ 播放全部</button>';
+  const tracks = group("曲目", data.tracks.map(([id, name, duration]) => row(name, { id, mark:"♪", action: "track:" + id, tail: duration,
+    selected: s.track === id, focus: d.tv && printing && id === "second" })).join(""));
+  const body = d.split ? panes(title + action, tracks, "album") : title + action + tracks;
+  return frame(d, stage, body, "音乐媒体库", null, s.track ? "示意：已选择 " + (s.track === "all" ? "播放全部" : data.tracks.find(t => t[0] === s.track)[1]) : "");
+}
+function settings(d, stage, s) {
+  const settingsRows = group("设置", row("Nastart Plus", { mark:"☆" }) + row("iCloud 同步", { mark:"☁" })
+    + go(d.tv ? "外观与启动台" : "外观", "appearance", "◐", 1, stage > 0 && d.split ? "✓" : "›", { selected: stage > 0 || s.origins[0] === "appearance" })
+    + row("播放器", { mark:"▷" }) + row("隐私与安全", { mark:"◇" }) + row("帮助与关于", { mark:"?" }));
+  if (stage === 0) return frame(d, stage, heading("我的") + settingsRows, "", "我的");
+  const choices = group("App 主题", data.themes.map(([id, label]) => row(label, {
+    id, mark:"◐", action:(d.tv ? "theme:" : "preview:") + id,
+    tail: s.theme === id ? "✓" : d.tv ? "" : "›", selected:s.theme === id,
+    toggle:d.tv, focus:d.tv && printing && id === (stage === 3 ? "stack" : "glass") && stage >= 2
+  })).join(""));
+  const display = group("显示模式", row("跟随系统", { mark:"◐", tail:"✓", action:d.tv ? "noop" : null, id:"system" }));
+  if (d.tv) {
+    return frame(d, stage, heading("外观与启动台", "设置") + panes(display + group("海报大小", row("标准", { mark:"▦", action:"noop", id:"posters" })), choices),
+      "我的", null, "主题设置在本页 · 左右切栏，确认才选择");
+  }
+  const appearance = heading("外观", "设置") + display
+    + group("布局", go("App 主题", "theme", "◐", 2, "›", { selected: s.origins[1] === "theme" }) + row("分组顺序", { mark:"☷" }));
+  const previewed = s.preview || "stack";
+  const previewName = data.themes.find(t => t[0] === previewed)[1];
+  const preview = heading("主题预览", previewName) + group("示例启动台", row("示例 NAS", { tail:"在线" })
+    + row("存储与媒体", { mark:"▰" }) + row("媒体服务", { mark:"▷" }))
+    + '<button class="primary" data-id="apply" data-action="apply:' + previewed + '">' + (s.theme === previewed ? "✓ 正在使用" : "应用主题") + '</button>';
+  const detail = [null, appearance, heading("App 主题", "外观") + choices, preview][stage];
+  return frame(d, stage, d.split ? heading("我的") + panes(settingsRows, detail) : detail, ["", "我的", "外观", "App 主题"][stage], null);
+}
+function switcher(items, current, kind) {
+  return '<div class="segments">' + items.map(([id, label]) => '<button data-action="' + kind + ':' + id + '" data-id="' + kind + '-' + id
+    + '" aria-pressed="' + (id === current) + '">' + (id === current ? "✓ " : "") + label + "</button>").join("") + "</div>";
+}
+function home(d, stage, s) {
+  if (stage === 1) {
+    const rows = {
+      health: group("监测项", row("备份状态", { mark:"◷", tail:"正常" }) + row("存储空间", { mark:"▰", tail:"正常" })),
+      pending: group("待处理", row("证书续期", { mark:"!", tail:"3 天", action:"audit:task", id:"certificate" }) + row("备份检查", { mark:"◷", tail:"周五" })),
+      history: group("历史", row("系统维护", { mark:"✓", tail:"已完成" }))
+    };
+    const title = '<div class="heading-actions">' + heading("事项") + '<button data-action="audit:create" data-id="task-add">＋ ' + (d.tv ? "添加事项" : "新建") + '</button></div>';
+    const content = s.audit === "task" ? heading("证书续期", "事项") + group("提醒", row("到期", { tail:"3 天后" }) + row("状态", { tail:"待处理" })) :
+      s.audit === "create" ? heading("新建提醒", "事项") + group("提醒", row("名称", { tail:"填写" }) + row("日期", { tail:"选择" })) :
+      title + switcher([["health","监测项"],["pending","待处理"],["history","历史"]], s.task, "task") + rows[s.task];
+    return frame(d, stage, content, s.audit ? "事项" : "", "事项");
+  }
+  const metric = ([name, value]) => '<div class="metric">' + name + " " + value + '%<span class="track" aria-hidden="true"><span class="bar" style="width:' + value + '%"></span></span></div>';
+  const navigation = group("分类", row("媒体", { mark:"▷", tail:s.category === "media" && !s.attention ? "✓" : "",
+    action:"category:media", id:"category-media", selected:s.category === "media" && !s.attention, toggle:true })
+    + row("网络", { mark:"◎", tail:s.category === "network" || s.attention ? "✓" : "", action:"category:network",
+    id:"category-network", selected:s.category === "network" || s.attention, toggle:true }));
+  const services = s.attention || s.category === "network"
+    ? group("网络", row("备份服务", { mark:"!", tail:"已停止" }))
+    : group("媒体", row("示例影库", { mark:"▷", tail:"运行中" }) + row("音乐服务", { mark:"♪", tail:"运行中" }));
+  const summary = heading("启动台") + '<p class="connection">示例 NAS · 在线</p><p class="context">DS923+ · DSM 7 · 运行 3 小时</p>'
+    + '<div class="metrics">' + [["CPU",11],["内存",32],["硬盘",78]].map(metric).join("") + "</div>"
+    + group("入口", row("存储与媒体", { mark:"▰", tail:"›" }))
+    + '<button class="text-action" data-action="attention:toggle" data-id="attention" aria-pressed="' + s.attention + '">'
+    + (s.attention ? "‹ 查看全部服务" : "ⓘ 1 项需要关注") + '</button>';
+  return frame(d, stage, summary + (d.split ? panes(navigation, services) : navigation + services), "", "启动台");
+}
+const renderers = { files, music, settings, home };
+const stageTitles = {
+  files:["设备","共享目录","Backup 目录","文件详情"],
+  music:["存储与媒体","专辑网格","专辑详情"],
+  settings:["我的","外观","主题子表单","主题预览"],
+  home:["启动台","事项"]
+};
+function renderDevice(d, resetFocus, scroll) {
+  const s = state[d.id];
+  const column = document.querySelector("#device-" + d.id);
+  if (printing) {
+    column.innerHTML = deviceTitle(d) + flows[flow].stages.map(stage => {
+      const tvSettings = d.tv && flow === "settings";
+      const title = tvSettings && stage >= 2 ? ["同页主题设置与焦点", "同页确认后的选中态"][stage - 2] : stageTitles[flow][stage];
+      const frameState = flow === "files" && stage === 3 ? { ...s, origins:{2:"notes"} } : s;
+      return '<section class="stage"><h3>' + title + '</h3>' + renderers[flow](d, stage, frameState) + "</section>";
+    }).join("");
+    return;
+  }
+  let stage = s.stage;
+  const rootSwitch = flow === "home" ? switcher([["0","启动台"],["1","事项"]], String(stage), "root") : "";
+  column.innerHTML = deviceTitle(d) + rootSwitch + '<section class="stage"><h3>' + stageTitles[flow][stage]
+    + '</h3>' + renderers[flow](d, stage, s) + '</section>';
+  const view = column.querySelector(".view");
+  if (typeof scroll === "number") view.scrollTop = scroll;
+  if (resetFocus) {
+    const target = column.querySelector('[data-id="' + resetFocus + '"]');
+    if (target) target.focus({preventScroll:true});
+  }
+}
+function deviceTitle(d) { return '<h2>' + d.title + ' <small>' + d.measure + '</small></h2>'; }
+function renderBoard() {
+  document.body.dataset.flow = flow;
+  document.querySelector("#subtitle").textContent = flows[flow].subtitle + " · 低保真 · 五种视口";
+  tabs.innerHTML = Object.entries(flows).map(([id, value]) => '<button role="tab" aria-selected="' + (flow === id)
+    + '" data-flow="' + id + '">' + value.label + '</button>').join("");
+  board.innerHTML = devices.map(d => '<section class="device ' + d.id + '" id="device-' + d.id + '"></section>').join("");
+  devices.forEach(d => {
+    const snapshot = state[d.id];
+    Object.assign(snapshot, { stage:0, origins:{}, scroll:{}, theme:"stack", preview:null, category:"media", task:"pending", audit:false, attention:false, track:null });
+    renderDevice(d);
+  });
+}
+function react(d, button) {
+  const s = state[d.id];
+  const column = button.closest(".device");
+  const view = column.querySelector(".view");
+  const position = view.scrollTop;
+  const [kind, value] = button.dataset.action.split(":");
+  const id = button.dataset.id;
+  if (kind === "go") {
+    const from = s.stage;
+    const next = Number(value);
+    if (from === next) return;
+    s.origins[from] = id;
+    s.scroll[from] = position;
+    s.stage = next;
+    const entry = flow === "files" ? ["files", "backup", "notes", d.tv ? "fileBack" : "back"][next]
+      : flow === "music" ? ["library", "steps", "play"][next]
+      : ["appearance", d.tv ? "system" : "theme", "stack"][next];
+    renderDevice(d, entry, 0);
+    return;
+  }
+  if (kind === "back") {
+    if (s.audit) {
+      const origin = s.audit === "create" ? "task-add" : "certificate";
+      s.audit = false;
+      renderDevice(d, origin, s.scroll[s.stage]);
+      return;
+    }
+    if (s.stage === 0) return;
+    s.stage -= 1;
+    renderDevice(d, s.origins[s.stage], s.scroll[s.stage]);
+    return;
+  }
+  if (kind === "noop") return;
+  if (kind === "preview") {
+    s.origins[2] = id;
+    s.scroll[2] = position;
+    s.preview = value;
+    s.stage = 3;
+    renderDevice(d, "apply", 0);
+    return;
+  }
+  if (kind === "apply") { s.theme = value; renderDevice(d, id, position); return; }
+  if (kind === "theme") s.theme = value;
+  if (kind === "category") { s.category = value; s.attention = false; }
+  if (kind === "attention") s.attention = !s.attention;
+  if (kind === "task") s.task = value;
+  if (kind === "root") { s.stage = Number(value); s.audit = false; }
+  if (kind === "audit") { s.audit = value; s.scroll[s.stage] = position; renderDevice(d, "back", 0); return; }
+  if (kind === "track") s.track = value;
+  renderDevice(d, id, kind === "root" ? 0 : position);
+}
+tabs.addEventListener("click", event => {
+  const button = event.target.closest("[data-flow]");
+  if (!button) return;
+  flow = button.dataset.flow;
+  renderBoard();
+  tabs.querySelector('[data-flow="' + flow + '"]').focus();
+});
+board.addEventListener("click", event => {
+  if (printing) return;
+  const button = event.target.closest("[data-action]");
+  if (button) react(devices.find(d => "device-" + d.id === button.closest(".device").id), button);
+});
+board.addEventListener("keydown", event => {
+  if (printing) return;
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const column = button.closest(".device");
+  const d = devices.find(item => "device-" + item.id === column.id);
+  if (!d.tv) return;
+  if (event.key === "Escape") {
+    const back = column.querySelector('[data-id="back"]');
+    if (back) { event.preventDefault(); react(d, back); }
+    return;
+  }
+  if (!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  const lane = button.closest("[data-lane]");
+  let pool;
+  if (lane && ["ArrowLeft","ArrowRight"].includes(event.key)) {
+    const destination = event.key === "ArrowLeft" ? "left" : "right";
+    if (lane.dataset.lane === destination) return;
+    pool = [...column.querySelectorAll('[data-lane="' + destination + '"] button')];
+    const middle = node => node.getBoundingClientRect().top + node.offsetHeight / 2;
+    pool.sort((a,b) => Math.abs(middle(a) - middle(button)) - Math.abs(middle(b) - middle(button)));
+    pool[0]?.focus();
+    return;
+  }
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    if (event.key === "ArrowLeft" && button.dataset.id === "fileBack") {
+      column.querySelector('[data-id="notes"]')?.focus();
+    }
+    return;
+  }
+  pool = [...(lane || column).querySelectorAll("button[data-action]")];
+  pool[pool.indexOf(button) + (event.key === "ArrowUp" ? -1 : 1)]?.focus();
+});
+renderBoard();
+</script>
+</body>
+</html>

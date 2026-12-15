@@ -86,6 +86,17 @@ public struct MediaPosterCard<Artwork: View>: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius)
+                    .stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(0.26), .white.opacity(0.06), .clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.75
+                    )
+            )
     }
     private var caption: some View {
         VStack(alignment: .leading, spacing: captionSpacing) {
@@ -122,11 +133,22 @@ private struct MediaPosterFocusFrame: ViewModifier {
     func body(content: Content) -> some View {
         content.foregroundStyle(.primary).padding(10)
             .background(focused ? accent.opacity(0.20) : .clear, in: RoundedRectangle(cornerRadius: 19))
+            .overlay(
+                RoundedRectangle(cornerRadius: 19)
+                    .fill(
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(focused && !reduceMotion ? 0.14 : 0), .clear],
+                            startPoint: focused ? .topLeading : .bottomLeading,
+                            endPoint: focused ? .bottomTrailing : .topTrailing
+                        )
+                    )
+                    .allowsHitTesting(false)
+            )
             .overlay(RoundedRectangle(cornerRadius: 19).stroke(focused ? accent : .clear, lineWidth: 3))
             .scaleEffect(focused && !reduceMotion ? 1.06 : 1)
             .shadow(color: .black.opacity(focused ? 0.3 : 0), radius: 18, y: 10)
             .opacity(pressed ? 0.8 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: focused)
     }
 }
 
@@ -154,7 +176,7 @@ public struct MediaLibraryEmptyState<Actions: View>: View {
                 #endif
                 .accessibilityAddTraits(.isHeader)
             if let detail {
-                detail.foregroundStyle(Color.secondary)
+                detail.foregroundStyle(Color.primary)
                     #if os(tvOS)
                     .font(.system(size: 24))
                     #else
@@ -351,7 +373,12 @@ public struct MediaLibraryMenu<Content: View>: View {
     public init(@ViewBuilder content: () -> Content) { self.content = content() }
     public var body: some View {
         #if os(tvOS)
-        Button { presented = true } label: { Label("更多", systemImage: "ellipsis.circle") }
+        Button { presented = true } label: {
+            Label("更多", systemImage: "ellipsis.circle")
+                .font(.system(size: 26, weight: .medium))
+                .padding(.horizontal, 24)
+                .frame(height: 58)
+        }
             .confirmationDialog("媒体库", isPresented: $presented, titleVisibility: .hidden) { content }
         #else
         Menu { content } label: { Image(systemName: "ellipsis.circle") }
@@ -363,16 +390,45 @@ public struct MediaLibraryToolbar<Content: View>: View {
     let content: Content
     public init(@ViewBuilder content: () -> Content) { self.content = content() }
     public var body: some View {
-        HStack(spacing: 20) { content }.font(actionFont).labelStyle(.titleAndIcon)
+        HStack(spacing: toolbarSpacing) { content }.font(actionFont).labelStyle(.titleAndIcon)
+    }
+    private var toolbarSpacing: CGFloat {
+        #if os(tvOS)
+        24
+        #else
+        20
+        #endif
     }
     private var actionFont: Font {
         #if os(tvOS)
-        .system(size: 28)
+        .system(size: 26, weight: .medium)
         #else
         .subheadline.weight(.medium)
         #endif
     }
 }
+#if os(tvOS)
+public struct MediaLibraryCapsuleStyle: ButtonStyle {
+    let accent: Color
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init(accent: Color) { self.accent = accent }
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(focused ? Color.black : (enabled ? Color.primary : Color.primary.opacity(0.4)))
+            .background {
+                Capsule().fill(focused ? accent : Color.primary.opacity(0.10))
+            }
+            .overlay {
+                Capsule().stroke(focused ? accent : Color.primary.opacity(0.18), lineWidth: focused ? 3 : 1.5)
+            }
+            .scaleEffect(focused && !reduceMotion ? 1.04 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+#endif
 public struct MediaPosterGrid<Content: View>: View {
     let layout: MediaPosterGridLayout
     let content: Content

@@ -184,6 +184,10 @@ final class CloudSyncStore: ObservableObject {
     private let hasInjectedDatabase: Bool
     private var synchronizationTask: Task<Void, Never>?
     private var isSyncInFlight = false
+    private var needsFollowUpSync = false
+    private weak var boundDataStore: AppDataStore?
+    private weak var boundAppearanceStore: AppearanceStore?
+    private var isSyncEntitled: () -> Bool = { true }
 
     private static let maxSyncAttempts = 3
 
@@ -220,22 +224,49 @@ final class CloudSyncStore: ObservableObject {
 #endif
     }
 
+    func bind(
+        dataStore: AppDataStore,
+        appearanceStore: AppearanceStore,
+        isSyncEntitled: @escaping () -> Bool
+    ) {
+        boundDataStore = dataStore
+        boundAppearanceStore = appearanceStore
+        self.isSyncEntitled = isSyncEntitled
+        if !isSyncEntitled() {
+            pauseForEntitlementExpiration()
+        }
+    }
+
+    func pauseForEntitlementExpiration() {
+        needsFollowUpSync = false
+        synchronizationTask?.cancel()
+        synchronizationTask = nil
+        status = .disabled
+    }
+
     func setEnabled(
         _ enabled: Bool,
         dataStore: AppDataStore,
         appearanceStore: AppearanceStore
     ) {
+        boundDataStore = dataStore
+        boundAppearanceStore = appearanceStore
         isEnabled = enabled
         guard enabled else {
+            needsFollowUpSync = false
             synchronizationTask?.cancel()
             synchronizationTask = nil
+            return
+        }
+        guard isSyncEntitled() else {
+            pauseForEntitlementExpiration()
             return
         }
         scheduleSync(dataStore: dataStore, appearanceStore: appearanceStore, immediate: true)
     }
 
     func refreshAccountStatus() async {
-        guard isEnabled else {
+        guard isEnabled, isSyncEntitled() else {
             status = .disabled
             return
         }
@@ -273,16 +304,33 @@ final class CloudSyncStore: ObservableObject {
         UserDefaults.standard.set(Date(), forKey: domain.changeKey)
     }
 
-    func observePreferencesChange() {
+    @discardableResult
+    func observePreferencesChange() -> Bool {
         defer { refreshPendingChanges() }
-        guard let payload = try? CloudSyncRecord.encode(CloudSyncPreferences.read(from: defaults)) else { return }
-        _ = observeLocalPayload(payload, in: .preferences)
+        guard let payload = try? CloudSyncRecord.encode(CloudSyncPreferences.read(from: defaults)) else { return false }
+        let previousFingerprint = savedObservation(in: .preferences)?.fingerprint
+        let current = observeLocalPayload(payload, in: .preferences)
+        let changed = previousFingerprint != nil && previousFingerprint != current.fingerprint
+        if changed {
+            scheduleRegisteredSyncIfAuthorized()
+        }
+        return changed
     }
 
     func observeDataStoreChange(in domain: CloudSyncDomain) {
         // Observe the existing edit clock without rebasing the snapshot used for merging.
         defaults.set(Date(), forKey: domain.changeKey)
         refreshPendingChanges()
+        scheduleRegisteredSyncIfAuthorized()
+    }
+
+    private func scheduleRegisteredSyncIfAuthorized() {
+        guard isEnabled, isSyncEntitled(),
+              let dataStore = boundDataStore,
+              let appearanceStore = boundAppearanceStore else {
+            return
+        }
+        scheduleSync(dataStore: dataStore, appearanceStore: appearanceStore)
     }
 
     func invalidateMigrationCheck() {
@@ -298,7 +346,14 @@ final class CloudSyncStore: ObservableObject {
         appearanceStore: AppearanceStore,
         immediate: Bool = false
     ) {
-        guard isEnabled else { return }
+        boundDataStore = dataStore
+        boundAppearanceStore = appearanceStore
+        guard isEnabled, isSyncEntitled() else {
+            if !isSyncEntitled() {
+                pauseForEntitlementExpiration()
+            }
+            return
+        }
         synchronizationTask?.cancel()
         synchronizationTask = Task { @MainActor [weak self, weak dataStore, weak appearanceStore] in
             if !immediate {
@@ -317,13 +372,25 @@ final class CloudSyncStore: ObservableObject {
     }
 
     func syncNow(dataStore: AppDataStore, appearanceStore: AppearanceStore) async {
-        guard isEnabled else {
-            status = .disabled
+        boundDataStore = dataStore
+        boundAppearanceStore = appearanceStore
+        guard isEnabled, isSyncEntitled() else {
+            pauseForEntitlementExpiration()
             return
         }
-        guard !isSyncInFlight else { return }
+        guard !isSyncInFlight else {
+            needsFollowUpSync = true
+            return
+        }
         isSyncInFlight = true
-        defer { isSyncInFlight = false }
+        needsFollowUpSync = false
+        defer {
+            isSyncInFlight = false
+            if needsFollowUpSync {
+                needsFollowUpSync = false
+                scheduleSync(dataStore: dataStore, appearanceStore: appearanceStore)
+            }
+        }
 
         await refreshAccountStatus()
         guard status == .available else { return }
@@ -368,6 +435,7 @@ final class CloudSyncStore: ObservableObject {
                 defaults.set(true, forKey: Self.migrationCheckedKey)
             }
             lastErrorDetail = nil
+            lastSuccessfulSyncAt = Date()
             status = .available
             DiagnosticLogStore.shared.record(
                 .info,
@@ -414,7 +482,6 @@ final class CloudSyncStore: ObservableObject {
             try checkSynchronization()
             let now = Date()
             defaults.set(now, forKey: domain.successKey)
-            lastSuccessfulSyncAt = now
             return nil
         } catch {
             return error
@@ -520,7 +587,7 @@ final class CloudSyncStore: ObservableObject {
     }
 
     private func checkSynchronization() throws {
-        guard isEnabled else { throw CancellationError() }
+        guard isEnabled, isSyncEntitled() else { throw CancellationError() }
         try Task.checkCancellation()
     }
 

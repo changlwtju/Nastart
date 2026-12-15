@@ -1,11 +1,21 @@
 import SwiftUI
+import NetworkMedia
 import UIKit
 
 struct AppTabRootView: View {
     @State private var selectedSection: AppSection? = .launchpad
     /// Bumped when the selected tab is tapped again, which returns that tab to its root page.
     @State private var tabRootGeneration: [AppSection: Int] = [:]
+    @StateObject private var playbackHost: AppPlaybackHost
     @StateObject private var mediaLibraryRouter = MediaLibraryRouter()
+    private let sectionOverride: ((AppSection) -> AnyView)?
+
+    @MainActor
+    init(playbackHost: AppPlaybackHost? = nil,
+         sectionOverride: ((AppSection) -> AnyView)? = nil) {
+        _playbackHost = StateObject(wrappedValue: playbackHost ?? AppPlaybackHost())
+        self.sectionOverride = sectionOverride
+    }
 
     var body: some View {
         Group {
@@ -22,13 +32,28 @@ struct AppTabRootView: View {
                 NavigationSplitView {
                     List(AppSection.allCases, selection: $selectedSection) { section in
                         Label(LocalizedStringKey(section.titleKey), systemImage: section.symbolName)
+                            .font(AppTheme.rowTitleFont)
+                            .frame(minHeight: 48)
                             .tag(section)
                     }
+                    .scrollContentBackground(.hidden)
+                    .background { NastartThemeBackground() }
                     .navigationTitle("Nastart")
-                    .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+                    .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 300)
                 } detail: {
-                    sectionContent(selectedSection ?? .launchpad)
-                        .id(selectedSection ?? .launchpad)
+                    VStack(spacing: 0) {
+                        ZStack {
+                            ForEach(AppSection.allCases) { section in
+                                let isActive = (selectedSection ?? .launchpad) == section
+                                resolvedSectionContent(section)
+                                    .opacity(isActive ? 1 : 0)
+                                    .allowsHitTesting(isActive)
+                                    .accessibilityHidden(!isActive)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        miniPlayer
+                    }
                 }
                 .navigationSplitViewStyle(.balanced)
                 .tint(AppTheme.accent)
@@ -36,19 +61,42 @@ struct AppTabRootView: View {
                 phoneTabs
             }
         }
+        .folderPlaybackCover(host: playbackHost)
+        .environment(\.appPlaybackHost, playbackHost)
+        .environmentObject(playbackHost)
         .environment(\.showLaunchpad) { selectedSection = .launchpad }
+        .onAppear {
+            if NastartAppDelegate.consumePendingOpenTasksTab() {
+                selectedSection = .tasks
+                mediaLibraryRouter.presentation = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nastartOpenTasksTab)) { _ in
+            _ = NastartAppDelegate.consumePendingOpenTasksTab()
+            selectedSection = .tasks
+            mediaLibraryRouter.presentation = nil
+        }
         .environmentObject(mediaLibraryRouter)
         .fullScreenCover(item: $mediaLibraryRouter.presentation) { presentation in
             NavigationStack {
                 MediaLibraryView(service: presentation.service)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("action.done") {
+                            MediaNavigationActionButton(Text("action.done")) {
                                 mediaLibraryRouter.presentation = nil
                             }
                         }
                     }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
+            .environment(\.appPlaybackHost, playbackHost)
+            .environmentObject(playbackHost)
+        }
+    }
+
+    @ViewBuilder private var miniPlayer: some View {
+        if playbackHost.isAudioMinimized, let folder = playbackHost.folder {
+            MiniPlayerBar(folder: folder, expand: playbackHost.expandAudio, close: { playbackHost.stop(folder) })
         }
     }
 
@@ -60,35 +108,42 @@ struct AppTabRootView: View {
             }
             selectedSection = section
         })) {
-            LaunchpadView()
-                .id(tabRootGeneration[.launchpad, default: 0])
-                .tag(Optional(AppSection.launchpad))
-                .tabItem {
-                    Label("tab.launchpad", systemImage: "square.grid.2x2")
-                }
-
-            DevicesView()
-                .id(tabRootGeneration[.devices, default: 0])
-                .tag(Optional(AppSection.devices))
-                .tabItem {
-                    Label("tab.devices", systemImage: "server.rack")
-                }
-
-            TasksView()
-                .id(tabRootGeneration[.tasks, default: 0])
-                .tag(Optional(AppSection.tasks))
-                .tabItem {
-                    Label("tab.tasks", systemImage: "checklist")
-                }
-
-            MineView()
-                .id(tabRootGeneration[.mine, default: 0])
-                .tag(Optional(AppSection.mine))
-                .tabItem {
-                    Label("tab.mine", systemImage: "person")
-                }
+            tabItemContent(section: .launchpad,
+                           titleKey: "tab.launchpad", symbol: "square.grid.2x2")
+            tabItemContent(section: .devices,
+                           titleKey: "tab.devices", symbol: "server.rack")
+            tabItemContent(section: .tasks,
+                           titleKey: "tab.tasks", symbol: "checklist")
+            tabItemContent(section: .mine,
+                           titleKey: "tab.mine", symbol: "person")
         }
         .tint(AppTheme.accent)
+    }
+
+    private func tabItemContent(
+        section: AppSection,
+        titleKey: LocalizedStringKey,
+        symbol: String
+    ) -> some View {
+        VStack(spacing: 0) {
+            resolvedSectionContent(section)
+                .id(tabRootGeneration[section, default: 0])
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            miniPlayer
+        }
+        .tag(Optional(section))
+        .tabItem {
+            Label(titleKey, systemImage: symbol)
+        }
+    }
+
+    @ViewBuilder
+    private func resolvedSectionContent(_ section: AppSection) -> some View {
+        if let sectionOverride {
+            sectionOverride(section)
+        } else {
+            sectionContent(section)
+        }
     }
 
     @ViewBuilder
@@ -116,7 +171,7 @@ struct MediaLibraryPresentation: Identifiable {
     let service: LaunchpadService
 }
 
-private enum AppSection: String, CaseIterable, Identifiable {
+enum AppSection: String, CaseIterable, Identifiable {
     case launchpad
     case devices
     case tasks

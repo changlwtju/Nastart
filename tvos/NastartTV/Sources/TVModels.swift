@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import NetworkMedia
 
 struct TVAccount: Codable, Equatable {
     let server: URL
@@ -13,7 +14,7 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
     let Id: String
     let Name: String
     let kind: String?
-    enum CodingKeys: String, CodingKey { case Id, Name, kind = "Type", SeriesId, SeriesName, SeriesPrimaryImageTag, IndexNumber, ParentIndexNumber, Overview, ProductionYear, RunTimeTicks, IsFolder, UserData, People, Genres, CommunityRating, OfficialRating, Studios, Taglines, BackdropImageTags, MediaStreams, MediaSources }
+    enum CodingKeys: String, CodingKey { case Id, Name, kind = "Type", SeriesId, SeriesName, SeriesPrimaryImageTag, IndexNumber, ParentIndexNumber, Overview, ProductionYear, RunTimeTicks, IsFolder, UserData, Chapters, People, Genres, CommunityRating, OfficialRating, Studios, Taglines, ImageTags, BackdropImageTags, MediaStreams, MediaSources }
     let SeriesId: String?
     let SeriesName: String?
     let SeriesPrimaryImageTag: String?
@@ -24,16 +25,24 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
     let RunTimeTicks: Int64?
     let IsFolder: Bool?
     let UserData: TVUserData?
+    let Chapters: [TVChapterInfo]?
     let People: [TVPerson]?
     let Genres: [String]?
     let CommunityRating: Double?
     let OfficialRating: String?
     let Studios: [TVStudio]?
     let Taglines: [String]?
+    let ImageTags: [String: String]?
     let BackdropImageTags: [String]?
     let MediaStreams: [TVDetailStream]?
     let MediaSources: [TVDetailSource]?
     private var detailStreams: [TVDetailStream] { MediaSources?.first?.MediaStreams ?? MediaStreams ?? [] }
+    var videoDynamicRangeHint: String? {
+        detailStreams.first(where: { $0.kind == "Video" })?.VideoRangeType
+    }
+    var isDiscImage: Bool {
+        MediaSources?.contains(where: \.isDiscImage) == true
+    }
     var videoDescription: String? {
         guard let stream = detailStreams.first(where: { $0.kind == "Video" }) else { return nil }
         let range = stream.VideoRangeType?.lowercased()
@@ -44,6 +53,8 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
         guard let stream = detailStreams.first(where: { $0.kind == "Audio" }) else { return nil }
         return MediaDetailDesign.audioDescription(codec: stream.Codec, channels: stream.Channels, fallback: stream.DisplayTitle)
     }
+    var isFavorite: Bool { UserData?.IsFavorite == true }
+    var isPlayed: Bool { UserData?.Played == true }
     var posterID: String {
         if kind == "Episode", let series = SeriesId, !series.isEmpty, let tag = SeriesPrimaryImageTag, !tag.isEmpty { return series }
         return Id
@@ -64,14 +75,37 @@ struct TVMediaItem: Decodable, Identifiable, Hashable {
         guard let ticks = RunTimeTicks, ticks > 0 else { return "" }
         return "\(Int(ticks / 600_000_000)) 分钟"
     }
+    var playbackChapters: [PlaybackChapter] {
+        let totalSeconds = RunTimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil }
+        let raw = (Chapters ?? []).compactMap { chapter -> PlaybackChapter? in
+            guard let ticks = chapter.StartPositionTicks, ticks >= 0 else { return nil }
+            return PlaybackChapter(
+                title: chapter.Name ?? "",
+                startSeconds: Double(ticks) / 10_000_000
+            )
+        }
+        return PlaybackChapterCatalogPolicy.normalize(raw, totalDuration: totalSeconds)
+    }
+}
+
+struct TVChapterInfo: Decodable, Hashable {
+    let Name: String?
+    let StartPositionTicks: Int64?
 }
 /// Read-only source metadata for detail facts, independent of playback negotiation.
 struct TVDetailSource: Decodable, Hashable {
+    let Id: String?
     let MediaStreams: [TVDetailStream]?
     let Path: String?
     let Container: String?
     let Size: Int64?
     let Bitrate: Int64?
+    var isDiscImage: Bool { Self.isISO(container: Container, path: Path) }
+
+    static func isISO(container: String?, path: String?) -> Bool {
+        container?.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("iso") == .orderedSame
+            || (path as NSString?)?.pathExtension.caseInsensitiveCompare("iso") == .orderedSame
+    }
 }
 struct TVDetailStream: Decodable, Hashable {
     let kind: String?
@@ -91,7 +125,17 @@ struct TVPerson: Decodable, Identifiable, Hashable {
     var id: String { Id ?? Name + (Role ?? kind ?? "") }
 }
 struct TVStudio: Decodable, Hashable { let Name: String }
-struct TVUserData: Decodable, Hashable { let PlaybackPositionTicks: Int64? }
+struct TVUserData: Decodable, Hashable {
+    let PlaybackPositionTicks: Int64?
+    let IsFavorite: Bool?
+    let Played: Bool?
+
+    init(PlaybackPositionTicks: Int64? = nil, IsFavorite: Bool? = nil, Played: Bool? = nil) {
+        self.PlaybackPositionTicks = PlaybackPositionTicks
+        self.IsFavorite = IsFavorite
+        self.Played = Played
+    }
+}
 struct TVLoginResponse: Decodable {
     struct User: Decodable { let Id: String; let Name: String }
     let AccessToken: String
@@ -100,6 +144,7 @@ struct TVLoginResponse: Decodable {
 struct TVPlaybackInfo: Decodable {
     struct Source: Decodable {
         let Id: String
+        let Path: String?
         let SupportsDirectPlay: Bool?
         let SupportsDirectStream: Bool?
         let Container: String?

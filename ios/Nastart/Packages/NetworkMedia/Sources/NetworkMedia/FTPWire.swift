@@ -69,6 +69,10 @@ final class FTPWire: @unchecked Sendable {
     if let options {
       sec_protocol_options_set_min_tls_protocol_version(options.securityProtocolOptions, .TLSv12)
       sec_protocol_options_set_tls_server_name(options.securityProtocolOptions, name)
+      // Always execute full certificate/pin verification on control and data connections;
+      // otherwise TLS session resumption skips the verify block and leaves FTPTrustState empty.
+      sec_protocol_options_set_tls_tickets_enabled(options.securityProtocolOptions, false)
+      sec_protocol_options_set_tls_resumption_enabled(options.securityProtocolOptions, false)
       let state = trust
       sec_protocol_options_set_verify_block(
         options.securityProtocolOptions,
