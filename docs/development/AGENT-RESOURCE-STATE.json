@@ -1115,7 +1115,7 @@
     "at": "2026-11-02T16:18:55.707828+08:00",
     "created": true,
     "newSessionTitle": "按文档继续开发任务",
-    "sessionURL": "https://claude.ai/epitaxy/local_4d8bc104-7f3e-45cc-abf5-b7b1d62cd1b3",
+    "sessionURL": "https://example.invalid/private-session",
     "environment": "本电脑 / 本地",
     "workspace": "/Users/lagransun/workspace/Nastart",
     "exactFirstMessageSubmitted": true,

@@ -79,7 +79,7 @@
 - **交接**：`docs/handoffs/MUSE-TO-CODEX-AGENT-PIECE-07-AUTO-CERT-2026-11-24.md`
 - **迁移提醒**：本件之后 Agent 默认 HTTPS，App 里旧的 `http://` 配对会失效，需用 `https://` 重新配对一次（表单输裸地址默认就是 https）并开"跳过 SSL 验证"，App 首次见面 pin 住新证书指纹。
 - **不做**：App 代码改动（App 已支持 https + TOFU pin）；Let's Encrypt / ACME / 公共域名证书；域名管理；正式云/官网。
-- **验收结论（2026-11-24）**：Muse 复跑发布（0.4.0 与 latest 同一摘要 `sha256:9fcf79c3…73d96`，双架构）、干净拉取、`verify_agent_docker.py --pull` 全过：HTTPS `/healthz` 200（0.4.0）、明文被拒、握手指纹与独立 openssl 一致、到期约 10 年（2036-11-21）、diagnostics 里 certificate 检查为 ok、PEM 权限 0600/0644。iPhone 13 用 https:// 重新配对（开"跳过 SSL 验证"），启动台显示"Agent 已连接"，已连接主机与证书 CN 一致。23 项 Python 测试复跑全过。过程问题：SSH 读钥匙串被拒，发布改走 GUI Terminal（与第 3、5、6 件同一限制）；WDA `setValue` 往地址栏追加而非替换，用 `clear` 端点清掉后重填。持久 Agent（`nastart-agent-https` 项目，Mac 192.168.1.82:8787）留在运行状态供 App 连接。验收记录 `docs/archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-07-ACCEPTANCE.md`。
+- **验收结论（2026-11-24）**：Muse 复跑发布（0.4.0 与 latest 同一摘要 `sha256:9fcf79c3…73d96`，双架构）、干净拉取、`verify_agent_docker.py --pull` 全过：HTTPS `/healthz` 200（0.4.0）、明文被拒、握手指纹与独立 openssl 一致、到期约 10 年（2036-11-21）、diagnostics 里 certificate 检查为 ok、PEM 权限 0600/0644。iPhone 13 用 https:// 重新配对（开"跳过 SSL 验证"），启动台显示"Agent 已连接"，已连接主机与证书 CN 一致。23 项 Python 测试复跑全过。过程问题：SSH 读钥匙串被拒，发布改走 GUI Terminal（与第 3、5、6 件同一限制）；WDA `setValue` 往地址栏追加而非替换，用 `clear` 端点清掉后重填。持久 Agent（`nastart-agent-https` 项目，Mac 192.0.2.10:8787）留在运行状态供 App 连接。验收记录 `docs/archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-07-ACCEPTANCE.md`。
 
 ## 第 8 件：SPK 及其他平台安装（已验收，2026-11-25）
 
@@ -87,7 +87,7 @@
 - **前置**：Agent API 稳定后建设（已满足，0.4.0 默认 HTTPS）。
 - **方案**：SPK 内含 Compose 与生命周期脚本，由 Docker Project Worker 管理项目、拉取 0.4.0 镜像和执行容器启停。Agent 在 DSM 永久套件目录保存证书及配对状态。另附通用 Linux systemd 安装。
 - **交接**：`docs/handoffs/MUSE-TO-CODEX-AGENT-PIECE-08-SPK-INSTALL-2026-11-24.md`
-- **当前验收**：DS918+、DSM 7.4.1-90080 Update 1、Container Manager 24.0.2-1706 已手动安装并启动 `0.4.0-0008`，HTTPS 200、版本 0.4.0，最小测试包不在已安装清单。iPhone 13 已配对到 NAS Agent（https://192.168.1.64:8787，主机 63b7d538e462，与证书 CN 一致，指纹 e6fca921…已核），启动台显示「Agent 已连接」，实时指标 CPU 8%、内存 21%、硬盘 3%。 [验收记录](../archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-08-ACCEPTANCE.md)
+- **当前验收**：DS918+、DSM 7.4.1-90080 Update 1、Container Manager 24.0.2-1706 已手动安装并启动 `0.4.0-0008`，HTTPS 200、版本 0.4.0，最小测试包不在已安装清单。iPhone 13 已配对到 NAS Agent（https://192.0.2.10:8787，主机 63b7d538e462，与证书 CN 一致，指纹 e6fca921…已核），启动台显示「Agent 已连接」，实时指标 CPU 8%、内存 21%、硬盘 3%。 [验收记录](../archive/handoffs/2026-11/MUSE-TO-CODEX-2026-11-24-AGENT-PIECE-08-ACCEPTANCE.md)
 
 ## 第 9 件：正式云/官网（已验收，2026-11-26）
 
