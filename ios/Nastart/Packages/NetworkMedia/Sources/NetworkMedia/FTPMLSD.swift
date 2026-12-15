@@ -1,6 +1,6 @@
 import Foundation
 
-enum FTPListingError: Error { case invalidListing, unsupportedEntry, ambiguousListing, limit }
+enum FTPListingError: Error { case invalidListing, unsupportedEntry, ambiguousListing, unrepresentableName, limit }
 struct FTPListingEntry: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable { case file, directory }
   let name: String
@@ -31,11 +31,10 @@ struct FTPMLSDListing: Codable, Equatable, Sendable {
     var skipped = 0
     func parseRow(_ row: Data) throws {
       guard !row.contains(0), let line = String(data: row, encoding: .utf8) else {
-        throw FTPListingError.invalidListing
+        throw FTPListingError.unrepresentableName
       }
       guard line.utf8.count <= 1024 else { throw FTPListingError.limit }
-      guard !line.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-        let separator = line.range(of: "; ")
+      guard let separator = line.range(of: "; ")
       else { throw FTPListingError.invalidListing }
       let prefix = line[..<line.index(after: separator.lowerBound)]
       let name = String(line[separator.upperBound...])
@@ -52,8 +51,10 @@ struct FTPMLSDListing: Codable, Equatable, Sendable {
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45
               || $0 == 46
           }), !value.isEmpty, value.utf8.count <= 512,
-          value.utf8.allSatisfy({ (32...126).contains($0) })
+          !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         else { throw FTPListingError.invalidListing }
+        if ["type", "size", "modify", "unique"].contains(key),
+           !value.utf8.allSatisfy({ (32...126).contains($0) }) { throw FTPListingError.invalidListing }
         guard facts[key] == nil else { throw FTPListingError.ambiguousListing }
         facts[key] = value
       }
@@ -74,8 +75,8 @@ struct FTPMLSDListing: Codable, Equatable, Sendable {
         throw FTPListingError.unsupportedEntry
       }
       guard !name.isEmpty, name.utf8.count <= 255, name != ".", name != "..", !name.contains("/"),
-        !name.contains("\\")
-      else { throw FTPListingError.invalidListing }
+        !name.contains("\\"), !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      else { throw FTPListingError.unrepresentableName }
       guard names.insert(Data(name.utf8)).inserted else { throw FTPListingError.ambiguousListing }
       var size: Int64?
       if let raw = facts["size"] {
@@ -91,14 +92,8 @@ struct FTPMLSDListing: Codable, Equatable, Sendable {
       guard entries.count <= limits.entries else { throw FTPListingError.limit }
     }
     for row in rows {
-      do {
-        try parseRow(row)
-      } catch FTPListingError.limit {
-        throw FTPListingError.limit
-      } catch where limits.skipsUnknownTypes {
-        // One name the library cannot represent must not hide the rest of the folder.
-        continue
-      }
+      do { try parseRow(row) }
+      catch FTPListingError.unrepresentableName where limits.skipsUnknownTypes { continue }
     }
     return FTPMLSDListing(entries: entries, skippedSpecialDirectories: skipped)
   }

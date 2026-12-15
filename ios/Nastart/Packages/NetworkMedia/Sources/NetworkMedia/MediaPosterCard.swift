@@ -176,7 +176,7 @@ public struct MediaLibraryEmptyState<Actions: View>: View {
                 #endif
                 .accessibilityAddTraits(.isHeader)
             if let detail {
-                detail.foregroundStyle(Color.secondary)
+                detail.foregroundStyle(Color.primary)
                     #if os(tvOS)
                     .font(.system(size: 24))
                     #else
@@ -390,16 +390,45 @@ public struct MediaLibraryToolbar<Content: View>: View {
     let content: Content
     public init(@ViewBuilder content: () -> Content) { self.content = content() }
     public var body: some View {
-        HStack(spacing: 20) { content }.font(actionFont).labelStyle(.titleAndIcon)
+        HStack(spacing: toolbarSpacing) { content }.font(actionFont).labelStyle(.titleAndIcon)
+    }
+    private var toolbarSpacing: CGFloat {
+        #if os(tvOS)
+        24
+        #else
+        20
+        #endif
     }
     private var actionFont: Font {
         #if os(tvOS)
-        .system(size: 28)
+        .system(size: 26, weight: .medium)
         #else
         .subheadline.weight(.medium)
         #endif
     }
 }
+#if os(tvOS)
+public struct MediaLibraryCapsuleStyle: ButtonStyle {
+    let accent: Color
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init(accent: Color) { self.accent = accent }
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(focused ? Color.black : (enabled ? Color.primary : Color.primary.opacity(0.4)))
+            .background {
+                Capsule().fill(focused ? accent : Color.primary.opacity(0.10))
+            }
+            .overlay {
+                Capsule().stroke(focused ? accent : Color.primary.opacity(0.18), lineWidth: focused ? 3 : 1.5)
+            }
+            .scaleEffect(focused && !reduceMotion ? 1.04 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+#endif
 public struct MediaPosterGrid<Content: View>: View {
     let layout: MediaPosterGridLayout
     let content: Content

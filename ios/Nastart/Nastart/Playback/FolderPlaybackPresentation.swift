@@ -5,18 +5,29 @@ import SwiftUI
 
 struct PlaybackAirPlayRouteButton: UIViewRepresentable {
     var prioritizesVideoDevices = false
+    var accessibilityID: String? = nil
 
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.tintColor = .white
         picker.activeTintColor = UIColor(AppTheme.accent)
         picker.prioritizesVideoDevices = prioritizesVideoDevices
+        applyAccessibility(to: picker)
         return picker
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
         uiView.prioritizesVideoDevices = prioritizesVideoDevices
         uiView.activeTintColor = UIColor(AppTheme.accent)
+        applyAccessibility(to: uiView)
+    }
+
+    private func applyAccessibility(to picker: AVRoutePickerView) {
+        guard let accessibilityID else { return }
+        picker.accessibilityIdentifier = accessibilityID
+        for subview in picker.subviews where subview is UIButton {
+            subview.accessibilityIdentifier = accessibilityID
+        }
     }
 }
 
@@ -303,7 +314,7 @@ final class FolderPlaybackSession: ObservableObject, Identifiable {
     func title(for item: MediaPlaybackRequest) -> String {
         if let title = rowTitles[item.id] { return title }
         let title = queue.displayTitle(for: item, taggedTitle: nil)
-        return item.isAudioOnly ? AudioDisplayText.simplified(title) : title
+        return item.isAudioOnly ? AudioDisplayText.preferred(title) : title
     }
 
     func loadRowMetadata(for item: MediaPlaybackRequest) async {
@@ -320,7 +331,7 @@ final class FolderPlaybackSession: ObservableObject, Identifiable {
         guard !Task.isCancelled, isRunning, queue.requests.contains(where: { $0.id == item.id }) else { return }
         probedRows.insert(item.id)
         if item.isAudioOnly, item.id != queue.current?.id, rowTitles[item.id] == nil {
-            rowTitles[item.id] = AudioDisplayText.simplified(queue.displayTitle(for: item, taggedTitle: metadata.title))
+            rowTitles[item.id] = AudioDisplayText.preferred(queue.displayTitle(for: item, taggedTitle: metadata.title))
         }
         if let duration = metadata.duration, rowDurations[item.id] == nil {
             recordDuration(duration, for: item.id)
@@ -508,9 +519,11 @@ enum PlayerNowPlaying {
 struct FolderPlaybackPresentation: View {
     @ObservedObject var playback: FolderPlaybackSession
     let close: () -> Void
-    let minimizeVideo: () -> Void
+    let minimizeVideo: (@escaping () -> Void) -> Void
     let minimizeAudio: () -> Void
     let restore: (@escaping (Bool) -> Void) -> Void
+    let playbackScene: () -> UIWindowScene?
+    @State private var showsLyrics = false
     @State private var showsQueue = false
 
     var body: some View {
@@ -520,11 +533,13 @@ struct FolderPlaybackPresentation: View {
                 if let video = item.video {
                     GreenfieldVideoPlayerView(request: video, closePresentation: close,
                         minimizePresentation: minimizeVideo, restorePresentation: restore,
-                        folderPlayback: playback, openQueue: openQueue)
+                        playbackScene: playbackScene, folderPlayback: playback, openQueue: openQueue)
                         .id(item.request.id)
                 } else if let track = playback.audioTrack {
                     DedicatedAudioPlayerView(track: track, folderPlayback: playback,
-                        minimizePresentation: minimizeAudio, openQueue: openQueue)
+                        minimizePresentation: minimizeAudio,
+                        lyricsPresentation: $showsLyrics,
+                        queuePresentation: $showsQueue)
                         .id(item.request.id)
                 }
             } else if playback.queue.count > 0 {
@@ -547,7 +562,10 @@ struct FolderPlaybackPresentation: View {
                     .allowsHitTesting(false)
             }
         }
-        .sheet(isPresented: $showsQueue) { NowPlayingListView(playback: playback) }
+        .sheet(isPresented: Binding(get: { showsQueue && playback.active?.request.isAudioOnly != true },
+                                    set: { if playback.active?.request.isAudioOnly != true { showsQueue = $0 } })) {
+            NowPlayingListView(playback: playback)
+        }
         .alert("player.load_failed", isPresented: Binding(
             get: { !showsQueue && playback.showsLoadError },
             set: { playback.showsLoadError = $0 }

@@ -46,6 +46,54 @@ final class SMBParsingTests: XCTestCase {
     XCTAssertThrowsError(try SMBConnection.parseDirectoryPage(record(name: "a", next: 8)))
     XCTAssertThrowsError(try SMBConnection.parseDirectoryPage(record(name: "a", next: UInt32.max)))
   }
+  func testIntermediatePathConfinementAndPoisonedEntryFiltering() throws {
+    XCTAssertEqual(try SMBPathPolicy.ancestorDirectoryPaths(shareRelativePath: ""), [])
+    XCTAssertEqual(try SMBPathPolicy.ancestorDirectoryPaths(shareRelativePath: "movie.mkv"), [])
+    XCTAssertEqual(
+      try SMBPathPolicy.ancestorDirectoryPaths(shareRelativePath: "Movies/Series/Season 1/ep1.mkv"),
+      ["Movies", "Movies/Series", "Movies/Series/Season 1"]
+    )
+    for bad in ["../secret.mkv", "Movies/../secret.mkv", "Movies/./a.mkv", "Movies//a.mkv", "Movies\\a.mkv", "Movies:stream", "bad\0name"] {
+      XCTAssertThrowsError(try SMBPathPolicy.ancestorDirectoryPaths(shareRelativePath: bad), "Should reject \(bad)")
+    }
+
+    // Reparse-point bit and type mismatch are rejected at both ancestor and leaf levels.
+    XCTAssertThrowsError(try SMBPathPolicy.verifyHandleAttributes(fileAttributes: 0x410, expectedDirectory: true)) { error in
+      XCTAssertEqual(error as? SMBReadError, .link)
+    }
+    XCTAssertThrowsError(try SMBPathPolicy.verifyHandleAttributes(fileAttributes: 0x10, expectedDirectory: false)) { error in
+      XCTAssertEqual(error as? SMBReadError, .invalidPath)
+    }
+    XCTAssertNoThrow(try SMBPathPolicy.verifyHandleAttributes(fileAttributes: 0x10, expectedDirectory: true))
+    XCTAssertNoThrow(try SMBPathPolicy.verifyHandleAttributes(fileAttributes: 0x20, expectedDirectory: false))
+
+    // Poisoned directory entries containing separators, traversal, ADS colons or NUL are dropped.
+    var poisoned = record(name: ".", next: 80)
+    poisoned += Data(repeating: 0, count: 80 - poisoned.count)
+    var up = record(name: "..", next: 80)
+    up += Data(repeating: 0, count: 80 - up.count)
+    var slash = record(name: "sub/escape.mkv", next: 96)
+    slash += Data(repeating: 0, count: 96 - slash.count)
+    var backslash = record(name: "sub\\escape.mkv", next: 96)
+    backslash += Data(repeating: 0, count: 96 - backslash.count)
+    let valid = record(name: "safe.mkv")
+    let parsed = try SMBConnection.parseDirectoryPage(poisoned + up + slash + backslash + valid)
+    XCTAssertEqual(parsed.map(\.name), ["safe.mkv"])
+
+    // Same-size and same-mtime file swap with changed creation_time is rejected as stale.
+    XCTAssertNoThrow(try SMBPathPolicy.verifyFileIdentity(
+      expectedSize: 1024, expectedModified: "99",
+      actualSize: 1024, actualModified: 99,
+      expectedCreationTime: 500, actualCreationTime: 500
+    ))
+    XCTAssertThrowsError(try SMBPathPolicy.verifyFileIdentity(
+      expectedSize: 1024, expectedModified: "99",
+      actualSize: 1024, actualModified: 99,
+      expectedCreationTime: 500, actualCreationTime: 501
+    )) { error in
+      XCTAssertEqual(error as? NetworkMediaPlaybackError, .staleFile)
+    }
+  }
   func testNoAccountIsRefusedWithoutConnecting() async throws {
     let source = try SMBLibrarySource(scope: WebDAVScope(storageAddress: "smb://127.0.0.1:1/"), credential: nil)
     do {

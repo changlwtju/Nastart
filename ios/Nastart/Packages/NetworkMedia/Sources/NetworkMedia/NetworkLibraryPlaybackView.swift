@@ -17,6 +17,8 @@ import SwiftUI
     let libraryID: UUID
     let expected: RemoteMediaEntry
     var fromBeginning = false
+    let store: NetworkLibraryStore
+    let nas: NetworkNASContext?
     let destination: (NetworkMediaPlaybackSource, @escaping () -> Void) -> AnyView
     @Environment(\.dismiss) private var dismiss
     @StateObject private var owner = NetworkPlaybackOwner()
@@ -40,22 +42,35 @@ import SwiftUI
             .task {
                 do {
                     guard let prepared = try await owner.preparation.prepare(operation: { checkCurrent in
-                        guard let library = try await NetworkLibraryStore.shared.libraries().first(where: { $0.id == libraryID }) else {
+                        guard let library = try await store.libraries().first(where: { $0.id == libraryID }) else {
                             throw NetworkMediaPlaybackError.staleFile
                         }
                         try checkCurrent()
-                        let credential = try NetworkCredentialVault.load(library)
                         let title = MediaCatalog.effectiveFile(expected, library: library).metadata?.title ?? expected.path.name
+                        let reader: any NetworkMediaByteReader
+                        if library.fileStationAccount != nil {
+                            guard let nas else { throw NetworkMediaError.fileStationUnavailable }
+                            reader = try await nas.playbackReader(for: library, file: expected)
+                            guard let fresh = try await store.libraries().first(where: { $0.id == libraryID }),
+                                  fresh.root == library.root, nas.matches(fresh), fresh.files.contains(expected) else {
+                                throw NetworkMediaPlaybackError.staleFile
+                            }
+                        } else {
+                            let credential = try NetworkCredentialVault.load(library)
+                            reader = try networkMediaReader(library: library, file: expected, credential: credential)
+                            if let ftp = reader as? FTPMediaResource { try await ftp.prepareForPlayback() }
+                        }
+                        try checkCurrent()
                         #if os(iOS)
                         return (try NetworkMediaPlaybackSource(library: library, file: expected,
-                            credential: credential, title: title), nil)
+                            reader: reader, title: title), nil)
                         #else
-                        let bridge = WebDAVPlaybackSession(reader: try networkMediaReader(library: library, file: expected, credential: credential))
+                        let bridge = WebDAVPlaybackSession(reader: reader)
                         owner.session = bridge
                         do {
                             let address = try await bridge.start()
                             return (try NetworkMediaPlaybackSource(library: library, file: expected,
-                                playbackURL: address, title: title), bridge)
+                                playbackURL: address, title: title, validatedReader: reader), bridge)
                         } catch {
                             bridge.stop()
                             if owner.session === bridge { owner.session = nil }
@@ -74,6 +89,7 @@ import SwiftUI
                     else if let error = error as? FTPReadError { self.error = error.errorDescription }
                     else if let error = error as? SMBReadError { self.error = error.errorDescription }
                     else if let error = error as? SFTPError { self.error = error.errorDescription }
+                    else if case NetworkMediaError.fileStationUnavailable = error { self.error = NetworkMediaError.fileStationUnavailable.errorDescription }
                     else if case NetworkMediaError.http(401) = error { self.error = (error as? NetworkMediaError)?.errorDescription }
                     else if error is NetworkMediaError { self.error = networkL("无法准备此文件，请检查连接或重新整理媒体库。") }
                     else { self.error = networkL("播放准备未完成，请返回后重试。") }

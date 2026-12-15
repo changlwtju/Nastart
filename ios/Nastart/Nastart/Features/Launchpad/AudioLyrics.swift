@@ -188,27 +188,135 @@ actor AudioLyricsCache {
     }
 }
 
+enum AudioTextDisplayMode: String, CaseIterable, Identifiable {
+    case system
+    case simplified
+    case original
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "随系统"
+        case .simplified: return "简体"
+        case .original: return "原文"
+        }
+    }
+}
+
+enum AudioTextDisplayPreferences {
+    static let storageKey = "audio.display.text_mode"
+
+    static func load(from defaults: UserDefaults = .standard) -> AudioTextDisplayMode {
+        guard let raw = defaults.string(forKey: storageKey),
+              let mode = AudioTextDisplayMode(rawValue: raw) else {
+            return .system
+        }
+        return mode
+    }
+
+    static func save(_ mode: AudioTextDisplayMode, to defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: storageKey)
+    }
+}
+
 enum AudioDisplayText {
     private static let toSimplified = StringTransform("Traditional-Simplified")
 
     static func simplified(_ text: String) -> String {
         text.applyingTransform(toSimplified, reverse: false) ?? text
     }
+
+    static func display(_ text: String) -> String {
+        preferred(text)
+    }
+
+    static func preferred(
+        _ text: String,
+        mode: AudioTextDisplayMode = AudioTextDisplayPreferences.load(),
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch mode {
+        case .original:
+            return text
+        case .simplified:
+            return simplified(text)
+        case .system:
+            if prefersTraditionalChinese(preferredLanguages) {
+                return text
+            }
+            return simplified(text)
+        }
+    }
+
+    private static func prefersTraditionalChinese(_ languages: [String]) -> Bool {
+        guard let primary = languages.first?.lowercased() else { return false }
+        return primary.hasPrefix("zh-hant")
+            || primary.contains("-tw")
+            || primary.contains("-hk")
+            || primary.contains("-mo")
+    }
+}
+
+struct AudioCollectionQuery {
+    private let text: String
+    private let simplified: String
+
+    init(_ input: String) {
+        text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        simplified = AudioDisplayText.simplified(text)
+    }
+
+    var isActive: Bool { !text.isEmpty }
+
+    func matches(_ fields: String?...) -> Bool {
+        guard isActive else { return true }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        return fields.compactMap { $0 }.contains { field in
+            field.range(of: text, options: options, locale: .current) != nil
+                || AudioDisplayText.simplified(field).range(of: simplified, options: options, locale: .current) != nil
+        }
+    }
 }
 
 struct AudioLyricsPresentation {
+    private(set) var rawLines: [AudioLyricLine] = []
     private(set) var lines: [AudioLyricLine] = []
     private(set) var usesOnlineLyrics = false
+    private(set) var lowConfidenceSkipped = false
     private var prefersLyrics = true
 
     var canToggle: Bool { !lines.isEmpty }
     var showsLyrics: Bool { prefersLyrics && canToggle }
+    var hasTimedLines: Bool { lines.contains { $0.seconds != nil && !$0.text.isEmpty } }
+    var isPlainTextOnly: Bool { !lines.isEmpty && !hasTimedLines }
 
-    mutating func setLines(_ lines: [AudioLyricLine], online: Bool = false) {
-        self.lines = lines.map {
-            AudioLyricLine(id: $0.id, seconds: $0.seconds, text: AudioDisplayText.simplified($0.text))
-        }
+    mutating func setLines(
+        _ lines: [AudioLyricLine],
+        online: Bool = false,
+        displayMode: AudioTextDisplayMode = AudioTextDisplayPreferences.load()
+    ) {
+        rawLines = lines
+        self.lines = Self.formatted(lines, mode: displayMode)
         usesOnlineLyrics = online && !lines.isEmpty
+        if !lines.isEmpty {
+            lowConfidenceSkipped = false
+        }
+    }
+
+    mutating func applyDisplayMode(_ mode: AudioTextDisplayMode = AudioTextDisplayPreferences.load()) {
+        lines = Self.formatted(rawLines, mode: mode)
+    }
+
+    mutating func markLowConfidenceOnlineMatchSkipped() {
+        guard rawLines.isEmpty else { return }
+        lowConfidenceSkipped = true
+    }
+
+    private static func formatted(_ lines: [AudioLyricLine], mode: AudioTextDisplayMode) -> [AudioLyricLine] {
+        lines.map {
+            AudioLyricLine(id: $0.id, seconds: $0.seconds, text: AudioDisplayText.preferred($0.text, mode: mode))
+        }
     }
 
     mutating func toggle() {
@@ -240,7 +348,14 @@ enum AudioLyricsDiagnostics {
     }
 }
 
+enum LRCLIBLookupResult {
+    case found(OnlineAudioLyrics)
+    case lowConfidenceSkipped
+    case notFound
+}
+
 struct LRCLIBClient {
+    static let origin = URL(string: "https://lrclib.net")!
     var cache: AudioLyricsCache = .shared
     var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -252,48 +367,95 @@ struct LRCLIBClient {
         return URLSession(configuration: config)
     }()
 
-    func lyrics(for query: AudioLyricsQuery) async -> OnlineAudioLyrics? {
+    func lyrics(for query: AudioLyricsQuery, observe: ((String) -> Void)? = nil) async -> OnlineAudioLyrics? {
+        switch await lookup(for: query, observe: observe) {
+        case .found(let lyrics):
+            return lyrics
+        case .lowConfidenceSkipped, .notFound:
+            return nil
+        }
+    }
+
+    func lookup(for query: AudioLyricsQuery, observe: ((String) -> Void)? = nil) async -> LRCLIBLookupResult {
         if let cached = await cache.lyrics(for: query) {
             AudioLyricsDiagnostics.record("LRCLIB cache hit")
-            return cached
+            observe?("not-requested reason=cache-hit parse=\(cached.isSynced ? "timed" : "plain")")
+            return .found(cached)
         }
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { observe?("not-requested reason=cancelled"); return .notFound }
+        var phase = "exact"
+        var sawUnconfidentCandidate = false
         do {
             let names = [URLQueryItem(name: "artist_name", value: query.artist),
                          URLQueryItem(name: "track_name", value: query.track)]
             var exact = names + [URLQueryItem(name: "duration", value: String(query.duration))]
             if let album = query.album { exact.append(URLQueryItem(name: "album_name", value: album)) }
-            let (data, status) = try await response(path: "get", items: exact)
-            if status == 200, let match = try? JSONDecoder().decode(Track.self, from: data),
-               match.matches(query) {
-                if match.instrumental == true { return nil }
-                if let lyrics = match.lyrics {
-                    guard !Task.isCancelled else { return nil }
-                    await cache.store(lyrics, for: query)
-                    return lyrics
+            observe?("phase=exact requested")
+            let (data, status) = try await response(path: "get", items: exact) {
+                observe?("phase=exact http=\($0)")
+            }
+            if status == 200 {
+                if let track = try? JSONDecoder().decode(Track.self, from: data) {
+                    if track.matches(query) {
+                        if track.instrumental == true {
+                            observe?("phase=exact api=match parse=instrumental")
+                            return .notFound
+                        }
+                        if let lyrics = track.lyrics {
+                            guard !Task.isCancelled else { return .notFound }
+                            observe?("phase=exact api=match parse=\(lyrics.isSynced ? "timed" : "plain")")
+                            await cache.store(lyrics, for: query)
+                            return .found(lyrics)
+                        }
+                        observe?("phase=exact api=match parse=no-usable-lyrics")
+                    } else {
+                        sawUnconfidentCandidate = true
+                        observe?("phase=exact api=no-match")
+                    }
+                } else {
+                    observe?("phase=exact api=format-mismatch")
                 }
             }
-            guard !Task.isCancelled, status == 404 || status == 200 else { return nil }
-            let (search, searchStatus) = try await response(path: "search", items: names)
-            guard !Task.isCancelled, searchStatus == 200 else { return nil }
+            guard !Task.isCancelled, status == 404 || status == 200 else {
+                return sawUnconfidentCandidate ? .lowConfidenceSkipped : .notFound
+            }
+            phase = "search"
+            observe?("phase=search requested")
+            let (search, searchStatus) = try await response(path: "search", items: names) {
+                observe?("phase=search http=\($0)")
+            }
+            guard !Task.isCancelled, searchStatus == 200 else {
+                return sawUnconfidentCandidate ? .lowConfidenceSkipped : .notFound
+            }
             let tracks = try JSONDecoder().decode([Track].self, from: search)
+            if !tracks.isEmpty && !tracks.contains(where: { $0.matches(query) }) {
+                sawUnconfidentCandidate = true
+            }
             let match = tracks.filter { $0.matches(query) }.min {
                 abs($0.duration - Double(query.duration)) < abs($1.duration - Double(query.duration))
             }
-            guard let match, match.instrumental != true, let lyrics = match.lyrics else { return nil }
+            guard let match else {
+                observe?("phase=search api=no-match")
+                return sawUnconfidentCandidate ? .lowConfidenceSkipped : .notFound
+            }
+            guard match.instrumental != true, let lyrics = match.lyrics else {
+                observe?("phase=search api=match parse=\(match.instrumental == true ? "instrumental" : "no-usable-lyrics")")
+                return .notFound
+            }
+            observe?("phase=search api=match parse=\(lyrics.isSynced ? "timed" : "plain")")
             await cache.store(lyrics, for: query)
-            return lyrics
+            return .found(lyrics)
         } catch {
             let code = (error as? URLError)?.code.rawValue
+            let outcome = Task.isCancelled ? "cancelled" : error is DecodingError ? "format-mismatch" : "request-failed"
+            observe?("phase=\(phase) result=\(outcome) url-code=\(code ?? 0)")
             AudioLyricsDiagnostics.record("LRCLIB failed: urlError=\(code.map(String.init) ?? "none") cancelled=\(Task.isCancelled)")
-            return nil
+            return sawUnconfidentCandidate ? .lowConfidenceSkipped : .notFound
         }
     }
 
-    private func response(path: String, items: [URLQueryItem]) async throws -> (Data, Int) {
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "lrclib.net"
+    private func response(path: String, items: [URLQueryItem], status didReceiveStatus: (Int) -> Void) async throws -> (Data, Int) {
+        var components = URLComponents(url: Self.origin, resolvingAgainstBaseURL: false)!
         components.path = "/api/" + path
         components.queryItems = items
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
@@ -306,6 +468,7 @@ struct LRCLIBClient {
         defer { bytes.task.cancel() }
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
         AudioLyricsDiagnostics.record("LRCLIB /api/\(path) HTTP \(status)")
+        didReceiveStatus(status)
         guard status == 200 else { return (Data(), status) }
         var data = Data()
         for try await byte in bytes {

@@ -132,6 +132,12 @@ public struct SubsonicPlaylist: Codable, Identifiable, Equatable, Hashable, Send
     public let songCount: Int?
     public let duration: Int?
     public let coverArt: String?
+    public let isPublic: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, comment, owner, songCount, duration, coverArt
+        case isPublic = "public"
+    }
 
     public init(
         id: String,
@@ -140,7 +146,8 @@ public struct SubsonicPlaylist: Codable, Identifiable, Equatable, Hashable, Send
         owner: String? = nil,
         songCount: Int? = nil,
         duration: Int? = nil,
-        coverArt: String? = nil
+        coverArt: String? = nil,
+        isPublic: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -149,6 +156,57 @@ public struct SubsonicPlaylist: Codable, Identifiable, Equatable, Hashable, Send
         self.songCount = songCount
         self.duration = duration
         self.coverArt = coverArt
+        self.isPublic = isPublic
+    }
+
+    public func isEditable(by username: String) -> Bool {
+        guard let owner = owner?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty else {
+            return true
+        }
+        return owner.localizedCaseInsensitiveCompare(username.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+    }
+}
+
+public struct SubsonicLyricsLine: Equatable, Hashable, Sendable {
+    public let startSeconds: Double?
+    public let text: String
+
+    public init(startSeconds: Double?, text: String) {
+        self.startSeconds = startSeconds
+        self.text = text
+    }
+}
+
+public struct SubsonicLyricsResult: Equatable, Sendable {
+    public let isSynced: Bool
+    public let lines: [SubsonicLyricsLine]
+
+    public init(isSynced: Bool, lines: [SubsonicLyricsLine]) {
+        self.isSynced = isSynced
+        self.lines = lines
+    }
+}
+
+public enum SubsonicPlaylistActionResult: Equatable, Sendable {
+    case added(playlistName: String, trackCount: Int?)
+    case alreadyExists(playlistName: String)
+    case readOnly
+    case accountChanged
+    case failed(String)
+
+    public var message: String {
+        switch self {
+        case .added(let name, let count):
+            return count.map { "已加入「\(name)」（当前 \($0) 首）" } ?? "已加入「\(name)」"
+        case .alreadyExists(let name):
+            return "「\(name)」中已包含这首歌（未重复写入）"
+        case .readOnly:
+            return "该歌单归属其他用户或当前账号仅只读，无法写入"
+        case .accountChanged:
+            return "Navidrome 登录状态已变更，请重新打开歌单后再试"
+        case .failed(let detail):
+            return detail.isEmpty ? "加入歌单失败，请稍后重试" : detail
+        }
     }
 }
 
@@ -171,6 +229,12 @@ public struct SubsonicSong: Codable, Identifiable, Equatable, Hashable, Sendable
     public let duration: Int?
     public let bitRate: Int?
     public let path: String?
+    public let starred: String?
+
+    public var isStarred: Bool {
+        guard let starred else { return false }
+        return !starred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public init(
         id: String,
@@ -190,7 +254,8 @@ public struct SubsonicSong: Codable, Identifiable, Equatable, Hashable, Sendable
         suffix: String? = nil,
         duration: Int? = nil,
         bitRate: Int? = nil,
-        path: String? = nil
+        path: String? = nil,
+        starred: String? = nil
     ) {
         self.id = id
         self.parent = parent
@@ -210,6 +275,7 @@ public struct SubsonicSong: Codable, Identifiable, Equatable, Hashable, Sendable
         self.duration = duration
         self.bitRate = bitRate
         self.path = path
+        self.starred = starred
     }
 
     public var displayArtist: String {
@@ -392,6 +458,34 @@ public struct SubsonicClient: Sendable {
         return (detail.asArtist, detail.album ?? [])
     }
 
+    public func starredSongs(_ session: SubsonicSession) async throws -> [SubsonicSong] {
+        if let envelope: SubsonicEnvelope = try? await request("rest/getStarred2.view", session: session),
+           let songs = envelope.starred2?.song {
+            return songs
+        }
+        let envelope: SubsonicEnvelope = try await request("rest/getStarred.view", session: session)
+        return envelope.starred?.song ?? []
+    }
+
+    public func createPlaylist(_ session: SubsonicSession, name: String) async throws -> SubsonicPlaylist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw SubsonicError.invalidResponse }
+        let envelope: SubsonicEnvelope = try await request(
+            "rest/createPlaylist.view",
+            session: session,
+            extraQuery: [URLQueryItem(name: "name", value: trimmed)]
+        )
+        if let created = envelope.playlist?.asPlaylist {
+            return created
+        }
+        let refreshed = try await playlists(session)
+        if let matched = refreshed.first(where: { $0.name == trimmed && $0.isEditable(by: session.username) })
+            ?? refreshed.first(where: { $0.name == trimmed }) {
+            return matched
+        }
+        throw SubsonicError.invalidResponse
+    }
+
     public func playlists(_ session: SubsonicSession) async throws -> [SubsonicPlaylist] {
         let envelope: SubsonicEnvelope = try await request("rest/getPlaylists.view", session: session)
         return envelope.playlists?.playlist ?? []
@@ -407,6 +501,76 @@ public struct SubsonicClient: Sendable {
         )
         guard let detail = envelope.playlist else { throw SubsonicError.invalidResponse }
         return (detail.asPlaylist, detail.entry ?? [])
+    }
+
+    public func star(_ session: SubsonicSession, songID: String) async throws {
+        let cleanID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { throw SubsonicError.invalidResponse }
+        _ = try await request("rest/star.view", session: session, extraQuery: [URLQueryItem(name: "id", value: cleanID)])
+    }
+
+    public func unstar(_ session: SubsonicSession, songID: String) async throws {
+        let cleanID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty else { throw SubsonicError.invalidResponse }
+        _ = try await request("rest/unstar.view", session: session, extraQuery: [URLQueryItem(name: "id", value: cleanID)])
+    }
+
+    public func addSongs(_ songIDs: [String], toPlaylist playlistID: String, session: SubsonicSession) async throws {
+        let cleanPlaylistID = playlistID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSongIDs = songIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleanPlaylistID.isEmpty, !cleanSongIDs.isEmpty else { throw SubsonicError.invalidResponse }
+        var extra = [URLQueryItem(name: "playlistId", value: cleanPlaylistID)]
+        extra.append(contentsOf: cleanSongIDs.map { URLQueryItem(name: "songIdToAdd", value: $0) })
+        _ = try await request("rest/updatePlaylist.view", session: session, extraQuery: extra)
+    }
+
+    public func lyrics(
+        _ session: SubsonicSession,
+        songID: String,
+        artist: String? = nil,
+        title: String? = nil
+    ) async throws -> SubsonicLyricsResult? {
+        let cleanID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanID.isEmpty,
+           let envelope = try? await request(
+               "rest/getLyricsBySongId.view",
+               session: session,
+               extraQuery: [URLQueryItem(name: "id", value: cleanID)]
+           ),
+           let structured = envelope.lyricsList?.structuredLyrics,
+           let chosen = structured.first(where: { $0.synced == true && !($0.line?.isEmpty ?? true) })
+               ?? structured.first(where: { !($0.line?.isEmpty ?? true) }) {
+            let parsed: [SubsonicLyricsLine] = (chosen.line ?? []).compactMap { row in
+                guard let value = row.value else { return nil }
+                let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                let seconds = row.start.map { Double($0) / 1000.0 }
+                return SubsonicLyricsLine(startSeconds: seconds, text: text)
+            }
+            if !parsed.isEmpty {
+                let synced = (chosen.synced ?? false) || parsed.contains(where: { $0.startSeconds != nil })
+                return SubsonicLyricsResult(isSynced: synced, lines: parsed)
+            }
+        }
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle?.isEmpty == false || cleanArtist?.isEmpty == false {
+            var extra: [URLQueryItem] = []
+            if let cleanArtist, !cleanArtist.isEmpty { extra.append(URLQueryItem(name: "artist", value: cleanArtist)) }
+            if let cleanTitle, !cleanTitle.isEmpty { extra.append(URLQueryItem(name: "title", value: cleanTitle)) }
+            if let envelope = try? await request("rest/getLyrics.view", session: session, extraQuery: extra),
+               let value = envelope.lyrics?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                let plainLines = value.components(separatedBy: .newlines).compactMap { raw -> SubsonicLyricsLine? in
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : SubsonicLyricsLine(startSeconds: nil, text: trimmed)
+                }
+                if !plainLines.isEmpty {
+                    return SubsonicLyricsResult(isSynced: false, lines: plainLines)
+                }
+            }
+        }
+        return nil
     }
 
     public func search(
@@ -436,10 +600,44 @@ public struct SubsonicClient: Sendable {
         )
     }
 
+    /// Fetches library-wide songs for whole-library browsing and continuous prev/next switching.
+    public func librarySongs(
+        _ session: SubsonicSession,
+        offset: Int = 0,
+        count: Int = 100
+    ) async throws -> [SubsonicSong] {
+        let clampedCount = max(1, min(200, count))
+        let clampedOffset = max(0, offset)
+        if let envelope = try? await request(
+            "rest/search3.view",
+            session: session,
+            extraQuery: [
+                URLQueryItem(name: "query", value: ""),
+                URLQueryItem(name: "songCount", value: "\(clampedCount)"),
+                URLQueryItem(name: "songOffset", value: "\(clampedOffset)"),
+                URLQueryItem(name: "albumCount", value: "0"),
+                URLQueryItem(name: "artistCount", value: "0")
+            ]
+        ) {
+            let songs = envelope.searchResult3?.song ?? []
+            if !songs.isEmpty || clampedOffset > 0 {
+                return songs
+            }
+        }
+        guard clampedOffset == 0 else { return [] }
+        let randomEnvelope: SubsonicEnvelope = try await request(
+            "rest/getRandomSongs.view",
+            session: session,
+            extraQuery: [URLQueryItem(name: "size", value: "\(clampedCount)")]
+        )
+        return randomEnvelope.randomSongs?.song ?? []
+    }
+
     public func streamURL(
         _ session: SubsonicSession,
         songID: String,
         mode: SubsonicTranscodeMode = .raw,
+        timeOffset: Int? = nil,
         salt: String? = nil
     ) throws -> URL {
         let cleanID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -457,6 +655,9 @@ public struct SubsonicClient: Sendable {
         case .aac_256:
             extra.append(URLQueryItem(name: "format", value: "aac"))
             extra.append(URLQueryItem(name: "maxBitRate", value: "256"))
+        }
+        if mode != .raw, let timeOffset, timeOffset > 0 {
+            extra.append(URLQueryItem(name: "timeOffset", value: "\(timeOffset)"))
         }
         return try buildURL(path: "rest/stream.view", session: session, extraQuery: extra, salt: salt)
     }
@@ -593,6 +794,39 @@ private struct SubsonicEnvelope: Decodable {
     let playlists: SubsonicPlaylistsPayload?
     let playlist: SubsonicPlaylistDetailPayload?
     let searchResult3: SubsonicSearchPayload?
+    let randomSongs: SubsonicRandomSongsPayload?
+    let lyricsList: SubsonicLyricsListPayload?
+    let lyrics: SubsonicClassicLyricsPayload?
+    let starred2: SubsonicStarredPayload?
+    let starred: SubsonicStarredPayload?
+}
+
+private struct SubsonicStarredPayload: Decodable {
+    let song: [SubsonicSong]?
+}
+
+private struct SubsonicRandomSongsPayload: Decodable {
+    let song: [SubsonicSong]?
+}
+
+private struct SubsonicLyricsListPayload: Decodable {
+    let structuredLyrics: [SubsonicStructuredLyricsPayload]?
+}
+
+private struct SubsonicStructuredLyricsPayload: Decodable {
+    let synced: Bool?
+    let line: [SubsonicStructuredLyricLinePayload]?
+}
+
+private struct SubsonicStructuredLyricLinePayload: Decodable {
+    let start: Int?
+    let value: String?
+}
+
+private struct SubsonicClassicLyricsPayload: Decodable {
+    let artist: String?
+    let title: String?
+    let value: String?
 }
 
 private struct SubsonicAPIErrorPayload: Decodable {
@@ -663,7 +897,13 @@ private struct SubsonicPlaylistDetailPayload: Decodable {
     let songCount: Int?
     let duration: Int?
     let coverArt: String?
+    let isPublic: Bool?
     let entry: [SubsonicSong]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, comment, owner, songCount, duration, coverArt, entry
+        case isPublic = "public"
+    }
 
     var asPlaylist: SubsonicPlaylist {
         SubsonicPlaylist(
@@ -673,7 +913,8 @@ private struct SubsonicPlaylistDetailPayload: Decodable {
             owner: owner,
             songCount: songCount,
             duration: duration,
-            coverArt: coverArt
+            coverArt: coverArt,
+            isPublic: isPublic
         )
     }
 }

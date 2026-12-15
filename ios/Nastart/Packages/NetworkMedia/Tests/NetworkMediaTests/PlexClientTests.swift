@@ -248,4 +248,68 @@ final class PlexClientTests: XCTestCase {
         XCTAssertEqual(queryItems.first { $0.name == "X-Plex-Container-Start" }?.value, "60")
         XCTAssertEqual(queryItems.first { $0.name == "X-Plex-Container-Size" }?.value, "60")
     }
+
+    func testShowEpisodesFollowsServerPageWindowsAndPreservesEpisodeOrder() async throws {
+        let transport = MockTransport([
+            try page(offset: 0, total: 5, rows: [("1", "episode"), ("extra", "clip")]),
+            try page(headerOffset: 2, headerTotal: 5, rows: [("1", "episode"), ("3", "episode")]),
+            try page(offset: 4, total: 5, rows: [("4", "episode")])
+        ])
+        let client = try PlexClient(endpoint: endpoint) { request, limit in await transport.send(request, limit: limit) }
+        let episodes = try await client.showEpisodes(pagingSession, showRatingKey: "show")
+        XCTAssertEqual(episodes.map(\.ratingKey), ["1", "3", "4"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map { $0.url?.path }, Array(repeating: "/library/metadata/show/allLeaves", count: 3))
+        XCTAssertEqual(requests.map(startIndex), ["0", "2", "4"])
+    }
+
+    func testChildrenFollowsOffsetWithoutTotalUntilEmptyPage() async throws {
+        let transport = MockTransport([
+            try page(headerOffset: 0, rows: [("1", "season")]),
+            try page(headerOffset: 1, rows: [("2", "season")]),
+            try page(headerOffset: 2, rows: [])
+        ])
+        let client = try PlexClient(endpoint: endpoint) { request, limit in await transport.send(request, limit: limit) }
+        let children = try await client.children(pagingSession, ratingKey: "show")
+        XCTAssertEqual(children.map(\.ratingKey), ["1", "2"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map { $0.url?.path }, Array(repeating: "/library/metadata/show/children", count: 3))
+        XCTAssertEqual(requests.map(startIndex), ["0", "1", "2"])
+    }
+
+    func testReportedWindowThatDoesNotAdvanceFailsWithoutLooping() async throws {
+        let transport = MockTransport([
+            try page(offset: 0, total: 2, rows: [("1", "season")]),
+            try page(offset: 0, total: 2, rows: [("1", "season")])
+        ])
+        let client = try PlexClient(endpoint: endpoint) { request, limit in await transport.send(request, limit: limit) }
+        do {
+            _ = try await client.children(pagingSession, ratingKey: "show")
+            XCTFail("An explicitly repeated page should fail before publishing a partial list.")
+        } catch let error as PlexClientError {
+            XCTAssertEqual(error, .invalidResponse)
+        }
+        let requests = await transport.requests
+        XCTAssertEqual(requests.map(startIndex), ["0", "1"])
+    }
+
+    private var pagingSession: PlexServerSession {
+        .init(endpoint: endpoint, serverID: "srv", serverName: "Plex", token: "fixture", clientIdentifier: "dev")
+    }
+
+    private func page(offset: Int? = nil, total: Int? = nil, headerOffset: Int? = nil,
+                      headerTotal: Int? = nil, rows: [(String, String)]) throws -> PublicMediaServiceResponse {
+        var container: [String: Any] = ["Metadata": rows.map { id, type in
+            ["ratingKey": id, "key": "/library/metadata/\(id)", "type": type, "title": "Item \(id)"]
+        }]
+        container["offset"] = offset
+        container["totalSize"] = total
+        return .init(statusCode: 200, data: try JSONSerialization.data(withJSONObject: ["MediaContainer": container]),
+                     plexContainerStart: headerOffset, plexContainerTotalSize: headerTotal)
+    }
+
+    private func startIndex(_ request: URLRequest) -> String? {
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "X-Plex-Container-Start" }?.value
+    }
 }

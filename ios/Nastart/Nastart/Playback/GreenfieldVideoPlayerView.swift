@@ -109,15 +109,17 @@ struct GreenfieldKSPlayerRuntimeSnapshot {
 struct GreenfieldVideoPlayerView: View {
     @State private var request: GreenfieldPlaybackLaunchRequest
     private let closePresentation: (() -> Void)?
-    private let minimizePresentation: (() -> Void)?
+    private let minimizePresentation: ((@escaping () -> Void) -> Void)?
     private let restorePresentation: ((@escaping (Bool) -> Void) -> Void)?
+    private let playbackScene: () -> UIWindowScene?
     private let folderPlayback: FolderPlaybackSession?
     private let folderItemID: UUID?
     private let openQueue: (() -> Void)?
     init(request: GreenfieldPlaybackLaunchRequest,
          closePresentation: (() -> Void)? = nil,
-         minimizePresentation: (() -> Void)? = nil,
+         minimizePresentation: ((@escaping () -> Void) -> Void)? = nil,
          restorePresentation: ((@escaping (Bool) -> Void) -> Void)? = nil,
+         playbackScene: @escaping () -> UIWindowScene? = { nil },
          folderPlayback: FolderPlaybackSession? = nil,
          openQueue: (() -> Void)? = nil) {
         self.folderPlayback = folderPlayback
@@ -126,6 +128,7 @@ struct GreenfieldVideoPlayerView: View {
         self.closePresentation = closePresentation
         self.minimizePresentation = minimizePresentation
         self.restorePresentation = restorePresentation
+        self.playbackScene = playbackScene
         _request = State(initialValue: request)
     }
     @Environment(\.dismiss) private var dismiss
@@ -143,10 +146,12 @@ struct GreenfieldVideoPlayerView: View {
     @State private var replacementRequest: GreenfieldPlaybackLaunchRequest?
     @State private var didInitializeSession = false
     @State private var episodeNavigation: (requestID: UUID, navigation: MediaPlaybackEpisodeNavigation)?
+    @State private var isLoadingEpisodeNavigation = false
     @State private var sourceLoadTask: Task<Void, Never>?
     @State private var sourceChanges = PlaybackSourceChangeCoordinator()
     @State private var sourceChangeOrientation: PlayerOrientationMode?
     @State private var predictiveCooldown = PlaybackPredictiveCooldownPolicy()
+    @State private var upshiftPolicy = PlaybackAdaptiveUpshiftPolicy()
     @State private var sourceChangeFailed = false
     private var changingSource: Bool { sourceChanges.isChanging }
 #if DEBUG
@@ -181,20 +186,26 @@ struct GreenfieldVideoPlayerView: View {
                     sourceTrackChangeInProgress: changingSource,
                     acceptsTrackAndSeek: { !sourceChanges.isChangingItem },
                     serverSeek: serverSeekCallback,
-                    qualityChange: nil,
+                    qualityChange: qualityCallback,
                     previousEpisode: episodeAction(-1),
                     nextEpisode: episodeAction(1),
+                    episodeNavigation: activeEpisodeNavigation,
+                    playbackScene: playbackScene,
+                    isLoadingEpisodeNavigation: isLoadingEpisodeNavigation,
+                    episodeChangeInProgress: sourceChanges.isChangingItem,
+                    selectEpisode: selectEpisodeAction,
                     folderControls: folderTransportControls,
                     downloadStatus: downloadStatus,
+                    allowsLocalSubtitlePresentation: allowsLocalSubtitlePresentation(plan),
                     openExternal: { handoffRequest = uiRequest }) {
                 GreenfieldKSPlayerRenderer(
                     plan: plan,
                     controls: ksControls,
+                    isCurrent: { model.renderingPlan?.id == plan.id },
                     onUnsupported: model.handleKSPlayerRendererUnsupported,
                     onStateChanged: model.handleKSPlayerStateChanged,
                     onPlaybackTime: model.handleKSPlayerPlaybackTime,
                     onFinished: { error, snapshot in
-                        guard model.renderingPlan?.id == plan.id else { return }
                         model.handleKSPlayerFinished(error, snapshot: snapshot)
                     },
                     onBufferChanged: model.handleKSPlayerBufferChanged,
@@ -212,13 +223,21 @@ struct GreenfieldVideoPlayerView: View {
                     sourceTrackChangeInProgress: changingSource,
                     acceptsTrackAndSeek: { !sourceChanges.isChangingItem },
                     serverSeek: serverSeekCallback,
-                    qualityChange: nil,
+                    qualityChange: qualityCallback,
                     previousEpisode: episodeAction(-1),
                     nextEpisode: episodeAction(1),
+                    episodeNavigation: activeEpisodeNavigation,
+                    playbackScene: playbackScene,
+                    isLoadingEpisodeNavigation: isLoadingEpisodeNavigation,
+                    episodeChangeInProgress: sourceChanges.isChangingItem,
+                    selectEpisode: selectEpisodeAction,
                     folderControls: folderTransportControls,
                     downloadStatus: downloadStatus,
+                    allowsLocalSubtitlePresentation: allowsLocalSubtitlePresentation(plan),
                     openExternal: { handoffRequest = uiRequest }) {
                     GreenfieldAVPlayerSurface(player: model.player, controls: avControls)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                         .ignoresSafeArea()
                 }
                 // A committed AV plan owns new track selections and overlay
@@ -297,13 +316,13 @@ struct GreenfieldVideoPlayerView: View {
         .toolbar {
 #if os(iOS)
             ToolbarItem(placement: .navigationBarLeading) {
-                Button("action.done") {
+                MediaNavigationActionButton(Text("action.done")) {
                     closePlayer()
                 }
             }
 #else
             ToolbarItem(placement: .cancellationAction) {
-                Button("action.done") {
+                MediaNavigationActionButton(Text("action.done")) {
                     closePlayer()
                 }
             }
@@ -321,8 +340,15 @@ struct GreenfieldVideoPlayerView: View {
         .task(id: uiRequest.id) {
             let request = uiRequest
             episodeNavigation = nil
-            let navigation = await request.episodeNavigationLoader?()
-            guard !Task.isCancelled, let navigation, request.id == uiRequest.id else { return }
+            guard let loader = request.episodeNavigationLoader else {
+                isLoadingEpisodeNavigation = false
+                return
+            }
+            isLoadingEpisodeNavigation = true
+            let navigation = await loader()
+            guard request.id == uiRequest.id else { return }
+            isLoadingEpisodeNavigation = false
+            guard !Task.isCancelled, let navigation else { return }
             episodeNavigation = (request.id, navigation)
         }
         .task(id: model.renderingPlan?.id) {
@@ -357,7 +383,7 @@ struct GreenfieldVideoPlayerView: View {
                 let session = controls
                 let position = session.preciseCurrentSeconds
                 let eligible = currentRequest.source == .jellyfin && session.canPersistResumeProgress
-                    && session.wantsPlayback && model.errorMessage == nil
+                    && session.wantsPlayback && !session.isVideoAirPlayHandoff && model.errorMessage == nil
                     && !session.isPictureInPictureActive && !session.isPictureInPictureStarting
                     && (session.durationSeconds <= 0 || position < session.durationSeconds - 5)
                 guard recovery.shouldReconnect(now: ProcessInfo.processInfo.systemUptime, position: position,
@@ -419,7 +445,7 @@ struct GreenfieldVideoPlayerView: View {
                 // this view's scene as background during XCTest or PiP. Gate on
                 // actual playback activity instead; candidate preparation keeps
                 // the current stream alive and abandons an unready replacement.
-                let eligible = session.isReady
+                let eligible = session.isReady && !session.isVideoAirPlayHandoff
                     && (session.isPlaying || session.isTransportBuffering)
                     && !session.hasPendingSeek && !changingSource && model.errorMessage == nil
                     && (session.durationSeconds <= 0 || session.currentSeconds < session.durationSeconds - 5)
@@ -476,10 +502,30 @@ struct GreenfieldVideoPlayerView: View {
                         measuredCapacity: deliveryEstimate?.predictiveBitrate,
                         isPrivateRoute: false,
                         forcesOriginal: uiRequest.selectedQualityID == "original")
+                let willRequestDownshift = repeatedStalls || predictsUnsustainableDelivery || predictsReserveDepletion
+                let upshiftEvaluation: PlaybackAdaptiveUpshiftPolicy.Evaluation? =
+                    (!willRequestDownshift && uiRequest.adaptiveUpgradeRequestLoader != nil)
+                    ? upshiftPolicy.evaluate(
+                        now: now,
+                        eligible: predictiveEligible,
+                        selectedQualityID: uiRequest.selectedQualityID,
+                        currentCeiling: uiRequest.streamBitrateCeiling,
+                        sourceBitrate: sourceBitrate,
+                        isPrivateRoute: uiRequest.isPrivateNetworkRoute == true,
+                        allowsOriginalRecovery: true,
+                        aheadSeconds: runtime["bufferedAheadSeconds"].flatMap(Double.init),
+                        targetSeconds: runtime["bufferTargetSeconds"].flatMap(Double.init),
+                        runtimeDemand: runtimeDemand,
+                        predictiveCapacity: deliveryEstimate?.predictiveBitrate ?? deliveryCapacity,
+                        evidenceUptime: deliveryEstimate?.latestEvidenceUptime ?? deliveryEstimate?.predictionEvidenceUptime,
+                        networkKey: PlaybackNetworkObserver.shared.snapshot().cacheKey,
+                        recentStallObserved: repeatedStalls || session.isTransportBuffering
+                    )
+                    : nil
 #if DEBUG
                 // Preserve rejected predictions as well as requests. Do not
                 // resample telemetry here: that would change stall accounting.
-                session.event("automatic_prediction_decision", metrics: [
+                var decisionMetrics: [String: String] = [
                     "eligible": String(eligible),
                     "ready": String(session.isReady),
                     "playing": String(session.isPlaying),
@@ -499,46 +545,106 @@ struct GreenfieldVideoPlayerView: View {
                     "runtimeDemand": runtimeDemand.map(String.init) ?? "unknown",
                     "bufferedAheadSeconds": runtime["bufferedAheadSeconds"] ?? "unknown",
                     "bufferTargetSeconds": runtime["bufferTargetSeconds"] ?? "unknown",
+                    "loadedRangeCount": runtime["loadedRangeCount"] ?? "unknown",
+                    "nextRangeGapSeconds": runtime["nextRangeGapSeconds"] ?? "none",
+                    "preferredForwardBufferSeconds": runtime["preferredForwardBufferSeconds"] ?? "unknown",
+                    "selectedQualityID": uiRequest.selectedQualityID ?? "auto",
                     "predictsReserveDepletion": String(predictsReserveDepletion),
                     "predictsUnsustainableDelivery": String(predictsUnsustainableDelivery),
                     "repeatedStalls": String(repeatedStalls),
                     "attempt": String(attemptBudget.attempts)
-                ])
+                ]
+                if let upshiftEvaluation {
+                    decisionMetrics["upshiftGate"] = upshiftEvaluation.gate.rawValue
+                    decisionMetrics["upshiftCandidate"] = upshiftEvaluation.candidate.map {
+                        $0.targetBitrateCeiling.map(String.init) ?? "original"
+                    } ?? "none"
+                    decisionMetrics["upshiftDwellElapsedSeconds"] = upshiftEvaluation.dwellElapsedSeconds.map {
+                        String(format: "%.1f", $0)
+                    } ?? "unknown"
+                    decisionMetrics["upshiftCooldownRemainingSeconds"] = upshiftEvaluation.cooldownRemainingSeconds.map {
+                        String(format: "%.1f", $0)
+                    } ?? "0.0"
+                    decisionMetrics["upshiftEvidenceAgeSeconds"] = upshiftEvaluation.evidenceAgeSeconds.map {
+                        String(format: "%.2f", $0)
+                    } ?? "unknown"
+                    decisionMetrics["upshiftRequiredAheadSeconds"] = upshiftEvaluation.requiredAheadSeconds.map {
+                        String(format: "%.2f", $0)
+                    } ?? "none"
+                    decisionMetrics["upshiftHealthyElapsedSeconds"] = upshiftEvaluation.healthyElapsedSeconds.map {
+                        String(format: "%.1f", $0)
+                    } ?? "0.0"
+                    decisionMetrics["upshiftPreviousHealthyRunSeconds"] = upshiftEvaluation.previousHealthyRunSeconds.map {
+                        String(format: "%.1f", $0)
+                    } ?? "0.0"
+                    decisionMetrics["upshiftReserveResetCount"] = String(upshiftEvaluation.reserveResetCount)
+                    decisionMetrics["upshiftMaxAllowedCeiling"] = upshiftEvaluation.maxAllowedCeiling.map(String.init)
+                        ?? (upshiftEvaluation.locksOriginalRecovery ? "lockedOriginal" : "none")
+                    decisionMetrics["upshiftOriginalLocked"] = String(upshiftEvaluation.locksOriginalRecovery)
+                } else {
+                    decisionMetrics["upshiftGate"] = willRequestDownshift ? "skippedForDownshift" : "noUpgradeLoader"
+                }
+                session.event("automatic_prediction_decision", metrics: decisionMetrics)
 #endif
                 let staticPredictionOnly = predictsUnsustainableDelivery && !repeatedStalls && !predictsReserveDepletion
                 let mayWithdrawPrediction = staticPredictionOnly && attemptBudget.canWithdrawStaticPrediction
-                guard repeatedStalls || predictsUnsustainableDelivery || predictsReserveDepletion,
-                      let attemptTicket = attemptBudget.begin(staticPrediction: staticPredictionOnly) else { continue }
-                predictiveCooldown.requested(now: now)
-                let retryTicket = failedCandidateRetry.begin()
-                let attemptLoader = failedCandidateRetry.loader(or: loader)
-                let state = session.runtimeState(orientationMode: uiRequest.initialOrientationMode)
-                session.event("automatic_downshift_requested", metrics: [
-                    "reason": repeatedStalls ? "sustainedRebuffering"
-                        : predictsUnsustainableDelivery ? "deliveryBelowSourceBitrate" : "depletingOriginalReserve",
-                    "attempt": String(attemptBudget.attempts),
-                    "deliveryCapacity": deliveryCapacity.map(String.init) ?? "unknown",
-                    "deliveryCapacitySource": deliveryEstimate?.source.rawValue ?? "unknown",
-                    "runtimeDemand": runtimeDemand.map(String.init) ?? "unknown",
-                    "bufferedAheadSeconds": runtime["bufferedAheadSeconds"] ?? "unknown",
-                    "bufferTargetSeconds": runtime["bufferTargetSeconds"] ?? "unknown"
-                ])
-                submitSourceChange(.automatic, automatic: AutomaticSourceChange(
-                    staticPredictionBitrate: mayWithdrawPrediction ? sourceBitrate : nil,
-                    onStaticPredictionRecovered: {
-                        failedCandidateRetry.withdraw(ticket: retryTicket)
-                        attemptBudget.withdrawRecoveredPrediction(ticket: attemptTicket)
-                    }, onCandidatePreparationFailed: { candidate in
-                        if failedCandidateRetry.failed(ticket: retryTicket,
-                            currentSourceID: activeRequest.id, cancelled: Task.isCancelled,
-                            candidateStillCurrent: true,
-                            continuation: candidate.compatibilityFallbackRequestLoader) {
-                            session.event("automatic_downshift_retry_context_updated", metrics: [
-                                "failedCandidateCeiling": candidate.streamBitrateCeiling.map(String.init) ?? "unknown",
-                                "failedCandidateTraceID": candidate.playbackTraceID ?? "unknown"
-                            ])
-                        }
-                    }, load: { await attemptLoader(state) }))
+                if willRequestDownshift {
+                    guard let attemptTicket = attemptBudget.begin(staticPrediction: staticPredictionOnly) else { continue }
+                    predictiveCooldown.requested(now: now)
+                    upshiftPolicy.recordDownshiftActivity(now: now, currentCeiling: uiRequest.streamBitrateCeiling)
+                    let retryTicket = failedCandidateRetry.begin()
+                    let attemptLoader = failedCandidateRetry.loader(or: loader)
+                    let state = session.runtimeState(orientationMode: uiRequest.initialOrientationMode)
+                    session.event("automatic_downshift_requested", metrics: [
+                        "reason": repeatedStalls ? "sustainedRebuffering"
+                            : predictsUnsustainableDelivery ? "deliveryBelowSourceBitrate" : "depletingOriginalReserve",
+                        "attempt": String(attemptBudget.attempts),
+                        "playbackTraceID": uiRequest.playbackTraceID ?? "-",
+                        "deliveryCapacity": deliveryCapacity.map(String.init) ?? "unknown",
+                        "deliveryCapacitySource": deliveryEstimate?.source.rawValue ?? "unknown",
+                        "runtimeDemand": runtimeDemand.map(String.init) ?? "unknown",
+                        "bufferedAheadSeconds": runtime["bufferedAheadSeconds"] ?? "unknown",
+                        "bufferTargetSeconds": runtime["bufferTargetSeconds"] ?? "unknown"
+                    ])
+                    submitSourceChange(.automatic, automatic: AutomaticSourceChange(
+                        isDownshift: true,
+                        staticPredictionBitrate: mayWithdrawPrediction ? sourceBitrate : nil,
+                        onStaticPredictionRecovered: {
+                            failedCandidateRetry.withdraw(ticket: retryTicket)
+                            attemptBudget.withdrawRecoveredPrediction(ticket: attemptTicket)
+                        }, onCandidatePreparationFailed: { candidate in
+                            if failedCandidateRetry.failed(ticket: retryTicket,
+                                currentSourceID: activeRequest.id, cancelled: Task.isCancelled,
+                                candidateStillCurrent: true,
+                                continuation: candidate.compatibilityFallbackRequestLoader) {
+                                session.event("automatic_downshift_retry_context_updated", metrics: [
+                                    "failedCandidateCeiling": candidate.streamBitrateCeiling.map(String.init) ?? "unknown",
+                                    "failedCandidateTraceID": candidate.playbackTraceID ?? "unknown"
+                                ])
+                            }
+                        }, load: { await attemptLoader(state) }))
+                } else if let upgradeLoader = uiRequest.adaptiveUpgradeRequestLoader,
+                          let currentCeiling = uiRequest.streamBitrateCeiling,
+                          let upgradeTarget = upshiftEvaluation?.target {
+                    let state = session.runtimeState(orientationMode: uiRequest.initialOrientationMode)
+                    session.event("automatic_upshift_requested", metrics: [
+                        "fromBitrate": String(currentCeiling),
+                        "toBitrate": upgradeTarget.targetBitrateCeiling.map(String.init) ?? "original",
+                        "playbackTraceID": uiRequest.playbackTraceID ?? "-",
+                        "deliveryCapacity": (deliveryEstimate?.predictiveBitrate ?? deliveryCapacity).map(String.init) ?? "unknown",
+                        "deliveryCapacitySource": deliveryEstimate?.source.rawValue ?? "unknown",
+                        "bufferedAheadSeconds": runtime["bufferedAheadSeconds"] ?? "unknown",
+                        "bufferTargetSeconds": runtime["bufferTargetSeconds"] ?? "unknown",
+                        "upshiftGate": upshiftEvaluation?.gate.rawValue ?? "triggered",
+                        "upshiftHealthyElapsedSeconds": upshiftEvaluation?.healthyElapsedSeconds.map {
+                            String(format: "%.1f", $0)
+                        } ?? "0.0"
+                    ])
+                    submitSourceChange(.automatic, automatic: AutomaticSourceChange(
+                        isUpshift: true,
+                        load: { await upgradeLoader(upgradeTarget.targetBitrateCeiling, state) }
+                    ))
+                }
             }
         }
         .onChange(of: scenePhase) { phase in
@@ -577,11 +683,11 @@ struct GreenfieldVideoPlayerView: View {
         }
 #endif
         .onAppear {
+            guard !didInitializeSession else { return }
             PlayerOrientationController.setPlayerActive(
                 true,
                 initialMode: request.orientationMode
             )
-            guard !didInitializeSession else { return }
             didInitializeSession = true
             let resumeRequest = uiRequest
             if let folderPlayback, let folderItemID, resumeRequest.episodeNavigationLoader == nil {
@@ -603,29 +709,39 @@ struct GreenfieldVideoPlayerView: View {
                     let activeControls = model.renderingPlan?.enginePolicy == .ksPlayer
                         && PlaybackEngineAvailability.ksPlayerLinked ? model.ksControls : model.avControls
                     guard activeControls === control else { return }
-                    Self.persistLocalProgress(controls: control, request: resumeRequest, boundary: .nativeCallback)
+                    guard let activeRequest = model.currentMediaRequest else { return }
+                    Self.persistLocalProgress(controls: control, request: activeRequest, boundary: .nativeCallback)
                     model.checkpointPlaybackProgress(controls: control)
                 }
                 control.observeResumeLifecycle()
                 control.pipWillStart = { [weak control, weak model] in
-                    guard let control, let model else { return }
-                    Self.persistLocalProgress(controls: control, request: resumeRequest, boundary: .pipWillStart)
+                    guard let control, let model, let activeRequest = model.currentMediaRequest else { return }
+                    Self.persistLocalProgress(controls: control, request: activeRequest, boundary: .pipWillStart)
                     model.checkpointPlaybackProgress(controls: control)
                 }
-                control.pipDidStart = minimizePresentation
+                let stopRetainedPlayback: () -> Void = { [weak model, weak control] in
+                    guard let control, let model, model.renderingPlan != nil else { return }
+                    let activeRequest = model.currentMediaRequest ?? resumeRequest
+                    Self.persistLocalProgress(controls: control, request: activeRequest, boundary: .pipDidClose)
+                    model.checkpointPlaybackProgress(controls: control)
+                    let position = control.preciseCurrentSeconds
+                    control.stopPictureInPictureEngine?()
+                    model.stopRetainedPictureInPicture(at: position)
+                    PlayerNowPlaying.clear(owner: activeRequest.id)
+                }
+                control.pipDidStart = { minimizePresentation?(stopRetainedPlayback) }
                 control.pipRestore = restorePresentation
-                control.pipDidClose = { [weak model, weak control, weak folderPlayback, folderItemID, closePresentation, restorePresentation] in
-                    if let control {
-                        Self.persistLocalProgress(controls: control, request: resumeRequest, boundary: .pipDidClose)
-                        model?.checkpointPlaybackProgress(controls: control)
-                    }
+                control.pipDidClose = { [weak folderPlayback, folderItemID, closePresentation, restorePresentation] in
                     if let folderPlayback, let folderItemID,
                        folderPlayback.handleVideoPictureInPictureClosed(itemID: folderItemID) {
-                        restorePresentation? { _ in }
-                        return
+                        restorePresentation? { restored in
+                            if !restored { closePresentation?() }
+                        }
+                    } else if let closePresentation {
+                        closePresentation()
+                    } else {
+                        stopRetainedPlayback()
                     }
-                    model?.stop(finalPositionSeconds: control?.preciseCurrentSeconds)
-                    closePresentation?()
                 }
             }
             ksControls.onTimelineDiscontinuity = model.resetContinuity
@@ -656,6 +772,15 @@ struct GreenfieldVideoPlayerView: View {
                                        _ av: GreenfieldPlaybackControls?) -> GreenfieldPlaybackControls? {
         guard let plan = model?.renderingPlan else { return nil }
         return plan.enginePolicy == .ksPlayer && PlaybackEngineAvailability.ksPlayerLinked ? ks : av
+    }
+
+    private func allowsLocalSubtitlePresentation(_ plan: PlaybackPlan) -> Bool {
+        guard plan.subtitles.mode != .serverBurnIn else { return false }
+        // Jellyfin and Emby can put a selected bitmap track into the video on
+        // their HLS routes. Require Off before layering a local file there.
+        let server = uiRequest.source == .jellyfin || uiRequest.source == .emby
+        let hls = plan.primaryRoute.routeKind == .localHLS || plan.primaryRoute.routeKind == .serverHLS
+        return !(server && hls && uiRequest.selectedSourceSubtitleTrackID != nil && uiRequest.externalSubtitleURL == nil)
     }
 
     private var folderTransportControls: FolderTransportControls? {
@@ -762,22 +887,100 @@ struct GreenfieldVideoPlayerView: View {
             submitSourceChange(.seek(seconds), orientation: state.orientationMode)
         }
     }
+    private var qualityCallback: ((String, MediaPlaybackRuntimeState) -> Void)? {
+        let request = uiRequest
+        guard request.qualityRequestLoader != nil else { return nil }
+        return { qualityID, state in
+            guard request.id == uiRequest.id,
+                  !sourceChanges.isChangingItem,
+                  request.selectedQualityID != qualityID else { return }
+            let resolvedTracks: PlaybackSourceChangeCoordinator.Tracks?
+            if state.subtitleSelectionKnown {
+                let audioID = state.sourceAudioStreamIndex
+                    ?? state.audioTrackOrdinal.flatMap {
+                        request.sourceAudioTracks.indices.contains($0) ? request.sourceAudioTracks[$0].id : nil
+                    }
+                    ?? request.selectedSourceAudioTrackID
+                let subtitleID: Int?
+                if state.subtitlesDisabled {
+                    subtitleID = nil
+                } else {
+                    subtitleID = state.sourceSubtitleStreamIndex
+                        ?? state.activeExternalSubtitleURL.flatMap { request.sourceSubtitleTrackID(forExternalURL: $0) }
+                        ?? state.subtitleTrackOrdinal.flatMap {
+                            request.sourceSubtitleTracks.indices.contains($0) ? request.sourceSubtitleTracks[$0].id : nil
+                        }
+                        ?? request.selectedSourceSubtitleTrackID
+                }
+                resolvedTracks = PlaybackSourceChangeCoordinator.Tracks(audio: audioID, subtitle: subtitleID)
+            } else {
+                resolvedTracks = PlaybackSourceChangeCoordinator.Tracks(
+                    audio: request.selectedSourceAudioTrackID,
+                    subtitle: request.greenfieldSubtitlesDisabled ? nil : request.selectedSourceSubtitleTrackID
+                )
+            }
+            controls.event("quality_switch_requested", metrics: [
+                "from": request.selectedQualityID ?? "auto",
+                "target": qualityID,
+                "audioStreamIndex": resolvedTracks?.audio.map(String.init) ?? "default",
+                "subtitleStreamIndex": resolvedTracks?.subtitle.map(String.init) ?? "none",
+                "playbackTraceID": request.playbackTraceID ?? "-",
+                "positionSeconds": state.positionSeconds.map { String(format: "%.1f", $0) } ?? "-"
+            ])
+            submitSourceChange(.quality(qualityID, resolvedTracks), orientation: state.orientationMode)
+        }
+    }
 
-    private func episodeLoader(_ direction: Int, for request: MediaPlaybackRequest) -> (() async -> MediaPlaybackRequest?)? {
+    private var activeEpisodeNavigation: MediaPlaybackEpisodeNavigation? {
+        guard let episodeNavigation, episodeNavigation.requestID == uiRequest.id else { return nil }
+        return episodeNavigation.navigation
+    }
+
+    private func episodeLoader(
+        _ target: PlaybackSourceChangeCoordinator.ItemTarget,
+        for request: MediaPlaybackRequest,
+        preferences: MediaPlaybackEpisodePreferences
+    ) -> (() async -> MediaPlaybackRequest?)? {
         guard let episodeNavigation, episodeNavigation.requestID == request.id else { return nil }
-        return direction < 0 ? episodeNavigation.navigation.previous : episodeNavigation.navigation.next
+        switch target {
+        case .step(let direction):
+            return direction < 0 ? episodeNavigation.navigation.previous : episodeNavigation.navigation.next
+        case .episode(let id):
+            guard let item = episodeNavigation.navigation.episodes.first(where: { $0.id == id }) else {
+                return nil
+            }
+            return {
+                await item.load(preferences)
+            }
+        }
     }
 
     private func episodeAction(_ direction: Int) -> (() -> Void)? {
         let request = uiRequest
-        guard episodeLoader(direction, for: request) != nil else { return nil }
+        guard let episodeNavigation, episodeNavigation.requestID == request.id else { return nil }
+        let hasTarget = direction < 0
+            ? episodeNavigation.navigation.previous != nil
+            : episodeNavigation.navigation.next != nil
+        guard hasTarget else { return nil }
         return {
             guard request.id == uiRequest.id else { return }
             submitSourceChange(.item(direction))
         }
     }
 
+    private var selectEpisodeAction: ((String) -> Void)? {
+        let request = uiRequest
+        guard let episodeNavigation, episodeNavigation.requestID == request.id,
+              !episodeNavigation.navigation.episodes.isEmpty else { return nil }
+        return { episodeID in
+            guard request.id == uiRequest.id else { return }
+            submitSourceChange(.episode(episodeID))
+        }
+    }
+
     private struct AutomaticSourceChange {
+        var isDownshift: Bool = false
+        var isUpshift: Bool = false
         var staticPredictionBitrate: Int? = nil
         var onStaticPredictionRecovered: (() -> Void)? = nil
         var onCandidatePreparationFailed: ((MediaPlaybackRequest) -> Void)? = nil
@@ -792,13 +995,38 @@ struct GreenfieldVideoPlayerView: View {
             pictureInPictureOwnsRenderer: controls.isPictureInPictureStarting || controls.isPictureInPictureActive,
             wantsPlayback: controls.wantsPlayback,
             tracks: includeTracks ? request.confirmedSourceChangeTracks(for:
-                controls.runtimeState(orientationMode: request.initialOrientationMode)) : nil)
+                controls.runtimeState(orientationMode: request.initialOrientationMode)) : nil,
+            qualityID: request.selectedQualityID)
     }
 
     private func submitSourceChange(_ change: PlaybackSourceChangeCoordinator.Change,
                                     orientation: PlayerOrientationMode? = nil,
                                     automatic: AutomaticSourceChange? = nil) {
-        switch sourceChanges.submit(change, live: sourceChangeLive(uiRequest, controls)) {
+        guard !controls.isVideoAirPlayHandoff else { return }
+#if DEBUG
+        let inFlightAttemptID = sourceChanges.current?.id
+#endif
+        let submission = sourceChanges.submit(change, live: sourceChangeLive(uiRequest, controls))
+#if DEBUG
+        if case .episode(let episodeID) = change {
+            let disposition: String = switch submission {
+            case .start: "start"
+            case .replaces: "replaces"
+            case .queued: "queued"
+            case .coalesced: "coalesced"
+            case .cancels: "cancels"
+            case .ignored: "ignored"
+            }
+            controls.event("episode_selection_submitted", metrics: [
+                "episodeCode": episodeCode(for: episodeID),
+                "disposition": disposition,
+                "attemptID": sourceChanges.current.map { String($0.id) } ?? "-",
+                "inFlightAttemptID": inFlightAttemptID.map(String.init) ?? "-",
+                "uptimeSeconds": String(ProcessInfo.processInfo.systemUptime)
+            ])
+        }
+#endif
+        switch submission {
         case .start(let attempt):
             sourceChangeOrientation = orientation
             prepareSourceChange(attempt, automatic: automatic)
@@ -811,10 +1039,21 @@ struct GreenfieldVideoPlayerView: View {
         }
     }
 
+#if DEBUG
+    private func episodeCode(for id: String) -> String {
+        activeEpisodeNavigation?.episodes.first(where: { $0.id == id })?.option.shortCode ?? "unknown"
+    }
+#endif
+
     private func prepareSourceChange(_ attempt: PlaybackSourceChangeCoordinator.Attempt,
                                      automatic: AutomaticSourceChange? = nil) {
         let target = attempt.target
         let outgoingRequest = uiRequest
+#if DEBUG
+        let requestedEpisodeCode: String?
+        if case .episode(let id)? = target.item { requestedEpisodeCode = episodeCode(for: id) }
+        else { requestedEpisodeCode = nil }
+#endif
         let recoveringEmby = outgoingRequest.source == .emby && model.errorMessage != nil
         let keepPlayingDuringPreparation = !target.holdsPlayback && !recoveringEmby
         let staticPredictionBitrate = automatic?.staticPredictionBitrate
@@ -824,8 +1063,48 @@ struct GreenfieldVideoPlayerView: View {
         let initialTracks = oldControls.runtimeState(orientationMode: orientation)
         let loader: () async -> MediaPlaybackRequest?
         if let item = target.item {
-            let loadEpisode = episodeLoader(item, for: outgoingRequest)
-            loader = { await loadEpisode?() }
+            let preferences = MediaPlaybackEpisodePreferences(
+                selectedQualityID: outgoingRequest.selectedQualityID,
+                playbackRate: oldControls.rate,
+                orientationMode: orientation
+            )
+            let loadEpisode = episodeLoader(item, for: outgoingRequest, preferences: preferences)
+            loader = {
+                guard let loaded = await loadEpisode?() else { return nil }
+                if case .episode = item {
+                    return loaded.applyingEpisodePreferences(preferences)
+                }
+                return loaded
+            }
+        } else if let qualityID = target.qualityID {
+            let positionedState = target.seekSeconds.map {
+                initialTracks.atSourcePosition($0, duration: oldControls.durationSeconds)
+            } ?? initialTracks
+            let state: MediaPlaybackRuntimeState
+            if let tracks = target.tracks ?? target.qualityTracks {
+                state = MediaPlaybackRuntimeState(
+                    normalizedPosition: positionedState.normalizedPosition,
+                    positionSeconds: positionedState.positionSeconds,
+                    playbackRate: positionedState.playbackRate,
+                    audioTrackOrdinal: tracks.audio.flatMap { id in
+                        outgoingRequest.sourceAudioTracks.firstIndex { $0.id == id }
+                    } ?? positionedState.audioTrackOrdinal,
+                    subtitleTrackOrdinal: tracks.subtitle.flatMap { id in
+                        outgoingRequest.sourceSubtitleTracks.firstIndex { $0.id == id }
+                    },
+                    subtitlesDisabled: tracks.subtitle == nil,
+                    subtitleSelectionKnown: true,
+                    orientationMode: positionedState.orientationMode,
+                    sourceAudioStreamIndex: tracks.audio,
+                    sourceSubtitleStreamIndex: tracks.subtitle,
+                    activeExternalSubtitleURL: tracks.subtitle.flatMap { id in
+                        outgoingRequest.sourceSubtitleTracks.first { $0.id == id }?.externalURL
+                    }
+                )
+            } else {
+                state = positionedState
+            }
+            loader = { await outgoingRequest.qualityRequestLoader?(qualityID, state) }
         } else if let tracks = target.tracks {
             let state = target.seekSeconds.map { initialTracks.atSourcePosition($0, duration: oldControls.durationSeconds) }
                 ?? initialTracks
@@ -840,7 +1119,7 @@ struct GreenfieldVideoPlayerView: View {
         var recoveryReported = false
         var lastRecoveryProbeUptime: TimeInterval?
         func candidateStillCurrent() -> Bool {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, !oldControls.isVideoAirPlayHandoff,
                   sourceChanges.mayCommit(attempt.id, live: sourceChangeLive(outgoingRequest, oldControls, includeTracks: false)) else {
                 return false
             }
@@ -908,8 +1187,35 @@ struct GreenfieldVideoPlayerView: View {
                 let live = outcome == .committed
                     ? sourceChangeLive(uiRequest, controls) : sourceChangeLive(outgoingRequest, oldControls)
                 let completion = sourceChanges.finish(attempt.id, outcome, live: live)
+#if DEBUG
+                if let requestedEpisodeCode {
+                    oldControls.event("episode_attempt_finished", metrics: [
+                        "episodeCode": requestedEpisodeCode,
+                        "attemptID": String(attempt.id),
+                        "outcome": String(describing: outcome),
+                        "nextAttemptID": completion.next.map { String($0.id) } ?? "-",
+                        "fromTraceID": outgoingRequest.playbackTraceID ?? "-",
+                        "toTraceID": outcome == .committed ? uiRequest.playbackTraceID ?? "-" : "-",
+                        "uptimeSeconds": String(ProcessInfo.processInfo.systemUptime)
+                    ])
+                }
+#endif
                 if completion.resumesOutgoing && !oldControls.wantsPlayback { oldControls.togglePlayback() }
-                if completion.reportsFailure { sourceChangeFailed = true }
+                if completion.reportsFailure {
+                    sourceChangeFailed = true
+                    if let qualityID = target.qualityID {
+                        DiagnosticLogStore.shared.record(
+                            .error,
+                            categoryKey: "diagnostics.category.media",
+                            messageKey: "diagnostics.media.quality_switch_failed",
+                            details: [
+                                "from": outgoingRequest.selectedQualityID ?? "auto",
+                                "target": qualityID,
+                                "parentPlaybackTraceID": outgoingRequest.playbackTraceID ?? "-"
+                            ]
+                        )
+                    }
+                }
                 if let next = completion.next {
                     if next.target == target, let tracks = target.tracks,
                        live.seekGeneration != initialSeekGeneration {
@@ -936,7 +1242,7 @@ struct GreenfieldVideoPlayerView: View {
             // be no awaited session work after the held AV candidate returns.
             if keepPlayingDuringPreparation {
                 let liveState = oldControls.runtimeState(orientationMode: orientation)
-                next = target.tracks != nil
+                next = (target.tracks != nil || target.qualityID != nil)
                     ? next.applyingSourceTrackRuntimePreferences(liveState)
                     : next.applyingRuntimePreferences(liveState)
             }
@@ -1028,7 +1334,25 @@ struct GreenfieldVideoPlayerView: View {
             oldControls.event("replacement_committed", metrics: ["seconds": String(oldControls.currentSeconds),
                 "candidateSeconds": String(preparedPlayer?.currentTime().seconds ?? -1),
                 "candidateBufferAheadSeconds": String(candidateBufferAhead),
-                "startsPaused": String(finalPaused)])
+                "startsPaused": String(finalPaused),
+                "fromQualityID": outgoingRequest.selectedQualityID ?? "auto",
+                "toQualityID": next.selectedQualityID ?? "auto",
+                "fromTraceID": outgoingRequest.playbackTraceID ?? "-",
+                "toTraceID": next.playbackTraceID ?? "-",
+                "parentTraceID": next.parentPlaybackTraceID ?? outgoingRequest.playbackTraceID ?? "-"])
+            if let qualityID = target.qualityID {
+                DiagnosticLogStore.shared.record(
+                    .info,
+                    categoryKey: "diagnostics.category.media",
+                    messageKey: "diagnostics.media.quality_switch_ready",
+                    details: [
+                        "target": qualityID,
+                        "extension": next.fileExtensionHint,
+                        "playbackTraceID": next.playbackTraceID ?? "-",
+                        "parentPlaybackTraceID": next.parentPlaybackTraceID ?? outgoingRequest.playbackTraceID ?? "-"
+                    ]
+                )
+            }
             oldControls.pauseForExternalHandoff()
             model.stop(reportStop: activeRequest.mediaRequest?.playbackTracker !== next.playbackTracker)
             ksControls.startsPaused = finalPaused
@@ -1044,7 +1368,18 @@ struct GreenfieldVideoPlayerView: View {
             // Automatic replacements restart the sampling task above. Keep
             // their cooldown in this view; only a successful user source
             // change (including another episode) starts a new prediction budget.
-            if !target.isAutomatic { predictiveCooldown.manualSourceCommitted() }
+            let now = ProcessInfo.processInfo.systemUptime
+            if !target.isAutomatic {
+                predictiveCooldown.manualSourceCommitted()
+                upshiftPolicy.manualSourceCommitted(now: now)
+            } else {
+                upshiftPolicy.noteCommittedStream(
+                    now: now,
+                    ceiling: next.streamBitrateCeiling,
+                    wasUpshift: automatic?.isUpshift == true,
+                    wasDownshift: automatic?.isDownshift == true
+                )
+            }
             model.start(launch, preparedPlayer: preparedPlayer, preparedSession: preparedSession)
             outcome = .committed
         }
@@ -1085,7 +1420,11 @@ extension MediaPlaybackRequest {
 
 @MainActor
 final class GreenfieldVideoPlayerModel: ObservableObject {
-    @Published private(set) var player = AVPlayer()
+    @Published private(set) var player: AVPlayer = {
+        let local = AVPlayer()
+        local.allowsExternalPlayback = false
+        return local
+    }()
     private var preparedPlayer: AVPlayer?
     weak var avControls: GreenfieldPlaybackControls?
     weak var ksControls: GreenfieldPlaybackControls?
@@ -1109,7 +1448,10 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
     @Published private(set) var debugBadge = "Greenfield"
     @Published private(set) var renderingPlan: PlaybackPlan?
 
+    private var avChapterLoadTask: Task<Void, Never>?
+
     private var request: GreenfieldPlaybackLaunchRequest?
+    var currentMediaRequest: MediaPlaybackRequest? { request?.mediaRequest }
     private var coordinator: PlaybackSessionCoordinator?
     private var recorder: PlaybackDiagnosticsRecorder?
     private var periodicTimeObserver: Any?
@@ -1117,6 +1459,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
     private var endObservation: (any NSObjectProtocol)?
     var onPlaybackEnded: (() -> Void)?
     private var timeControlObservation: NSKeyValueObservation?
+    private var avPiPRateObservation: (any NSObjectProtocol)?
 #if DEBUG
     private var avFrameOutput: AVPlayerItemVideoOutput?
     private var avFrameProbeTask: Task<Void, Never>?
@@ -1124,7 +1467,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
 #endif
     private var telemetrySampler: PlaybackTelemetrySampler?
     private var didRecordFirstFrame = false
-    private var avStartupClock = PlaybackClockStartupPolicy()
+    private var startupClock = PlaybackClockStartupPolicy()
     private var didRecordThirtySecondCheckpoint = false
     private var continuitySample: (seconds: Double, uptime: Double)?
     private var continuousWallSeconds = 0.0
@@ -1309,6 +1652,12 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         recordPlanReady(result)
     }
 
+    func stopRetainedPictureInPicture(at seconds: Double) {
+        stop(finalPositionSeconds: seconds)
+        // A restore interrupted by close can still deliver onDisappear.
+        request = nil
+    }
+
     func stop(reportStop: Bool = true, finalPositionSeconds: Double? = nil) {
         if reportStop {
             request?.mediaRequest?.playbackTracker?.stopped(failed: errorMessage != nil,
@@ -1316,6 +1665,8 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
         playbackTask?.cancel()
         playbackTask = nil
+        avChapterLoadTask?.cancel()
+        avChapterLoadTask = nil
         player.pause()
         if let periodicTimeObserver {
             player.removeTimeObserver(periodicTimeObserver)
@@ -1326,6 +1677,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         removeEndObservation()
         timeControlObservation?.invalidate()
         timeControlObservation = nil
+        removeAVPiPRateObservation()
         telemetrySampler?.stop(reason: "viewDisappear")
         telemetrySampler = nil
         sessionLifetime.end()
@@ -1343,11 +1695,15 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         avRetainsHandoffBuffer = false
         renderingPlan = nil
         failedRouteIDs.removeAll()
+        resetRouteObservations()
+    }
+
+    private func resetRouteObservations() {
         lastValidKSPlayerTime = nil
         lastKSPlayerState = nil
         didRecordInvalidKSPlayerTime = false
         didRecordFirstFrame = false
-        avStartupClock = PlaybackClockStartupPolicy()
+        startupClock = PlaybackClockStartupPolicy()
         didRecordThirtySecondCheckpoint = false
         resetContinuity()
         lastTimeControlStatus = nil
@@ -1455,7 +1811,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
 
         lastValidKSPlayerTime = playbackTime
-        handlePlaybackTime(playbackTime.current)
+        handlePlaybackTime(playbackTime.current, usesKSPlayer: true)
         telemetrySampler?.sampleKSPlayer(
             currentTime: playbackTime.current,
             totalTime: playbackTime.total,
@@ -1498,11 +1854,12 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
             force: true
         )
         if let errorDescription {
-            if activateAlternateRoute(after: plan, reason: "ksPlayerFinished") {
+            let sourceFailure = request?.mediaRequest?.networkSource?.playbackFailureMessage
+            if sourceFailure == nil, activateAlternateRoute(after: plan, reason: "ksPlayerFinished") {
                 return
             }
             // Engine text such as "avformat can't open input" stays in diagnostics only.
-            errorMessage = NSLocalizedString("player.load_failed.open_input", comment: "")
+            errorMessage = sourceFailure ?? NSLocalizedString("player.load_failed.open_input", comment: "")
             debugBadge = "KSPlayer failed"
             recordPlayerFailure(
                 plan: plan,
@@ -1522,10 +1879,11 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
                 premature: true,
                 snapshot: snapshot
             )
-            if activateAlternateRoute(after: plan, reason: stage) {
+            let sourceFailure = request?.mediaRequest?.networkSource?.playbackFailureMessage
+            if sourceFailure == nil, activateAlternateRoute(after: plan, reason: stage) {
                 return
             }
-            errorMessage = NSLocalizedString("player.load_failed", comment: "")
+            errorMessage = sourceFailure ?? NSLocalizedString("player.load_failed", comment: "")
             debugBadge = "KSPlayer ended early"
             recordPlayerFailure(plan: plan, error: nil, stage: stage, snapshot: snapshot)
             return
@@ -1682,8 +2040,16 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
     }
 
+    private func removeAVPiPRateObservation() {
+        if let observer = avPiPRateObservation {
+            NotificationCenter.default.removeObserver(observer)
+            avPiPRateObservation = nil
+        }
+    }
+
     private func installPlayerItem(for plan: PlaybackPlan) {
         removeEndObservation()
+        removeAVPiPRateObservation()
         if plan.intent.sourceKind == .jellyfin {
             AuthenticatedMediaStreamProxy.shared.setPlaylistStart(plan.primaryRoute.url, seconds: plan.timeline.startTime)
         }
@@ -1744,6 +2110,19 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
                     self.avControls?.isPlaying = false
                     self.onPlaybackEnded?()
                 }
+            }
+        }
+        avPiPRateObservation = NotificationCenter.default.addObserver(forName: AVPlayer.rateDidChangeNotification,
+            object: player, queue: .main) { [weak self, weak item] note in
+            guard note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? AVPlayer.RateDidChangeReason == .setRateCalled
+            else { return }
+            MainActor.assumeIsolated {
+                guard let self, let item, self.player.currentItem === item,
+                      let controls = self.avControls, controls.ownsSystemPiPPlayback(planID: plan.id),
+                      !controls.hasPendingSeek else { return }
+                let playing = self.player.rate != 0
+                self.avWantsPlayback = playing
+                controls.applySystemPiPPlayback(playing)
             }
         }
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) {
@@ -1866,6 +2245,11 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         controls.selectedAudioTrackID = -1; controls.selectedSubtitleTrackID = -1
         player.isMuted = controls.isMuted
         player.defaultRate = controls.rate
+        controls.pauseAction = { [weak self] in
+            self?.avWantsPlayback = false
+            self?.player.pause()
+            self?.resetContinuity()
+        }
         controls.togglePlaybackAction = { [weak self, weak controls] in
             guard let self, let controls else { return }
             self.avWantsPlayback.toggle()
@@ -1903,15 +2287,40 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
         controls.readPlaybackIntent = { [weak self] in self?.avWantsPlayback ?? false }
         controls.readRuntimeTelemetry = { [weak self] in
-            guard let self, let item = self.player.currentItem,
-                  let ahead = PlaybackBufferedReservePolicy.seconds(
-                    at: self.player.currentTime().seconds,
-                    ranges: item.loadedTimeRanges.map {
-                        let range = $0.timeRangeValue
-                        return (start: range.start.seconds, end: range.end.seconds)
-                    }) else { return [:] }
-            // AV loaded ranges use the item timeline, before the content offset.
-            return ["bufferedAheadSeconds": String(ahead)]
+            guard let self, let item = self.player.currentItem else { return [:] }
+            let rawClock = self.player.currentTime().seconds
+            let validRanges = item.loadedTimeRanges.map { range -> (start: Double, end: Double) in
+                let timeRange = range.timeRangeValue
+                return (start: timeRange.start.seconds, end: timeRange.end.seconds)
+            }.filter {
+                $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end >= $0.start
+            }.sorted { $0.start < $1.start }
+            guard let ahead = PlaybackBufferedReservePolicy.seconds(
+                at: rawClock,
+                ranges: validRanges
+            ) else { return [:] }
+            var telemetry: [String: String] = [
+                // AV loaded ranges use the item timeline, before the content offset.
+                "bufferedAheadSeconds": String(ahead),
+                "loadedRangeCount": String(validRanges.count),
+                "preferredForwardBufferSeconds": String(item.preferredForwardBufferDuration)
+            ]
+            if let currentIndex = validRanges.firstIndex(where: { $0.start <= rawClock && rawClock <= $0.end }) {
+                var currentEnd = validRanges[currentIndex].end
+                var nextGap: Double?
+                for range in validRanges.dropFirst(currentIndex + 1) {
+                    if range.start <= currentEnd {
+                        currentEnd = max(currentEnd, range.end)
+                    } else {
+                        nextGap = max(0, range.start - currentEnd)
+                        break
+                    }
+                }
+                if let nextGap {
+                    telemetry["nextRangeGapSeconds"] = String(nextGap)
+                }
+            }
+            return telemetry
         }
         controls.readDownloadedBytes = { [weak self] in
             guard !plan.primaryRoute.url.isFileURL,
@@ -2025,6 +2434,61 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         avControls?.record(characteristic == .audible ? "audioTrackRequested" : "subtitleTrackRequested", value: String(id))
     }
 
+    private func syncAVChapters(for item: AVPlayerItem, durationHint: Double?) {
+        avChapterLoadTask?.cancel()
+        guard let controls = avControls else { return }
+        let asset = item.asset
+        avChapterLoadTask = Task { @MainActor [weak self, weak controls, weak item] in
+            guard let self, let controls, let item, self.player.currentItem === item else { return }
+            let locales: [Locale]
+            do {
+                locales = try await asset.load(.availableChapterLocales)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, self.player.currentItem === item else { return }
+            let preferred = locales.isEmpty ? Locale.preferredLanguages : locales.map(\.identifier)
+            let groups: [AVTimedMetadataGroup]
+            do {
+                groups = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: preferred)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, self.player.currentItem === item else { return }
+            var extracted: [PlaybackChapter] = []
+            extracted.reserveCapacity(groups.count)
+            for (index, group) in groups.enumerated() {
+                let start = group.timeRange.start.seconds
+                guard start.isFinite, start >= 0 else { continue }
+                let duration = group.timeRange.duration.seconds
+                let end: Double? = (duration.isFinite && duration > 0) ? (start + duration) : nil
+                var rawTitle = ""
+                let titleItems = AVMetadataItem.metadataItems(
+                    from: group.items,
+                    filteredByIdentifier: .commonIdentifierTitle
+                )
+                if let titleItem = titleItems.first,
+                   let loaded = try? await titleItem.load(.stringValue) {
+                    rawTitle = loaded
+                }
+                guard !Task.isCancelled, self.player.currentItem === item else { return }
+                let offsetStart = start + self.avTimelineOffset
+                let offsetEnd = end.map { $0 + self.avTimelineOffset }
+                extracted.append(PlaybackChapter(
+                    id: "av-\(index)-\(Int((offsetStart * 1000).rounded()))",
+                    title: rawTitle,
+                    startSeconds: offsetStart,
+                    endSeconds: offsetEnd
+                ))
+            }
+            let totalDuration = durationHint ?? (controls.durationSeconds > 0 ? controls.durationSeconds : nil)
+            let normalized = PlaybackChapterCatalogPolicy.normalize(extracted, totalDuration: totalDuration)
+            if controls.chapters != normalized {
+                controls.chapters = normalized
+            }
+        }
+    }
+
     private func syncAVTracks() {
         guard let item = player.currentItem, let controls = avControls else { return }
         controls.subtitleVideoSize = item.presentationSize
@@ -2051,7 +2515,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
             ?? (rawDuration.isFinite && rawDuration > 0 ? rawDuration + avTimelineOffset : nil)
         controls.updateTimelineMetadata(duration: duration,
             seekable: !(player.currentItem?.seekableTimeRanges.isEmpty ?? true))
-        handlePlaybackTime(seconds)
+        handlePlaybackTime(seconds, usesKSPlayer: false)
     }
 
     /// Diagnostic output sampling does not establish compositor presentation.
@@ -2097,6 +2561,9 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         case .readyToPlay:
             debugBadge = fallbackBadge(for: plan, reason: "ready")
             syncAVTracks()
+            if let currentItem = player.currentItem {
+                syncAVChapters(for: currentItem, durationHint: plan.timeline.duration)
+            }
             guard avInitialSeekPending, let item = player.currentItem else { return }
             if avItemWasPrewarmed {
                 avItemWasPrewarmed = false
@@ -2107,13 +2574,15 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
                 if avWantsPlayback { player.playImmediately(atRate: avControls?.rate ?? 1) }
                 else { player.pause() }
                 recordAVHandoffBoundary("afterResume", plan: plan)
+                handleTimeControlStatus(player.timeControlStatus)
                 probeAVFrame(reason: "preparedHandoff")
                 return
             }
             finishInitialAVSeek(item)
         case .failed:
             let itemError = player.currentItem?.error
-            errorMessage = itemError?.localizedDescription
+            errorMessage = request?.mediaRequest?.networkSource?.playbackFailureMessage
+                ?? itemError?.localizedDescription
                 ?? NSLocalizedString("player.load_failed", comment: "")
             debugBadge = "Greenfield player failed"
             recordPlayerFailure(plan: plan, error: itemError, stage: "avPlayerItemFailed")
@@ -2148,10 +2617,14 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
     private func handleTimeControlStatus(_ status: AVPlayer.TimeControlStatus) {
         avControls?.isTransportBuffering = status == .waitingToPlayAtSpecifiedRate
         guard let plan = renderingPlan, lastTimeControlStatus != status else { return }
-        if status == .playing && !avRetainsHandoffBuffer {
-            // Small startup buffering should not cap the reserve during normal
-            // playback on WAN connections. Let AVPlayer size it after startup.
-            player.currentItem?.preferredForwardBufferDuration = 0
+        if status == .playing && !avInitialSeekPending {
+            // Small startup or handoff buffering must not cap the reserve during
+            // normal playback on WAN connections. Let AVPlayer size it once
+            // handoff resume has completed and active playback begins.
+            avRetainsHandoffBuffer = false
+            if let item = player.currentItem, item.preferredForwardBufferDuration > 0 {
+                item.preferredForwardBufferDuration = 0
+            }
         }
         avControls?.isPlaying = avWantsPlayback && status != .paused
         if status != .playing { resetContinuity() }
@@ -2173,18 +2646,19 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         }
     }
 
-    private func handlePlaybackTime(_ seconds: Double) {
+    private func handlePlaybackTime(_ seconds: Double, usesKSPlayer: Bool) {
         guard let coordinator, let plan = renderingPlan, seconds.isFinite else { return }
-        let paused = plan.enginePolicy == .ksPlayer ? lastKSPlayerState == "paused" : player.timeControlStatus == .paused
-        let controls = plan.enginePolicy == .ksPlayer && PlaybackEngineAvailability.ksPlayerLinked
-            ? ksControls : avControls
+        let paused = usesKSPlayer ? lastKSPlayerState == "paused" : player.timeControlStatus == .paused
+        let controls = usesKSPlayer ? ksControls : avControls
         controls?.reportPlaybackTime(seconds, isPaused: paused, using: request?.mediaRequest?.playbackTracker)
-        let clockAdvancing = plan.enginePolicy == .ksPlayer || avStartupClock.sample(
-            seconds: seconds, uptime: ProcessInfo.processInfo.systemUptime,
-            isPlaying: player.timeControlStatus == .playing && !avInitialSeekPending
-                && !(avControls?.hasPendingSeek ?? false),
-            seekGeneration: avControls?.seekGeneration ?? 0, rate: Double(avControls?.rate ?? 1))
-        if !didRecordFirstFrame, clockAdvancing, seconds > max(plan.timeline.startTime, 0) + 0.05 {
+        let isPlaying = usesKSPlayer
+            ? controls?.isPlaying == true && controls?.isTransportBuffering == false && !paused
+            : player.timeControlStatus == .playing && !avInitialSeekPending
+        if !didRecordFirstFrame, startupClock.sample(seconds: seconds,
+            uptime: ProcessInfo.processInfo.systemUptime,
+            isPlaying: isPlaying && !(controls?.hasPendingSeek ?? false),
+            seekGeneration: controls?.seekGeneration ?? 0, rate: Double(controls?.rate ?? 1)),
+           seconds > max(plan.timeline.startTime, 0) + 0.05 {
             didRecordFirstFrame = true
             if let currentItem = player.currentItem {
                 telemetrySampler?.sampleAVPlayer(
@@ -2306,6 +2780,11 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
         )
         errorMessage = nil
         isPreparing = false
+        resetRouteObservations()
+        let coordinator = coordinator
+        Task {
+            await coordinator?.markStreamInterrupted(plan: plan, reason: reason, fallbackPlan: replacementPlan)
+        }
         renderingPlan = replacementPlan
         sessionLifetime.current?.finishingPlan = replacementPlan
         player.replaceCurrentItem(with: nil)
@@ -2328,14 +2807,6 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
             )
         } else {
             installPlayerItem(for: replacementPlan)
-        }
-        let coordinator = coordinator
-        Task {
-            await coordinator?.markStreamInterrupted(
-                plan: plan,
-                reason: reason,
-                fallbackRoute: fallbackRoute
-            )
         }
         return true
     }
@@ -2388,6 +2859,7 @@ final class GreenfieldVideoPlayerModel: ObservableObject {
 // Uses the same targets and credential handoff policy as the legacy player.
 private struct SharedPlaybackExternalPicker: View {
     let request: MediaPlaybackRequest
+    var installedPlayers: [ExternalOpenTarget]?
     @Environment(\.dismiss) private var dismiss
     @State private var resolved: MediaPlaybackRequest?
     @State private var pendingTarget: ExternalOpenTarget?
@@ -2398,17 +2870,22 @@ private struct SharedPlaybackExternalPicker: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(ExternalOpenTarget.installedPlayers) { target in
-                    Button(target.displayName) { prepare(target) }
-                }
-                Button("external.browser") { prepare(.safari) }
-                Button("external.other_apps") { prepare(nil) }
+                Section {
+                    ForEach(installedPlayers ?? ExternalOpenTarget.installedPlayers) { target in
+                        Button(target.displayName) { prepare(target) }
+                    }
+                    Button("external.browser") { prepare(.safari) }
+                    Button("external.other_apps") { prepare(nil) }
+                }.nastartListSection()
             }
+            .nastartInlineStackedPageList()
+            .tint(Color.primary)
             .disabled(preparing)
             .overlay { if preparing { ProgressView() } }
             .navigationTitle("service.external.title")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button("action.done") { dismiss() }
+                MediaNavigationActionButton(Text("action.done")) { dismiss() }
             } }
             .alert("external.credential_warning.title", isPresented: $confirmsCredentials) {
                 Button("external.credential_warning.continue") { openResolved() }
@@ -2460,13 +2937,27 @@ struct GreenfieldAVPlayerSurface: UIViewRepresentable {
     final class SurfaceView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            // The shared chrome above this layer owns video gestures and AX.
+            isUserInteractionEnabled = false
+            accessibilityElementsHidden = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
     }
     @MainActor final class Coordinator: NSObject {
-        let pipDelegate = GreenfieldPiPDelegate()
         var pictureInPicture: AVPictureInPictureController?
+        var retainedSurface: SurfaceView?
         var displayObservation: NSKeyValueObservation?
-        func connectControls(_ controls: GreenfieldPlaybackControls) {
-            pipDelegate.controls = controls
+        func connectControls(_ controls: GreenfieldPlaybackControls, surface: SurfaceView? = nil) {
+            if let pictureInPicture, !controls.pipDelegate.bind(pictureInPicture, to: controls) { return }
+            controls.retainRendererForPictureInPicture = { [weak self, weak controls, weak surface] retained in
+                self?.retainedSurface = retained ? surface : nil
+                controls?.pipRendererLifetime = retained ? self : nil
+            }
             controls.pictureInPictureAction = { [weak self, weak controls] in
                 guard let pip = self?.pictureInPicture, pip.isPictureInPicturePossible else {
                     controls?.pictureInPictureUnavailable = true
@@ -2480,7 +2971,7 @@ struct GreenfieldAVPlayerSurface: UIViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> SurfaceView {
-        let view = SurfaceView()
+        let view = SurfaceView(frame: .zero)
         view.backgroundColor = .black
         view.playerLayer.player = player
         context.coordinator.displayObservation = view.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak controls] layer, _ in
@@ -2491,9 +2982,8 @@ struct GreenfieldAVPlayerSurface: UIViewRepresentable {
         }
         let pip = AVPictureInPictureController(playerLayer: view.playerLayer)
         pip?.canStartPictureInPictureAutomaticallyFromInline = true
-        pip?.delegate = context.coordinator.pipDelegate
         context.coordinator.pictureInPicture = pip
-        context.coordinator.connectControls(controls)
+        context.coordinator.connectControls(controls, surface: view)
         return view
     }
     func updateUIView(_ view: SurfaceView, context: Context) {
@@ -2501,11 +2991,12 @@ struct GreenfieldAVPlayerSurface: UIViewRepresentable {
         view.playerLayer.videoGravity = controls.pictureMode.avVideoGravity
         // A quality change reuses this surface but disconnects the old session.
         // Rebind the action even when makeUIView is not called again.
-        context.coordinator.connectControls(controls)
+        context.coordinator.connectControls(controls, surface: view)
     }
     static func dismantleUIView(_ view: SurfaceView, coordinator: Coordinator) {
         coordinator.displayObservation?.invalidate()
         coordinator.displayObservation = nil
+        guard coordinator.retainedSurface == nil else { return }
         coordinator.pictureInPicture?.stopPictureInPicture()
         coordinator.pictureInPicture = nil
         view.playerLayer.player = nil
@@ -2518,69 +3009,6 @@ enum GreenfieldPlaybackAudioSession {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
         try session.setActive(true)
-    }
-}
-
-// Own PiP presentation separately from the media session. The retained hosting
-// controller survives dismissal, so closing the full-screen UI does not tear
-// down the sample-buffer renderer or AVPlayer used by the system PiP window.
-@MainActor
-final class GreenfieldPiPDelegate: NSObject, @preconcurrency AVPictureInPictureControllerDelegate {
-    weak var controls: GreenfieldPlaybackControls?
-    private var restoring = false
-    private var playbackMetrics: [String: String] {
-        (controls?.readRuntimeTelemetry?() ?? [:]).merging(
-            ["currentSeconds": String(controls?.preciseCurrentSeconds ?? 0),
-             "ownerPlanID": controls?.renderingPlanID?.uuidString ?? "-",
-             "runtimeSnapshotUptime": String(ProcessInfo.processInfo.systemUptime)]) { _, new in new }
-    }
-    func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        controls?.event("pip_will_stop", metrics: playbackMetrics)
-    }
-    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        controls?.pictureInPictureWillStart()
-        controls?.pipWillStart?()
-        controls?.event("pip_will_start", metrics: playbackMetrics)
-    }
-    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        restoring = false
-        controls?.pictureInPictureStartCompleted()
-        controls?.isPictureInPictureActive = true
-        controls?.retainRendererForPictureInPicture?(true)
-        controls?.event("pip_started", metrics: playbackMetrics)
-        controls?.pipDidStart?()
-    }
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
-        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-        restoring = true
-        controls?.event("pip_restore_requested", metrics: playbackMetrics)
-        guard let restore = controls?.pipRestore else {
-            restoring = false
-            completionHandler(false)
-            return
-        }
-        restore { [weak self] success in
-            self?.restoring = success
-            self?.controls?.event("pip_restore_completed", metrics: (self?.playbackMetrics ?? [:]).merging(
-                ["success": String(success)]) { _, new in new })
-            completionHandler(success)
-        }
-    }
-    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        controls?.pictureInPictureStartCompleted()
-        controls?.isPictureInPictureActive = false
-        controls?.retainRendererForPictureInPicture?(false)
-        controls?.event("pip_stopped", metrics: playbackMetrics.merging(
-            ["restoring": String(restoring)]) { _, new in new })
-        if !restoring { controls?.pipDidClose?() }
-        restoring = false
-    }
-    func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        controls?.pictureInPictureStartCompleted()
-        controls?.isPictureInPictureActive = false
-        controls?.retainRendererForPictureInPicture?(false)
-        controls?.pictureInPictureUnavailable = true
-        controls?.event("pip_start_failed", metrics: ["error": error.localizedDescription])
     }
 }
 
@@ -2636,6 +3064,10 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
         private var closePending = false
         private var afterClose: (() -> Void)?
         private var retryWorkItem: DispatchWorkItem?
+        private var isChangingVideoPresentation = false
+        private var restoreCallbacks: [(Bool) -> Void] = []
+        private var stopRetainedVideo: (() -> Void)?
+        private var videoOrientationAtMinimize = PlayerOrientationMode.automatic
 
         init(binding: Binding<GreenfieldPlaybackLaunchRequest?>) {
             self.binding = binding
@@ -2651,15 +3083,16 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
         }
 
         func update() {
-            guard !closing, !isChangingAudioPresentation else { return }
+            guard !closing, !isChangingAudioPresentation, !isChangingVideoPresentation else { return }
             if let visibleWindow = anchor?.viewIfLoaded?.window { window = visibleWindow }
             let request = binding.wrappedValue
             let folder = folderHost?.folder
             let id = folder?.id ?? request?.id
             if let currentID {
+                if !restoreCallbacks.isEmpty { restoreVideoIfPossible(); return }
                 if id != currentID {
                     if folderHost != nil || !minimized { close() }
-                } else if let folderHost {
+                } else if let folderHost, !minimized {
                     if host == nil || (!folderHost.isAudioMinimized && !audioIsDismissed && host?.presentingViewController == nil && host?.isBeingPresented == false) {
                         // Recover if an earlier UIKit presentation failed silently during an active transition.
                         self.currentID = nil
@@ -2690,7 +3123,7 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
             }
             currentID = id
             let onClose: () -> Void = { [weak self] in self?.close() }
-            let onMinimize: () -> Void = { [weak self] in self?.minimize() }
+            let onMinimize: (@escaping () -> Void) -> Void = { [weak self] stop in self?.minimize(stop: stop) }
             let onRestore: (@escaping (Bool) -> Void) -> Void = { [weak self] completion in
                 guard let self else { completion(false); return }
                 self.restore(completion)
@@ -2707,12 +3140,13 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
                 controller = GreenfieldPlaybackHostingController(rootView: FolderPlaybackPresentation(
                     playback: folder, close: onClose, minimizeVideo: onMinimize, minimizeAudio: { [weak folderHost, weak folder] in
                         if let folder { folderHost?.minimizeAudio(folder) }
-                    }, restore: onRestore))
+                    }, restore: onRestore, playbackScene: { [weak self] in self?.host?.viewIfLoaded?.window?.windowScene }))
             } else if let request {
                 proxyRouteLease = request.proxyRouteLease
                 PlayerOrientationController.prepareForPresentation(request.orientationMode)
                 let video = GreenfieldPlaybackHostingController(rootView: GreenfieldVideoPlayerView(request: request,
-                    closePresentation: onClose, minimizePresentation: onMinimize, restorePresentation: onRestore))
+                    closePresentation: onClose, minimizePresentation: onMinimize, restorePresentation: onRestore,
+                    playbackScene: { [weak self] in self?.host?.viewIfLoaded?.window?.windowScene }))
                 presentationOrientation = { [weak video] in video?.rootView.presentationOrientation ?? request.orientationMode }
                 controller = video
             } else { return }
@@ -2762,7 +3196,7 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
             if let anchor, anchor.viewIfLoaded?.window != nil {
                 presenter = anchor
                 while let parent = presenter.parent { presenter = parent }
-            } else if folderHost != nil, let root = window?.rootViewController {
+            } else if (folderHost != nil || minimized), let root = window?.rootViewController {
                 // A full-screen library can detach the tab controller's view.
                 presenter = root
             } else {
@@ -2815,33 +3249,69 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
             }
         }
 
-        func minimize() {
-            guard let host else { return }
+        func minimize(stop: @escaping () -> Void) {
+            guard !closing, !minimized, let host else { return }
+            stopRetainedVideo = stop
+            videoOrientationAtMinimize = PlayerOrientationController.playerMode
             minimized = true
             Self.retainedPiP = self
-            host.dismiss(animated: true) {
+            guard host.presentingViewController != nil else { return }
+            isChangingVideoPresentation = true
+            host.dismiss(animated: true) { [self] in
                 PlayerOrientationController.setPlayerActive(false)
+                isChangingVideoPresentation = false
+                if closePending { close() }
+                else { update() }
             }
         }
+
         func restore(_ completion: @escaping (Bool) -> Void) {
-            guard let host else { completion(false); return }
-            var presenter: UIViewController? = anchor?.viewIfLoaded?.window != nil ? anchor : nil
-            if presenter == nil {
-                presenter = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                    .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
-                while let presented = presenter?.presentedViewController { presenter = presented }
+            guard !closing, !closePending, let host else { completion(false); return }
+            if !minimized {
+                completion(host.presentingViewController != nil && host.viewIfLoaded?.window != nil)
+                return
             }
-            guard let presenter else { completion(false); return }
-            PlayerOrientationController.prepareForPresentation(presentationOrientation?() ?? .automatic)
-            presenter.present(host, animated: true) {
-                self.minimized = false
-                completion(true)
-                Self.retainedPiP = nil
+            restoreCallbacks.append(completion)
+            restoreVideoIfPossible()
+        }
+
+        private func restoreVideoIfPossible() {
+            guard !isChangingVideoPresentation, !restoreCallbacks.isEmpty else { return }
+            guard let host, let window, window.rootViewController != nil, window.windowScene != nil else {
+                completeVideoRestore(false)
+                return
+            }
+            // Restore in the same scene, using the visible presenter chain.
+            // If UIKit is transitioning, visiblePresenter schedules update().
+            guard let presenter = visiblePresenter() else { return }
+            guard presenter.viewIfLoaded?.window?.windowScene === window.windowScene else {
+                completeVideoRestore(false)
+                return
+            }
+            isChangingVideoPresentation = true
+            PlayerOrientationController.prepareForPresentation(videoOrientationAtMinimize, restoring: true)
+            presenter.present(host, animated: true) { [self, weak host] in
+                isChangingVideoPresentation = false
+                let restored = !closePending && host?.presentingViewController != nil && host?.viewIfLoaded?.window != nil
+                if restored {
+                    minimized = false
+                    stopRetainedVideo = nil
+                    if Self.retainedPiP === self { Self.retainedPiP = nil }
+                }
+                completeVideoRestore(restored)
+                if closePending { close() }
             }
         }
+
+        private func completeVideoRestore(_ restored: Bool) {
+            let callbacks = restoreCallbacks
+            restoreCallbacks.removeAll()
+            for callback in callbacks { callback(restored) }
+        }
+
         func close() {
             guard !closing else { return }
-            if isChangingAudioPresentation {
+            if isChangingAudioPresentation || isChangingVideoPresentation {
                 closePending = true
                 return
             }
@@ -2849,6 +3319,10 @@ private struct GreenfieldPlaybackPresenter: UIViewControllerRepresentable {
             retryWorkItem = nil
             closePending = false
             closing = true
+            completeVideoRestore(false)
+            let stop = stopRetainedVideo
+            stopRetainedVideo = nil
+            stop?()
             let dismissedID = currentID
             if let folderSession { folderHost?.stop(folderSession) }
             let finish = { [self] in
@@ -2996,7 +3470,9 @@ enum GreenfieldAVPlayerWarmup {
         output.suppressesPlayerRendering = false
 #endif
         item.add(output)
-        let candidate = AVPlayer(playerItem: item)
+        let candidate = AVPlayer()
+        candidate.allowsExternalPlayback = false
+        candidate.replaceCurrentItem(with: item)
         candidate.isMuted = true
         candidate.automaticallyWaitsToMinimizeStalling = false
         // Jellyfin may return a multi-megabyte VOD playlist for a long movie
@@ -3021,17 +3497,20 @@ enum GreenfieldAVPlayerWarmup {
         // Aim ahead by the measured decoder startup cost. The old player keeps
         // running until this frame's time; this avoids paying startup twice
         // (once decoding, again catching up from the stale selection position).
-        var seekResult: Bool?
+        var initialSeekResult: Bool?
+        var bufferedSeekResult: Bool?
+        var bufferedSeekTarget: Double?
         // A failed handoff needs phase, clock and buffer evidence. These are
         // snapshots only: never change readiness, deadlines or playback state.
         func warmupMetrics(_ extra: [String: String] = [:]) -> [String: String] {
             let now = ProcessInfo.processInfo.systemUptime
             let position = candidate.currentTime().seconds
-            let ahead = item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds - position }
-                .filter { $0.isFinite && $0 >= 0 }.max() ?? 0
             let error = (item.error ?? candidate.error).map { $0 as NSError }
             let access = item.accessLog()?.events.last
             let ranges = item.loadedTimeRanges.map { $0.timeRangeValue }
+            let ahead = PlaybackBufferedReservePolicy.seconds(at: position,
+                ranges: ranges.map { (start: $0.start.seconds, end: $0.end.seconds) }) ?? 0
+            let activeSeekResult = bufferedSeekTarget == nil ? initialSeekResult : bufferedSeekResult
             var metrics: [String: String] = [
                 "elapsedMs": String(Int((now - started) * 1000)),
                 "manifestPrepareMs": String(manifestPreparationMilliseconds),
@@ -3053,11 +3532,16 @@ enum GreenfieldAVPlayerWarmup {
                 "loadedRangeFirstEnd": ranges.first.map { String($0.end.seconds) } ?? "unknown",
                 "bufferEmpty": String(item.isPlaybackBufferEmpty),
                 "likelyToKeepUp": String(item.isPlaybackLikelyToKeepUp),
-                "seekResult": seekResult.map { String($0) } ?? "pending",
+                "seekResult": activeSeekResult.map { String($0) } ?? "pending",
+                "initialSeekResult": initialSeekResult.map { String($0) } ?? "pending",
                 "cancelled": String(Task.isCancelled),
                 "errorDomain": error?.domain ?? "-",
                 "errorCode": error.map { String($0.code) } ?? "-"
             ]
+            if let bufferedSeekTarget {
+                metrics["bufferedTarget"] = String(bufferedSeekTarget)
+                metrics["bufferedSeekResult"] = bufferedSeekResult.map { String($0) } ?? "pending"
+            }
             if let access {
                 metrics["observedBitrate"] = String(access.observedBitrate)
                 metrics["indicatedBitrate"] = String(access.indicatedBitrate)
@@ -3113,9 +3597,9 @@ enum GreenfieldAVPlayerWarmup {
         // Queue the resume seek before readiness so VOD does not fetch segment zero.
         candidate.seek(to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: .zero, toleranceAfter: .zero) { completed in
-            Task { @MainActor in seekResult = completed }
+            Task { @MainActor in initialSeekResult = completed }
         }
-        while (seekResult == nil || candidate.status != .readyToPlay) && item.status != .failed && candidate.status != .failed && !Task.isCancelled && candidateStillCurrent(),
+        while (initialSeekResult == nil || candidate.status != .readyToPlay) && item.status != .failed && candidate.status != .failed && !Task.isCancelled && candidateStillCurrent(),
               ProcessInfo.processInfo.systemUptime < deadline {
             reportProgress("initialSeek")
             try? await Task.sleep(nanoseconds: 20_000_000)
@@ -3123,7 +3607,7 @@ enum GreenfieldAVPlayerWarmup {
         guard candidateStillCurrent() else {
             reportFailure(["stage": "candidateInvalidated"]); return nil
         }
-        guard seekResult == true, candidate.status == .readyToPlay, !Task.isCancelled else {
+        guard initialSeekResult == true, candidate.status == .readyToPlay, !Task.isCancelled else {
             reportFailure(["stage": "initialSeek"]); return nil
         }
         // Full preroll may wait several seconds beyond the first decoded frame.
@@ -3157,7 +3641,6 @@ enum GreenfieldAVPlayerWarmup {
         report("candidate_decoded", warmupMetrics(["framePTS": String(firstFrame),
             "prepareMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))]))
         var lastFrame = firstFrame
-        var usedBufferedSeek = false
         while !Task.isCancelled, candidateStillCurrent(), item.status != .failed, ProcessInfo.processInfo.systemUptime < deadline {
             let current = candidate.currentTime().seconds
             let live = liveClock?() ?? initialSeconds
@@ -3166,11 +3649,14 @@ enum GreenfieldAVPlayerWarmup {
                displayTime.seconds.isFinite { lastFrame = displayTime.seconds }
             let delta = current - live
             reportProgress("alignment", frame: lastFrame)
-            if item.status == .readyToPlay, !item.isPlaybackBufferEmpty,
+            let isItemPlayable = item.status == .readyToPlay && !item.isPlaybackBufferEmpty
+            let ranges = item.loadedTimeRanges.map {
+                let range = $0.timeRangeValue
+                return (start: range.start.seconds, end: range.end.seconds)
+            }
+            if isItemPlayable,
                PlaybackHandoffReadinessPolicy.isReady(candidate: current, live: live,
-                   frame: lastFrame, ranges: item.loadedTimeRanges.map {
-                       (start: $0.timeRangeValue.start.seconds, end: $0.timeRangeValue.end.seconds)
-                   }) {
+                   frame: lastFrame, ranges: ranges) {
                 if isPlaying(), !holdForCommit {
                     candidate.playImmediately(atRate: request.initialPlaybackRate)
                 }
@@ -3199,20 +3685,16 @@ enum GreenfieldAVPlayerWarmup {
                 success = true
                 return candidate
             }
-            if !usedBufferedSeek, let bufferedTarget = PlaybackBufferedHandoffSeekPolicy.target(
+            if bufferedSeekTarget == nil, let bufferedTarget = PlaybackBufferedHandoffSeekPolicy.target(
                 candidate: current, live: live, rate: Double(request.initialPlaybackRate),
-                isAdvancing: isAdvancing?() ?? isPlaying(), duration: request.totalDurationSeconds,
-                ranges: item.loadedTimeRanges.map {
-                    let range = $0.timeRangeValue
-                    return (start: range.start.seconds, end: range.end.seconds)
-                }) {
-                usedBufferedSeek = true
+                isAdvancing: isAdvancing?() ?? isPlaying(), isItemPlayable: isItemPlayable,
+                duration: request.totalDurationSeconds, ranges: ranges) {
+                bufferedSeekTarget = bufferedTarget
                 candidate.pause()
                 // An earlier output frame must never validate the new position.
                 lastFrame = .nan
-                var bufferedSeekResult: Bool?
                 report("candidate_buffered_seek_started", warmupMetrics([
-                    "fromSeconds": String(current), "bufferedTarget": String(bufferedTarget),
+                    "fromSeconds": String(current),
                     "reason": current > live ? "stalledOvershoot" : "bufferedCatchup"
                 ]))
                 candidate.seek(to: CMTime(seconds: bufferedTarget, preferredTimescale: 600),
@@ -3230,9 +3712,7 @@ enum GreenfieldAVPlayerWarmup {
                     ])
                     return nil
                 }
-                report("candidate_buffered_seek_completed", warmupMetrics([
-                    "bufferedTarget": String(bufferedTarget), "seekResult": "true"
-                ]))
+                report("candidate_buffered_seek_completed", warmupMetrics())
                 // Decode a fresh frame while the original reaches the small
                 // lead; subsequent alignment still checks frame PTS and clock.
                 candidate.preroll(atRate: request.initialPlaybackRate) { _ in }
@@ -3286,3 +3766,72 @@ enum GreenfieldAVPlayerWarmup {
     }
 
 }
+
+#if DEBUG
+/// Exercises the shared player panels with a synthetic clock and no media engine.
+struct OfflineVideoAccessoryScene: View {
+    @StateObject private var controls = GreenfieldPlaybackControls()
+    @StateObject private var appearanceHost: OfflineAppearanceHost
+    @StateObject private var entitlementStore = EntitlementStore(offlineFixtureStatus: .free)
+    @State private var qualityID = "original"
+    @State private var showsExternalPicker = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let movieFixture = ProcessInfo.processInfo.arguments.contains("--offline-video-movie-settings")
+    private let externalPickerFixture = ProcessInfo.processInfo.arguments.contains("--offline-video-external-picker")
+    private let episode = PlaybackIntroContext(
+        source: .jellyfin, endpoint: URL(string: "https://video.invalid")!, account: "fixture",
+        seriesID: "fixture-series", episodeID: "fixture-episode", season: 1
+    )
+
+    init(theme: LaunchpadTheme) {
+        _appearanceHost = StateObject(wrappedValue: OfflineAppearanceHost(theme: theme))
+    }
+
+    private var request: MediaPlaybackRequest {
+        MediaPlaybackRequest(url: URL(fileURLWithPath: "/offline-video-panels.mp4"),
+            title: movieFixture ? "示例影片：竖屏播放设置" : "示例影片",
+            initialOrientationMode: .automatic, totalDurationSeconds: 120,
+            externalHandoffResource: externalPickerFixture
+                ? MediaPlaybackResource(url: URL(string: "https://video.invalid/fixture.mp4?token=fixture")!) : nil,
+            sourceSubtitleTracks: [MediaPlaybackSourceTrack(id: 1, name: "示例字幕")],
+            selectedSourceSubtitleTrackID: 1,
+            qualityOptions: [
+                MediaPlaybackQualityOption(id: "original", title: "原画", detail: "离线示例"),
+                MediaPlaybackQualityOption(id: "720p", title: "720p", detail: "离线示例")
+            ],
+            selectedQualityID: qualityID, episodeNavigationLoader: movieFixture ? nil : { nil },
+            chapters: [PlaybackChapter(title: "开场", startSeconds: 0),
+                       PlaybackChapter(title: "灯塔", startSeconds: 60)])
+    }
+
+    var body: some View {
+        SharedBuiltInPlayerView(request: request, session: controls,
+            close: {}, useSystemPlayer: nil, compatibilityFailed: { _ in },
+            sourceTrackChange: { _, _, _ in }, serverSeek: nil, qualityChange: { id, _ in qualityID = id },
+            episodeNavigation: movieFixture ? nil : MediaPlaybackEpisodeNavigation(introContext: episode),
+            openExternal: { showsExternalPicker = true }) {
+                if movieFixture {
+                    Color.black
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("离线视频画面")
+                        .accessibilityValue(typeSize == .accessibility5 ? "accessibility5" : (typeSize == .accessibility3 ? "accessibility3" : "other"))
+                        .accessibilityIdentifier("offline.video.movie.canvas")
+                } else {
+                    Color.black
+                }
+            }
+            .sheet(isPresented: $showsExternalPicker) {
+                SharedPlaybackExternalPicker(request: request,
+                    installedPlayers: ExternalOpenTarget.allCases.filter { $0 != .safari })
+                    .environmentObject(appearanceHost.store)
+                    .environmentObject(entitlementStore)
+                    .defaultAppStorage(appearanceHost.suite)
+            }
+            .onAppear {
+                controls.durationSeconds = 120
+                controls.currentSeconds = 12
+                controls.isReady = true
+            }
+    }
+}
+#endif

@@ -10,6 +10,7 @@ import JellyfinAPI
 import NetworkMedia
 #if canImport(KSPlayer)
 @testable import KSPlayer
+import FFmpegKit
 import Libavcodec
 import Libavformat
 import UIKit
@@ -63,6 +64,226 @@ final class JellyfinResumeAndRecoveryTests: XCTestCase {
 }
 
 final class PlaybackNextCoreTests: XCTestCase {
+    @MainActor
+    func testCreditsMarkersAreEpisodeSpecificAndAutoSkipPersistsOffByDefault() throws {
+        let suite = "test.credits." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let endpoint = URL(string: "https://media.example.test")!
+        func context(_ episode: String, account: String = "one", version: String = "cut-a") throws -> PlaybackIntroContext {
+            try XCTUnwrap(PlaybackIntroContext(source: .jellyfin, endpoint: endpoint, account: account,
+                seriesID: "show", episodeID: episode, mediaVersion: version, season: 1))
+        }
+        let first = try context("1")
+        let next = try context("2")
+        let otherAccount = try context("1", account: "two")
+        let differentCut = try context("1", version: "cut-b")
+        let store = PlaybackEpisodeMarkerStore(defaults: defaults)
+        let marker = PlaybackCreditsMarker(start: 210, postCreditsStart: 250)
+        XCTAssertFalse(store.autoSkipCredits)
+        store.save(.init(start: 10, end: 40), for: first, scope: .episode, duration: 300)
+        store.saveCredits(marker, for: first, duration: 300)
+        store.saveCredits(.init(start: 220, postCreditsStart: 200), for: first, duration: 300)
+        store.autoSkipCredits = true
+
+        let reopened = PlaybackEpisodeMarkerStore(defaults: defaults)
+        XCTAssertTrue(reopened.autoSkipCredits)
+        XCTAssertEqual(reopened.creditsMarker(for: first), marker)
+        for isolated in [next, otherAccount, differentCut] { XCTAssertNil(reopened.creditsMarker(for: isolated)) }
+        XCTAssertEqual(marker.destination(at: 210, duration: 300, hasNext: true), .seek(250))
+        XCTAssertEqual(marker.destination(at: 249.9, duration: 300, hasNext: false), .seek(250))
+        XCTAssertNil(marker.destination(at: 209.9, duration: 300, hasNext: true))
+        XCTAssertNil(marker.destination(at: 250, duration: 300, hasNext: true))
+        XCTAssertNil(marker.destination(at: 220, duration: 240, hasNext: true))
+        XCTAssertEqual(marker.destination(at: 220, duration: 320, hasNext: true), .seek(250))
+        reopened.removeCredits(for: first)
+        XCTAssertNotNil(reopened.range(for: first, scope: .episode))
+        XCTAssertNil(PlaybackEpisodeMarkerStore(defaults: defaults).creditsMarker(for: first))
+    }
+
+    func testCreditsAutomaticSkipRequiresAnUninterruptedCrossingAndKeepsTheFinalEpisode() {
+        var state = PlaybackCreditsAutoSkip()
+        let credits = PlaybackCreditsMarker(start: 250, postCreditsStart: nil)
+        func observe(_ position: Double, generation: Int = 0, hasNext: Bool = true,
+                     allowsNext: Bool = true) -> PlaybackCreditsMarker.Destination? {
+            state.observe(credits, position: position, duration: 300, seekGeneration: generation,
+                hasNext: hasNext, allowsNextEpisode: allowsNext)
+        }
+        XCTAssertNil(observe(249))
+        XCTAssertNil(observe(251, generation: 1), "Seeking into credits is user intent")
+        state.resetSample()
+        XCTAssertNil(observe(251, generation: 1), "A new baseline inside credits does not skip")
+        XCTAssertNil(observe(249, generation: 2))
+        XCTAssertNil(observe(250, generation: 2, hasNext: false))
+        XCTAssertNil(observe(249, generation: 3))
+        XCTAssertNil(observe(250, generation: 3, allowsNext: false), "End-of-item sleep protects the current episode")
+        XCTAssertNil(observe(249, generation: 4))
+        XCTAssertEqual(observe(250, generation: 4), .nextEpisode)
+        XCTAssertNil(observe(249, generation: 5))
+        XCTAssertNil(observe(250, generation: 5), "Do not submit another automatic transition in the same presentation")
+    }
+
+    @MainActor
+    func testIntroMarkersPersistSeasonAndEpisodeScopesWithColdOpen() throws {
+        let suite = "test.intro." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let endpoint = URL(string: "https://media.example.test")!
+        func context(_ episode: String, season: Int, account: String = "one",
+                     version: String = "cut-a", source: MediaPlaybackSource = .jellyfin) throws -> PlaybackIntroContext {
+            try XCTUnwrap(PlaybackIntroContext(source: source, endpoint: endpoint, account: account,
+                seriesID: "series", episodeID: episode, mediaVersion: version, season: season))
+        }
+        let first = try context("1", season: 1)
+        let next = try context("2", season: 1)
+        let later = try context("3", season: 2)
+        let otherAccount = try context("1", season: 1, account: "two")
+        let otherSource = try context("1", season: 1, source: .emby)
+        let differentCut = try context("1", season: 1, version: "cut-b")
+        let special = try context("special", season: 0)
+
+        let store = PlaybackEpisodeMarkerStore(defaults: defaults)
+        let seasonRange = PlaybackIntroRange(start: 30, end: 62)
+        let episodeRange = PlaybackIntroRange(start: 70, end: 95)
+        store.save(seasonRange, for: first, scope: .season, duration: 600)
+        store.save(episodeRange, for: first, scope: .episode, duration: 600)
+        store.save(.init(start: 1, end: 4), for: special, scope: .season, duration: 600)
+        store.save(.init(start: 80, end: 79), for: first, scope: .episode, duration: 600)
+
+        let reopened = PlaybackEpisodeMarkerStore(defaults: defaults)
+        XCTAssertEqual(reopened.effectiveRange(for: first, duration: 600), episodeRange)
+        XCTAssertEqual(reopened.effectiveRange(for: first, duration: 83), seasonRange)
+        XCTAssertEqual(reopened.effectiveRange(for: next, duration: 600), seasonRange)
+        XCTAssertEqual(reopened.effectiveRange(for: differentCut, duration: 600), seasonRange)
+        XCTAssertNil(reopened.effectiveRange(for: next, duration: 62))
+        for isolated in [later, otherAccount, otherSource, special] {
+            XCTAssertNil(reopened.effectiveRange(for: isolated, duration: 600))
+        }
+        XCTAssertFalse(episodeRange.contains(69.99))
+        XCTAssertTrue(episodeRange.contains(70))
+        XCTAssertFalse(episodeRange.contains(95))
+        reopened.remove(for: first, scope: .episode)
+        XCTAssertEqual(reopened.effectiveRange(for: first, duration: 600), seasonRange)
+        reopened.remove(for: next, scope: .season)
+        XCTAssertNil(PlaybackEpisodeMarkerStore(defaults: defaults).effectiveRange(for: first, duration: 600))
+    }
+
+    @MainActor
+    func testLocalSubtitleImportKeepsPrivateCopyAndRejectsInvalidReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("Private")
+        let store = PlaybackLocalSubtitleStore(root: storage)
+        let source = root.appendingPathComponent("繁體.VTT")
+        let webVTT = "WEBVTT\r\n\r\n00:01.250 --> 00:04.500 align:start\r\n繁體字幕\r\n"
+        try (Data([0xFF, 0xFE]) + Data(try XCTUnwrap(webVTT.data(using: .utf16LittleEndian)))).write(to: source)
+        let imported = try await store.importFile(source, for: "server:account:episode-1")
+        XCTAssertEqual(imported.name, source.lastPathComponent)
+        XCTAssertNotEqual(imported.url, source)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        try FileManager.default.removeItem(at: source)
+
+        let reopened = PlaybackLocalSubtitleStore(root: storage)
+        let sameVideo = await reopened.subtitle(for: "server:account:episode-1")
+        let differentEpisode = await reopened.subtitle(for: "server:account:episode-2")
+        let differentAccount = await reopened.subtitle(for: "server:other-account:episode-1")
+        XCTAssertEqual(sameVideo, imported)
+        XCTAssertNil(differentEpisode)
+        XCTAssertNil(differentAccount)
+        let overlay = CJKSubtitleOverlayModel()
+        overlay.setDelay(0.5)
+        overlay.update(time: 2)
+        overlay.setURL(imported.url)
+        for _ in 0..<150 where overlay.text == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(overlay.text, "繁體字幕")
+        overlay.update(time: 1.6)
+        XCTAssertNil(overlay.text)
+
+        let replacement = root.appendingPathComponent("replacement.srt")
+        try Data("broken".utf8).write(to: replacement)
+        do {
+            _ = try await reopened.importFile(replacement, for: "server:account:episode-1")
+            XCTFail("Invalid captions must not replace the saved track")
+        } catch PlaybackLocalSubtitleStore.ImportError.invalidText {}
+        let afterFailure = await reopened.subtitle(for: "server:account:episode-1")
+        XCTAssertEqual(afterFailure, imported)
+
+        try Data("1\n00:00:01,000 --> 00:00:02,000\nNew caption\n".utf8).write(to: replacement)
+        let newTrack = try await reopened.importFile(replacement, for: "server:account:episode-1")
+        XCTAssertNotEqual(newTrack.url, imported.url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: imported.url.path))
+    }
+
+    @MainActor
+    func testLocalSubtitleReplacesRendererSelectionWithoutReplacingSourceIdentity() throws {
+        let controls = GreenfieldPlaybackControls()
+        controls.isReady = true
+        controls.currentSeconds = 42
+        var selectedEmbedded: [Int32] = []
+        var selectedFiles: [URL] = []
+        controls.subtitleAction = { selectedEmbedded.append($0) }
+        controls.externalSubtitleAction = { url in
+            if let url { selectedFiles.append(url) }
+            controls.selectedSubtitleTrackID = -1
+        }
+        defer { controls.externalSubtitleAction = nil }
+        controls.selectedSubtitleTrackID = 4
+        controls.originalStreamIndexesKnown = true
+        controls.selectSourceSubtitle(4, externalURL: nil)
+        let local = URL(fileURLWithPath: "/app-private/local-caption.txt")
+        XCTAssertTrue(controls.selectImportedSubtitle(local))
+        XCTAssertEqual(controls.importedSubtitleURL, local)
+        XCTAssertEqual(selectedFiles, [local])
+        let state = controls.runtimeState(orientationMode: .landscape)
+        XCTAssertEqual(state.sourceSubtitleStreamIndex, 4)
+        XCTAssertNil(state.activeExternalSubtitleURL)
+        XCTAssertEqual(state.positionSeconds, 42)
+        controls.selectSourceSubtitle(4, externalURL: nil)
+        XCTAssertNil(controls.importedSubtitleURL)
+        XCTAssertEqual(selectedEmbedded, [4, 4])
+    }
+
+    @MainActor
+    func testAVTelemetrySeparatesBufferedResumeFromPlaybackStalls() {
+        let url = URL(string: "http://127.0.0.1/fixture.m3u8")!
+        let intent = PlaybackIntent(sourceKind: .jellyfin,
+            itemIdentity: PlaybackItemIdentity(sourceKind: .jellyfin), displayTitle: "Resume", directURL: url)
+        let sampler = PlaybackTelemetrySampler(recorder: PlaybackDiagnosticsRecorder(),
+            plan: PlaybackPlanningPolicy.makePlan(intent: intent, url: url), engineName: "AVPlayer")
+        func sample(_ seconds: TimeInterval, _ status: AVPlayer.TimeControlStatus,
+                    position: TimeInterval = 43, reserve: TimeInterval = 52) -> [String: String] {
+            sampler.updateAVPlaybackState(status: status, playbackSeconds: position,
+                bufferAheadSeconds: reserve, isBufferEmpty: reserve == 0,
+                now: Date(timeIntervalSinceReferenceDate: seconds)).stall
+        }
+
+        _ = sample(0, .playing, position: 42)
+        _ = sample(1, .playing)
+        _ = sample(2, .paused)
+        let bufferedWait = sample(125.708, .waitingToPlayAtSpecifiedRate)
+        XCTAssertEqual(bufferedWait["stallActive"], "no")
+        XCTAssertEqual(bufferedWait["stallCount"], "0")
+        XCTAssertEqual(sample(125.719, .playing)["stallCount"], "0")
+        XCTAssertEqual(sample(126.219, .playing, position: 43.5)["stallActive"], "no")
+
+        let duringPlayback = sample(127, .waitingToPlayAtSpecifiedRate, position: 43.5)
+        XCTAssertEqual(duringPlayback["stallActive"], "yes")
+        XCTAssertEqual(duringPlayback["stallCount"], "1")
+        _ = sample(128, .paused)
+        XCTAssertEqual(sample(140, .waitingToPlayAtSpecifiedRate, reserve: 0)["stallCount"], "2")
+        _ = sample(141, .playing)
+
+        _ = sample(142, .paused)
+        XCTAssertEqual(sample(155, .waitingToPlayAtSpecifiedRate)["stallCount"], "2")
+        // The time-control observer may go directly from waiting to playing
+        // without a periodic sample while the clock is stopped.
+        let completedWait = sample(157, .playing)
+        XCTAssertEqual(completedWait["stallCount"], "3")
+        XCTAssertEqual(completedWait["stallActive"], "no")
+        XCTAssertEqual(completedWait["lastStallDurationMs"], "2000")
+    }
+
     @MainActor
     func testSharedPreparationUsesObservedNetworkAcrossEntries() async throws {
         let environments: [PlaybackNetworkContext] = [
@@ -805,12 +1026,36 @@ final class PlaybackNextCoreTests: XCTestCase {
         let request = GreenfieldPlaybackLaunchRequest(intent: intent, alternateRoutes: [fallback])
         let prepared = try await GreenfieldVideoPlayerModel.prepareSession(request)
         let model = GreenfieldVideoPlayerModel()
+        let controls = GreenfieldPlaybackControls()
+        model.ksControls = controls
         defer { model.stop() }
         model.start(request, preparedSession: prepared)
+        let initialPlanID = prepared.result.plan.id
+        // Preparing a paused seek/preview at a nonzero position must not be
+        // timed as the start of playing this route.
+        model.handleKSPlayerPlaybackTime(3, 120)
+        model.handleKSPlayerPlaybackTime(3, 120)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let idleEvents = await prepared.recorder.events(for: initialPlanID)
+        XCTAssertFalse(idleEvents.contains { $0.name == .firstFrame })
+        controls.isPlaying = true
+        model.handleKSPlayerPlaybackTime(3, 120)
+        model.handleKSPlayerPlaybackTime(3.1, 120)
+        try await Task.sleep(nanoseconds: 20_000_000)
         model.handleKSPlayerFinished("fixture engine failure", snapshot: nil)
         XCTAssertEqual(model.renderingPlan?.primaryRoute.url, fallback.url)
         XCTAssertEqual(prepared.finishingPlan.id, model.renderingPlan?.id)
         XCTAssertNotEqual(prepared.finishingPlan.id, prepared.result.plan.id)
+        let fallbackPlan = try XCTUnwrap(model.renderingPlan)
+        model.handleKSPlayerPlaybackTime(1, 120)
+        model.handleKSPlayerPlaybackTime(1.1, 120)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let events = await prepared.recorder.events
+        let firstFrames = events.filter { $0.name == .firstFrame }
+        XCTAssertEqual(firstFrames.map(\.planID), [initialPlanID, fallbackPlan.id])
+        let fallbackSelection = events.first { $0.name == .routeSelected && $0.planID == fallbackPlan.id }
+        XCTAssertEqual(fallbackSelection?.routeID, fallbackPlan.primaryRoute.id)
+        XCTAssertEqual(firstFrames.last?.routeID, fallbackSelection?.routeID)
     }
 
     @MainActor func testUnifiedModelRestartsEachSourceThroughTheSamePreparedLifetime() async throws {
@@ -1164,6 +1409,59 @@ final class PlaybackNextCoreTests: XCTestCase {
     }
 
 #if canImport(KSPlayer)
+    @MainActor
+    func testKSFailedDemuxSeekDoesNotPublishTheRejectedTarget() async throws {
+        let io = RejectableKSSeekFixture()
+        let options = RejectableKSSeekOptions(io: io)
+        options.isAccurateSeek = true
+        options.registerRemoteControll = false
+        let player = KSMEPlayer(url: URL(fileURLWithPath: "/offline-seek-fixture.wav"), options: options)
+        defer { player.shutdown() }
+        player.prepareToPlay()
+        for _ in 0..<300 where !player.isReadyToPlay {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard player.isReadyToPlay else {
+            XCTFail("Offline WAV fixture did not open")
+            return
+        }
+        player.pause()
+
+        func seek(_ position: TimeInterval) async throws -> Bool {
+            let done = expectation(description: "Native seek to \(position)")
+            var result: Bool?
+            player.seek(time: position) { completed in
+                result = completed
+                done.fulfill()
+            }
+            await fulfillment(of: [done], timeout: 5)
+            return try XCTUnwrap(result)
+        }
+
+        let first = try await seek(20)
+        XCTAssertEqual(first, true)
+        let previousClock = player.currentPlaybackTime
+        XCTAssertEqual(previousClock, 20, accuracy: 0.01)
+
+        io.rejectSeeks = true
+        let failed = try await seek(160)
+        XCTAssertGreaterThan(io.rejectedSeekCount, 0)
+        XCTAssertEqual(failed, false)
+        XCTAssertEqual(player.currentPlaybackTime, previousClock, accuracy: 0.01)
+        XCTAssertEqual(player.playbackState, .paused)
+
+        player.play()
+        let failedWhilePlaying = try await seek(160)
+        XCTAssertEqual(failedWhilePlaying, false)
+        XCTAssertEqual(player.playbackState, .playing)
+        player.pause()
+
+        io.rejectSeeks = false
+        let recovered = try await seek(80)
+        XCTAssertEqual(recovered, true)
+        XCTAssertEqual(player.currentPlaybackTime, 80, accuracy: 0.01)
+    }
+
     @MainActor
     func testSystemPiPPlaybackCommandObservesEngineAfterApplyingEachCommand() {
         let options = KSOptions()
@@ -4591,6 +4889,38 @@ final class PlaybackNextCoreTests: XCTestCase {
         return try XCTUnwrap(response as? HTTPURLResponse).statusCode
     }
 
+    func testISORangeReaderCollectsFullPlaybackBlock() async throws {
+        let payload = Data(repeating: 0x47, count: 512 * 1024 + 32)
+        let server = try PlaybackRangeTestServer(payload: payload)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let reader = ISOHTTPRangeReader(url: try XCTUnwrap(server.url), allowsSelfSignedCertificates: false)
+        let block = try await reader.read(offset: 16, length: 512 * 1024)
+        XCTAssertEqual(block, payload.subdata(in: 16..<(16 + 512 * 1024)))
+        XCTAssertEqual(server.requestCount, 1)
+    }
+
+    func testISORangeReaderRejectsIgnoredIncorrectAndOversizedRanges() async throws {
+        let replies: [(String, ISOPlaybackError)] = [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nwhole-image!", .rangeUnsupported),
+            ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/11\r\nContent-Length: 4\r\nConnection: close\r\n\r\n1234", .invalidResponse),
+            ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 9-12/20\r\nContent-Length: 4\r\nConnection: close\r\n\r\n1234", .invalidResponse),
+            ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/20\r\nContent-Length: 3\r\nConnection: close\r\n\r\n123", .invalidResponse),
+            ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 8-11/20\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n12345\r\n0\r\n\r\n", .invalidResponse)
+        ]
+        let server = try PlaybackRangeTestServer(rawResponses: replies.map(\.0))
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let reader = ISOHTTPRangeReader(url: try XCTUnwrap(server.url), allowsSelfSignedCertificates: false)
+        for (_, expected) in replies {
+            do {
+                _ = try await reader.read(offset: 8, length: 4)
+                XCTFail("The reply should be rejected")
+            } catch { XCTAssertEqual(error as? ISOPlaybackError, expected) }
+        }
+        XCTAssertEqual(server.requestCount, replies.count)
+    }
+
     func testISOProxyRebuildsStaleCachedListenerBeforeReturningURL() async throws {
         try await verifyISOProxyRecovery(preservingCachedPort: true)
     }
@@ -4630,6 +4960,68 @@ final class PlaybackNextCoreTests: XCTestCase {
         let (_, releasedResponse) = try await URLSession.shared.data(for: releasedRequest)
         XCTAssertEqual((releasedResponse as? HTTPURLResponse)?.statusCode, 404,
             "Routes created on the old listener must still be releasable after restart")
+    }
+
+    func testISOReleaseCancelsActiveBodyAndClosesIdleListener() async throws {
+        let server = try PlaybackRangeTestServer(payload: Data(repeating: 7, count: 512), holdsResponses: true)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let proxy = ISOPlaybackProxy()
+        let url = try await proxy.register(sourceURL: XCTUnwrap(server.url),
+            allowsSelfSignedCertificates: false,
+            segments: [ISOSegment(sourceOffset: 0, length: 128)], fileExtension: "m2ts")
+        defer { proxy.unregister(url) }
+
+        let completed = expectation(description: "in-flight ISO request closed")
+        let download = Task {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 10
+            do {
+                let (body, response) = try await URLSession.shared.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    XCTAssertLessThan(body.count, 128, "Released ISO must stop downloading its title")
+                }
+            } catch { }
+            completed.fulfill()
+        }
+        defer { download.cancel() }
+        for _ in 0..<100 where server.requestCount == 0 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(server.requestCount, 1)
+        proxy.unregister(url)
+        await fulfillment(of: [completed], timeout: 2)
+        try await Task.sleep(for: .milliseconds(2300))
+        do {
+            _ = try await isoRouteStatus(url)
+            XCTFail("Last release should close the idle listening port")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .cannotConnectToHost)
+        }
+    }
+
+    func testISOProxyRejectsBadRangesAndMapsRepeatedExtents() async throws {
+        let payload = Data((0..<128).map(UInt8.init))
+        let server = try PlaybackRangeTestServer(payload: payload)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let proxy = ISOPlaybackProxy()
+        let segment = ISOSegment(sourceOffset: 16, length: 8)
+        let url = try await proxy.register(sourceURL: XCTUnwrap(server.url), allowsSelfSignedCertificates: false,
+            segments: [segment, segment], fileExtension: "m2ts")
+        defer { proxy.unregister(url) }
+        for range in ["bytes=10-2", "bytes=16-", "bytes=0-1,4-5"] {
+            var request = URLRequest(url: url)
+            request.setValue(range, forHTTPHeaderField: "Range")
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 416, range)
+        }
+        XCTAssertEqual(server.requestCount, 0)
+        var request = URLRequest(url: url)
+        request.setValue("bytes=6-9", forHTTPHeaderField: "Range")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(data, Data([22, 23, 16, 17]))
     }
 
     func testISOProxyConcurrentRegistrationsShareListener() async throws {
@@ -4926,7 +5318,7 @@ final class PlaybackNextCoreTests: XCTestCase {
     func testBufferedHandoffSeekCannotJumpAcrossMissingOrInsufficientBuffer() {
         let target: ([(Double, Double)], Bool) -> Double? = { ranges, advancing in
             PlaybackBufferedHandoffSeekPolicy.target(candidate: 17.5, live: 30,
-                rate: 1, isAdvancing: advancing, duration: 120,
+                rate: 1, isAdvancing: advancing, isItemPlayable: true, duration: 120,
                 ranges: ranges.map { (start: $0.0, end: $0.1) })
         }
         XCTAssertNil(target([(16, 24)], true))
@@ -4935,11 +5327,28 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(target([(16, 34)], true), 30.25)
         XCTAssertEqual(target([(16, 34)], false), 30)
         XCTAssertNil(PlaybackBufferedHandoffSeekPolicy.target(candidate: 29, live: 30,
-            rate: 1, isAdvancing: true, duration: 120, ranges: [(0, 120)]))
+            rate: 1, isAdvancing: true, isItemPlayable: true, duration: 120, ranges: [(0, 120)]))
         XCTAssertNil(PlaybackBufferedHandoffSeekPolicy.target(candidate: 17.5, live: .nan,
-            rate: 1, isAdvancing: true, duration: 120, ranges: [(0, 120)]))
+            rate: 1, isAdvancing: true, isItemPlayable: true, duration: 120, ranges: [(0, 120)]))
         XCTAssertNil(PlaybackBufferedHandoffSeekPolicy.target(candidate: 17.5, live: 30,
-            rate: 1, isAdvancing: true, duration: 30.5, ranges: [(0, 120)]))
+            rate: 1, isAdvancing: true, isItemPlayable: true, duration: 30.5, ranges: [(0, 120)]))
+    }
+
+    func testBufferedHandoffSeekWaitsForPlayableItemDespiteLoadedRange() {
+        // iPad 153E8DA4: AVPlayerItem was still unknown and empty despite a
+        // decoded first frame and a range spanning the corrective seek target.
+        let loadedRange = (start: 240.2399888888889, end: 246.04132222222222)
+        let target = { (isItemPlayable: Bool) in
+            PlaybackBufferedHandoffSeekPolicy.target(candidate: 242.70333333333335,
+                live: 244.726, rate: 1.25, isAdvancing: true, isItemPlayable: isItemPlayable,
+                duration: nil, ranges: [loadedRange])
+        }
+        XCTAssertNil(target(false))
+        XCTAssertEqual(target(true), 245.0385)
+        XCTAssertFalse(PlaybackHandoffReadinessPolicy.isReady(candidate: 245.03833333333333,
+            live: 245.0385, frame: 242.70077777777777, ranges: [loadedRange]))
+        XCTAssertFalse(PlaybackHandoffReadinessPolicy.isReady(candidate: 245.03833333333333,
+            live: 245.0385, frame: 245.036, ranges: []))
     }
 
     func testBufferedHandoffCorrectsAheadCandidateWhenOriginalStops() {
@@ -4947,22 +5356,22 @@ final class PlaybackNextCoreTests: XCTestCase {
         // 6.131. Pausing the candidate cannot make the original catch up.
         XCTAssertEqual(PlaybackBufferedHandoffSeekPolicy.target(
             candidate: 6.339233899, live: 6.131, rate: 1,
-            isAdvancing: false, duration: 1000,
+            isAdvancing: false, isItemPlayable: true, duration: 1000,
             ranges: [(start: 5, end: 10)]), 6.131)
         XCTAssertNil(PlaybackBufferedHandoffSeekPolicy.target(
             candidate: 6.339233899, live: 6.131, rate: 1,
-            isAdvancing: true, duration: 1000,
+            isAdvancing: true, isItemPlayable: true, duration: 1000,
             ranges: [(start: 5, end: 10)]))
         XCTAssertNil(PlaybackBufferedHandoffSeekPolicy.target(
             candidate: 6.18, live: 6.131, rate: 1,
-            isAdvancing: false, duration: 1000,
+            isAdvancing: false, isItemPlayable: true, duration: 1000,
             ranges: [(start: 5, end: 10)]))
     }
 
     func testBufferedOvershootCorrectionCannotCrossUnloadedTime() {
         let target: ([(Double, Double)]) -> Double? = { ranges in
             PlaybackBufferedHandoffSeekPolicy.target(candidate: 6.339233899,
-                live: 6.131, rate: 1, isAdvancing: false, duration: 1000,
+                live: 6.131, rate: 1, isAdvancing: false, isItemPlayable: true, duration: 1000,
                 ranges: ranges.map { (start: $0.0, end: $0.1) })
         }
         XCTAssertNil(target([]))
@@ -9032,6 +9441,20 @@ final class PlaybackNextCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAVVideoSurfaceLeavesCenterHitTestingAndAccessibilityToChrome() {
+        let frame = CGRect(x: 0, y: 0, width: 1180, height: 795)
+        let host = UIView(frame: frame)
+        let chrome = UIButton(frame: frame)
+        let video = GreenfieldAVPlayerSurface.SurfaceView(frame: frame)
+        host.addSubview(chrome)
+        host.addSubview(video)
+
+        XCTAssertTrue(video.layer is AVPlayerLayer)
+        XCTAssertTrue(video.accessibilityElementsHidden)
+        XCTAssertTrue(host.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) === chrome)
+    }
+
+    @MainActor
     func testReusedAVSurfaceReconnectsPictureInPictureAfterSessionDisconnect() {
         let controls = GreenfieldPlaybackControls()
         let surface = GreenfieldAVPlayerSurface.Coordinator()
@@ -10265,7 +10688,7 @@ final class PlaybackNextCoreTests: XCTestCase {
         controls.seekSeconds(100)
         controls.seekDidComplete(false)
         controls.updateClock(100.5)
-        XCTAssertTrue(controls.hasPendingSeekRecovery, "Failed engine completion cannot report successful recovery")
+        XCTAssertFalse(controls.hasPendingSeekRecovery, "A failed seek must retire its recovery observation")
         controls.beginSession()
         XCTAssertFalse(controls.hasPendingSeekRecovery, "A replacement session must release recovery state")
     }
@@ -10766,19 +11189,143 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(disabled, 1)
     }
 
+    func testPiPExitKeepsRendererWhileRestoreIsPendingAndResolvesOnce() {
+        var exit = GreenfieldPiPExit()
+        XCTAssertTrue(exit.requestRestore())
+        XCTAssertFalse(exit.requestRestore())
+        XCTAssertNil(exit.didStop())
+        XCTAssertNil(exit.didStop())
+        XCTAssertEqual(exit.didRestore(true), .restored)
+        XCTAssertNil(exit.didRestore(true))
+        XCTAssertNil(exit.didStop())
+    }
+
+    func testPiPExitClosesOnFailedRestoreOrSystemClose() {
+        var failedRestore = GreenfieldPiPExit()
+        XCTAssertTrue(failedRestore.requestRestore())
+        XCTAssertNil(failedRestore.didRestore(false))
+        XCTAssertEqual(failedRestore.didStop(), .closed)
+        XCTAssertNil(failedRestore.didStop())
+
+        var closed = GreenfieldPiPExit()
+        XCTAssertEqual(closed.didStop(), .closed)
+        XCTAssertFalse(closed.requestRestore())
+        XCTAssertNil(closed.didRestore(true))
+    }
+
+    @MainActor
+    func testPiPSystemIntentKeepsPositionAndNeverIssuesASecondTransportCommand() {
+        let controls = GreenfieldPlaybackControls()
+        let owner = UUID()
+        controls.beginSession(renderingPlanID: owner)
+        controls.currentSeconds = 153.4
+        controls.isPlaying = true
+        controls.togglePlaybackAction = { XCTFail("System already applied its command") }
+        controls.seekPlayback = { _ in XCTFail("PiP transport must keep its timeline") }
+        XCTAssertFalse(controls.ownsSystemPiPPlayback(planID: owner))
+        controls.pictureInPictureWillStart()
+        XCTAssertTrue(controls.ownsSystemPiPPlayback(planID: owner))
+        XCTAssertFalse(controls.ownsSystemPiPPlayback(planID: UUID()))
+        controls.applySystemPiPPlayback(false)
+        XCTAssertFalse(controls.wantsPlayback)
+        controls.applySystemPiPPlayback(true)
+        XCTAssertTrue(controls.wantsPlayback)
+        XCTAssertEqual(controls.preciseCurrentSeconds, 153.4)
+        controls.disconnect()
+        XCTAssertFalse(controls.ownsSystemPiPPlayback(planID: owner))
+    }
+
+    func testPiPControllerOwnershipRejectsRetiredControllerAndPlan() {
+        let retired = NSObject()
+        let current = NSObject()
+        let retiredPlan = UUID()
+        let activePlan = UUID()
+        let currentID = ObjectIdentifier(current)
+
+        XCTAssertFalse(GreenfieldPiPControllerOwnership.matches(callbackController: ObjectIdentifier(retired),
+            boundController: currentID, boundPlan: activePlan, activePlan: activePlan))
+        XCTAssertFalse(GreenfieldPiPControllerOwnership.matches(callbackController: currentID,
+            boundController: currentID, boundPlan: retiredPlan, activePlan: activePlan))
+        XCTAssertFalse(GreenfieldPiPControllerOwnership.matches(callbackController: currentID,
+            boundController: currentID, boundPlan: nil, activePlan: nil))
+        XCTAssertTrue(GreenfieldPiPControllerOwnership.matches(callbackController: currentID,
+            boundController: currentID, boundPlan: activePlan, activePlan: activePlan))
+    }
+
+    @MainActor
+    func testPiPRetiredControllerCannotStopCurrentPendingRestore() throws {
+        let controls = GreenfieldPlaybackControls()
+        controls.beginSession(renderingPlanID: UUID())
+        let delegate = controls.pipDelegate
+        guard let first = AVPictureInPictureController(playerLayer: AVPlayerLayer(player: AVPlayer())),
+              let next = AVPictureInPictureController(playerLayer: AVPlayerLayer(player: AVPlayer())) else {
+            throw XCTSkip("This simulator cannot create PiP controllers; the AVKit delegate bridge requires a supported device")
+        }
+        var resolve: ((Bool) -> Void)?
+        var results: [Bool] = []
+        var closes = 0
+        controls.pipRestore = { resolve = $0 }
+        controls.pipDidClose = { closes += 1 }
+
+        XCTAssertTrue(delegate.bind(first, to: controls))
+        delegate.pictureInPictureControllerWillStartPictureInPicture(first)
+        delegate.pictureInPictureControllerDidStartPictureInPicture(first)
+        XCTAssertFalse(delegate.bind(next, to: controls))
+        delegate.pictureInPictureController(first, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler: {
+            results.append($0)
+        })
+        delegate.pictureInPictureControllerDidStopPictureInPicture(first)
+        XCTAssertTrue(controls.isPictureInPictureActive, "The renderer is held until UIKit resolves the restore")
+        resolve?(true)
+        XCTAssertEqual(results, [true])
+        XCTAssertEqual(closes, 0)
+
+        controls.disconnect()
+        controls.beginSession(renderingPlanID: UUID())
+        XCTAssertTrue(delegate.bind(next, to: controls))
+        delegate.pictureInPictureControllerWillStartPictureInPicture(next)
+        delegate.pictureInPictureControllerDidStartPictureInPicture(next)
+        resolve?(false)
+        delegate.pictureInPictureControllerDidStopPictureInPicture(first)
+        XCTAssertEqual(results, [true])
+        XCTAssertTrue(controls.isPictureInPictureActive)
+        delegate.pictureInPictureControllerDidStopPictureInPicture(next)
+        delegate.pictureInPictureControllerDidStopPictureInPicture(next)
+        XCTAssertEqual(closes, 1)
+    }
+
+    @MainActor
+    func testPiPKSLayerAdoptsSystemIntentWithoutCallingNativeTransport() {
+        let options = KSOptions()
+        options.registerRemoteControll = false
+        let layer = KSPlayerLayer(url: URL(fileURLWithPath: "/unused-pip-intent.mp4"), isAutoPlay: false, options: options)
+        defer { layer.stop() }
+        let initialState = layer.player.playbackState
+        let initialClock = layer.player.currentPlaybackTime
+        layer.synchronizePictureInPicturePlayback(true)
+        XCTAssertTrue(layer.wantsPlayback)
+        XCTAssertEqual(layer.player.playbackState, initialState)
+        layer.synchronizePictureInPicturePlayback(false)
+        XCTAssertFalse(layer.wantsPlayback)
+        XCTAssertEqual(layer.player.playbackState, initialState)
+        XCTAssertEqual(layer.player.currentPlaybackTime, initialClock)
+    }
+
     @MainActor
     func testPiPRestoreAndCloseHaveDifferentSessionLifetimes() throws {
         let controls = GreenfieldPlaybackControls()
         let delegate = GreenfieldPiPDelegate()
-        delegate.controls = controls
+        controls.beginSession(renderingPlanID: UUID())
         guard let pip = AVPictureInPictureController(playerLayer: AVPlayerLayer(player: AVPlayer())) else {
             throw XCTSkip("This simulator cannot create a PiP controller; real-device PiP remains required")
         }
+        XCTAssertTrue(delegate.bind(pip, to: controls))
         var retention: [Bool] = []
         var closed = 0
         controls.retainRendererForPictureInPicture = { retention.append($0) }
         controls.pipDidClose = { closed += 1 }
         controls.pipRestore = { completion in completion(true) }
+        delegate.pictureInPictureControllerWillStartPictureInPicture(pip)
         delegate.pictureInPictureControllerDidStartPictureInPicture(pip)
         XCTAssertTrue(controls.isPictureInPictureActive)
         var restored = false
@@ -10788,6 +11335,7 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertTrue(restored)
         XCTAssertEqual(closed, 0, "Restore changes the presentation, not the media session")
         XCTAssertFalse(controls.isPictureInPictureActive)
+        delegate.pictureInPictureControllerWillStartPictureInPicture(pip)
         delegate.pictureInPictureControllerDidStartPictureInPicture(pip)
         delegate.pictureInPictureControllerDidStopPictureInPicture(pip)
         XCTAssertEqual(closed, 1, "System close must stop the retained playback")
@@ -10857,6 +11405,243 @@ final class PlaybackNextCoreTests: XCTestCase {
         input.markAsFinished()
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed)
+    }
+
+    @MainActor
+    func testVideoAirPlayOriginal() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await writeWarmupVideo(to: file)
+        let payload = try Data(contentsOf: file)
+        let server = try PlaybackRangeTestServer(payload: payload)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let proxy = AuthenticatedMediaStreamProxy.shared
+        let url = try await proxy.registerOriginalStream(upstreamURL: XCTUnwrap(server.url),
+            filename: "movie.mp4", allowsSelfSignedCertificates: false)
+        defer { proxy.unregister(url) }
+        func request(_ source: MediaPlaybackSource, _ location: URL, ext: String = "mp4") -> MediaPlaybackRequest {
+            MediaPlaybackRequest(url: location, title: "Film", source: source, contentKind: .video,
+                fileExtensionOverride: ext, byteLength: Int64(payload.count))
+        }
+        XCTAssertFalse(AirPlayMovie.supports(request(.jellyfin, try XCTUnwrap(server.url))))
+        XCTAssertFalse(AirPlayMovie.supports(request(.jellyfin, url, ext: "m3u8")))
+        XCTAssertFalse(AirPlayMovie.supports(request(.dsmFile, try XCTUnwrap(URL(string: url.absoluteString + "?token=test")))))
+        for source in [MediaPlaybackSource.jellyfin, .dsmFile] {
+            let controls = GreenfieldPlaybackControls()
+            controls.beginSession(renderingPlanID: UUID())
+            controls.isReady = true
+            controls.isSeekable = true
+            controls.currentSeconds = 2
+            controls.durationSeconds = 6
+            controls.isPlaying = source == .jellyfin
+            let output = VideoAirPlaySession()
+            controls.pauseAction = {}
+            var resumes = 0
+            controls.togglePlaybackAction = { resumes += 1 }
+            output.start(request(source, url), controls: controls)
+            for _ in 0..<200 where output.phase == .preparing {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertEqual(output.phase, .ready)
+            let copy = try XCTUnwrap((output.player.currentItem?.asset as? AVURLAsset)?.url)
+            XCTAssertTrue(copy.isFileURL)
+            XCTAssertEqual(try Data(contentsOf: copy), payload)
+            XCTAssertEqual(output.player.currentTime().seconds, 2, accuracy: 0.1)
+            output.finish()
+            output.finish()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+            XCTAssertEqual(resumes, source == .jellyfin ? 1 : 0)
+            XCTAssertFalse(controls.isVideoAirPlayHandoff)
+        }
+
+        let badLength = MediaPlaybackRequest(url: url, title: "Film", source: .dsmFile,
+            contentKind: .video, fileExtensionOverride: "mp4", byteLength: Int64(payload.count + 1))
+        let controls = GreenfieldPlaybackControls()
+        controls.beginSession(renderingPlanID: UUID())
+        controls.isReady = true
+        controls.isSeekable = true
+        controls.currentSeconds = 2
+        controls.durationSeconds = 6
+        controls.isPlaying = true
+        controls.pauseAction = {}
+        var resumes = 0
+        controls.togglePlaybackAction = { resumes += 1 }
+        let output = VideoAirPlaySession()
+        output.start(badLength, controls: controls)
+        for _ in 0..<200 where output.phase == .preparing {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(output.phase, .failed)
+        XCTAssertNil(output.player.currentItem)
+        XCTAssertFalse(controls.isVideoAirPlayHandoff)
+        XCTAssertEqual(controls.currentSeconds, 2)
+        XCTAssertEqual(resumes, 1)
+    }
+
+    @MainActor
+    func testVideoAirPlayRestoreSeek() async {
+        let controls = GreenfieldPlaybackControls()
+        controls.isReady = true
+        controls.isSeekable = true
+        controls.durationSeconds = 300
+        controls.currentSeconds = 92
+        controls.readPlaybackClock = { 92 }
+        var dispatched: Double?
+        controls.seekPlayback = { dispatched = $0 }
+        for completed in [false, true] {
+            let restored = expectation(description: "return seek")
+            controls.restoreAirPlayPosition(135) { result in
+                XCTAssertEqual(result, completed)
+                if !result { XCTAssertEqual(controls.currentSeconds, 92) }
+                restored.fulfill()
+            }
+            XCTAssertEqual(dispatched, 135)
+            let generation = controls.seekGeneration
+            controls.seekDidComplete(true, generation: generation - 1)
+            XCTAssertTrue(controls.ownsPendingSeek(generation: generation))
+            controls.seekDidComplete(completed, generation: generation)
+            await fulfillment(of: [restored], timeout: 1)
+        }
+    }
+
+    func testVideoAirPlayReturn() {
+        var point = AirPlayReturnPoint(start: 92, duration: 300, wantsPlayback: true)
+        XCTAssertNil(point.seekTarget)
+        point.sample(135)
+        point.wantsPlayback = false
+        for invalid in [0, -Double.infinity, Double.nan, 301] { point.sample(invalid) }
+        XCTAssertEqual(point.seekTarget, 135)
+        XCTAssertFalse(point.wantsPlayback)
+    }
+
+    @MainActor
+    func testKSReplayFromNativeEOFOutputsNewVideo() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await writeWarmupVideo(to: url)
+        let options = KSOptions()
+        options.registerRemoteControll = false
+        let player = KSMEPlayer(url: url, options: options)
+        defer { player.shutdown() }
+        player.prepareToPlay()
+        for _ in 0..<300 where !player.isReadyToPlay {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(player.isReadyToPlay)
+        let nearEnd = expectation(description: "near end")
+        player.seek(time: 5.5) { XCTAssertTrue($0); nearEnd.fulfill() }
+        await fulfillment(of: [nearEnd], timeout: 5)
+        player.play()
+        for _ in 0..<300 where player.playbackState != .finished {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(player.playbackState, .finished)
+        player.pause()
+        // The initial near-end seek was generation 1. Its second EOF
+        // must not undo the pause or the following generation's playback.
+        player.sourceDidFinished(generation: 1)
+        XCTAssertEqual(player.playbackState, .paused)
+
+        let controls = GreenfieldPlaybackControls()
+        controls.isReady = true
+        controls.isSeekable = true
+        controls.durationSeconds = player.duration
+        controls.currentSeconds = player.currentPlaybackTime
+        controls.readPlaybackClock = { player.currentPlaybackTime }
+        controls.seekPlayback = { seconds in
+            let generation = controls.seekGeneration
+            XCTAssertEqual(seconds, 0)
+            XCTAssertTrue(controls.ownsPendingSeek(generation: generation))
+            player.seek(time: seconds) { controls.seekDidComplete($0, generation: generation) }
+        }
+        defer { controls.disconnect() }
+        XCTAssertTrue(controls.acceptKSEnd())
+        let frame = expectation(description: "fresh output after restarting")
+        XCTAssertTrue(controls.restartKSFromBeginning { generation in
+            XCTAssertLessThan(player.currentPlaybackTime, 0.2)
+            options.onReplayVideoOutput = { pts, path in
+                XCTAssertLessThan(pts, 0.5)
+                XCTAssertTrue(["sampleBufferEnqueued", "metalCommandCompleted"].contains(path))
+                controls.recordKSReplayOutput(generation: generation, pts: pts, path: path)
+                frame.fulfill()
+            }
+            player.play()
+            player.sourceDidFinished(generation: 1)
+            XCTAssertEqual(player.playbackState, .playing)
+        })
+        await fulfillment(of: [frame], timeout: 5)
+    }
+
+    @MainActor
+    func testKSReplayRequiresOwnedZeroSeekAndRejectsRepeatedEnd() async {
+        let controls = GreenfieldPlaybackControls()
+        controls.beginSession(renderingPlanID: UUID())
+        controls.isReady = true
+        controls.isSeekable = true
+        controls.durationSeconds = 3317.346
+        controls.currentSeconds = 3317.346
+        controls.readPlaybackClock = { 3317.346 }
+        var requests: [Double] = []
+        controls.seekPlayback = { seconds in
+            XCTAssertTrue(controls.ownsPendingSeek(generation: controls.seekGeneration))
+            requests.append(seconds)
+        }
+        XCTAssertTrue(controls.acceptKSEnd())
+        controls.pauseAction = {}
+        controls.pauseForSleepTimer()
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertFalse(controls.acceptKSEnd())
+
+        XCTAssertTrue(controls.restartKSFromBeginning { _ in XCTFail("Failed seek must stay paused") })
+        let failed = controls.seekGeneration
+        XCTAssertEqual(requests, [0])
+        XCTAssertFalse(controls.acceptKSEnd())
+        XCTAssertFalse(controls.restartKSFromBeginning { _ in XCTFail("Duplicate play while seeking") })
+        controls.seekDidComplete(false, generation: failed)
+        await Task.yield()
+        XCTAssertEqual(controls.currentSeconds, 3317.346)
+        XCTAssertTrue(controls.isKSAtEnd)
+
+        let resumed = expectation(description: "play only after the owned seek acknowledges")
+        XCTAssertTrue(controls.restartKSFromBeginning { generation in
+            XCTAssertEqual(generation, failed + 1)
+            controls.isPlaying = true
+            resumed.fulfill()
+        })
+        let replay = controls.seekGeneration
+        controls.seekDidComplete(true, generation: failed)
+        XCTAssertTrue(controls.ownsPendingSeek(generation: replay))
+        XCTAssertFalse(controls.isPlaying)
+        controls.seekDidComplete(true, generation: replay)
+        await fulfillment(of: [resumed], timeout: 1)
+        XCTAssertEqual(requests, [0, 0])
+        controls.recordKSReplayOutput(generation: failed, pts: 3317.346, path: "sampleBufferEnqueued")
+        controls.recordKSReplayOutput(generation: replay, pts: 0.040, path: "sampleBufferEnqueued")
+        XCTAssertTrue(controls.acceptKSEnd(), "A new playback can finish normally")
+        XCTAssertFalse(controls.acceptKSEnd(), "A duplicate must not advance the queue again")
+    }
+
+    @MainActor
+    func testVideoSleepEOF() {
+        let timer = PlaybackSleepTimer(clearNowPlaying: {})
+        let controls = GreenfieldPlaybackControls()
+        controls.currentSeconds = 3697
+        controls.durationSeconds = 3697
+        controls.isPlaying = false
+        controls.readPlaybackIntent = { true }
+        var pauses = 0
+        var replays = 0
+        controls.pauseAction = { pauses += 1 }
+        controls.togglePlaybackAction = { replays += 1 }
+        timer.registerPauseHandler(owner: UUID()) { controls.pauseForSleepTimer() }
+        timer.select(.afterCurrentItem)
+        XCTAssertTrue(timer.handleCurrentItemCompleted())
+        XCTAssertFalse(timer.handleCurrentItemCompleted())
+        XCTAssertEqual(pauses, 1)
+        XCTAssertEqual(replays, 0)
+        controls.togglePlayback()
+        XCTAssertEqual(replays, 1)
     }
 
     @MainActor
@@ -11168,15 +11953,23 @@ final class PlaybackNextCoreTests: XCTestCase {
         // policy return. A still-current source can have advanced while loading.
         var hasDecodedBufferedCandidate = false
         var bufferedStages: [String] = []
+        var seekStarted: [String: String] = [:]
+        var seekCompleted: [String: String] = [:]
         let avBufferedJump = await GreenfieldAVPlayerWarmup.prepare(request,
             liveClock: { hasDecodedBufferedCandidate ? 4 : 1.5 }, isPlaying: { false },
-            isAdvancing: { false }, report: { stage, _ in
+            isAdvancing: { false }, report: { stage, metrics in
                 bufferedStages.append(stage)
                 if stage == "candidate_decoded" { hasDecodedBufferedCandidate = true }
+                if stage == "candidate_buffered_seek_started" { seekStarted = metrics }
+                if stage == "candidate_buffered_seek_completed" { seekCompleted = metrics }
             })
         XCTAssertNotNil(avBufferedJump)
         XCTAssertTrue(bufferedStages.contains("candidate_buffered_seek_completed"))
         XCTAssertTrue(bufferedStages.contains("candidate_aligned"))
+        XCTAssertEqual(seekStarted["initialSeekResult"], "true")
+        XCTAssertEqual(seekStarted["bufferedSeekResult"], "pending")
+        XCTAssertEqual(seekStarted["seekResult"], "pending")
+        XCTAssertEqual(seekCompleted["bufferedSeekResult"], "true")
         XCTAssertEqual(avBufferedJump?.currentTime().seconds ?? -1, 4, accuracy: 0.1)
         XCTAssertEqual(avBufferedJump?.rate, 0)
         avBufferedJump?.replaceCurrentItem(with: nil)
@@ -11647,11 +12440,6 @@ final class PlaybackNextCoreTests: XCTestCase {
             context: PlaybackNetworkContext(networkClass: .constrained)
         )
         await coordinator.updateBuffer(plan: result.plan, bufferAheadSeconds: 1.2)
-        await coordinator.markStreamInterrupted(
-            plan: result.plan,
-            reason: "testDrop",
-            fallbackRoute: result.plan.primaryRoute
-        )
         let replacementRoute = PlaybackRoute(
             routeKind: .serverHLS,
             playMethod: .serverTranscode,
@@ -11664,6 +12452,8 @@ final class PlaybackNextCoreTests: XCTestCase {
             primaryRoute: replacementRoute,
             enginePolicy: .systemAVPlayer
         )
+        await coordinator.markStreamInterrupted(plan: result.plan, reason: "testDrop",
+                                                fallbackPlan: replacementPlan)
         await coordinator.switchQuality(
             from: result.plan,
             to: replacementPlan,
@@ -11692,6 +12482,890 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertTrue(names.contains(.fallbackSelected))
         XCTAssertTrue(names.contains(.qualityChanged))
         XCTAssertEqual(result.completedPreloadBytes, 0)
+    }
+
+    func testAdaptiveUpshiftPolicyTargetsStepsCooldownReserveAndAntiPingPong() {
+        XCTAssertEqual(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 4_000_000,
+                sourceBitrate: 18_000_000,
+                capacity: 20_000_000,
+                isPrivateRoute: false,
+                allowsOriginalRecovery: true,
+                networkKey: "wifi"
+            ),
+            .rendition(10_000_000)
+        )
+        XCTAssertEqual(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 8_000_000,
+                sourceBitrate: 18_000_000,
+                capacity: 30_000_000,
+                isPrivateRoute: false,
+                allowsOriginalRecovery: true,
+                networkKey: "wifi"
+            ),
+            .original
+        )
+        XCTAssertNil(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000,
+                capacity: 18_000_000,
+                isPrivateRoute: false,
+                allowsOriginalRecovery: true,
+                networkKey: "cellular"
+            )
+        )
+
+        var policy = PlaybackAdaptiveUpshiftPolicy(
+            minimumDwellSeconds: 45,
+            requiredSustainedSeconds: 18,
+            cooldownSeconds: 45,
+            antiPingPongWindowSeconds: 120
+        )
+
+        // Manual fixed quality never auto-upshifts.
+        XCTAssertNil(policy.sample(
+            now: 100, eligible: true, selectedQualityID: "8000000", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 24_000_000, evidenceUptime: 99, networkKey: "wifi",
+            recentStallObserved: false
+        ))
+
+        // First sample establishes streamStart = 100; dwell < 45s rejects.
+        XCTAssertNil(policy.sample(
+            now: 120, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 24_000_000, evidenceUptime: 119, networkKey: "wifi",
+            recentStallObserved: false
+        ))
+
+        // After 45s dwell, requires continuous healthy samples over 18s.
+        XCTAssertNil(policy.sample(
+            now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 24_000_000, evidenceUptime: 149, networkKey: "wifi",
+            recentStallObserved: false
+        ))
+        // Buffer drop interrupts sustained counter.
+        XCTAssertNil(policy.sample(
+            now: 162, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 10, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 24_000_000, evidenceUptime: 161, networkKey: "wifi",
+            recentStallObserved: false
+        ))
+
+        // Restart healthy streak at 170 -> triggers after 18s at 188.
+        XCTAssertNil(policy.sample(
+            now: 170, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 24_000_000, evidenceUptime: 169, networkKey: "wifi",
+            recentStallObserved: false
+        ))
+        let upshift = policy.sample(
+            now: 188, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 24_000_000, evidenceUptime: 187, networkKey: "wifi",
+            recentStallObserved: false
+        )
+        XCTAssertEqual(upshift, .rendition(12_000_000))
+
+        // Commit 12 Mbps upshift, then record an early stall/downshift back to 4 Mbps:
+        // ceiling must lock strictly below 12 Mbps to avoid oscillation.
+        policy.noteCommittedStream(now: 190, ceiling: 12_000_000, wasUpshift: true, wasDownshift: false)
+        policy.recordDownshiftActivity(now: 215, currentCeiling: 12_000_000)
+        policy.noteCommittedStream(now: 218, ceiling: 4_000_000, wasUpshift: false, wasDownshift: true)
+        XCTAssertEqual(policy.maxVerifiedCeilingAfterDownshift, 11_999_999)
+
+        XCTAssertNil(policy.sample(
+            now: 300, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 30_000_000, evidenceUptime: 299, networkKey: "wifi",
+            recentStallObserved: false
+        ))
+        let cappedUpshift = policy.sample(
+            now: 319, eligible: true, selectedQualityID: "auto", currentCeiling: 4_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 30, targetSeconds: 15, runtimeDemand: 4_000_000,
+            predictiveCapacity: 30_000_000, evidenceUptime: 318, networkKey: "wifi",
+            recentStallObserved: false
+        )
+        XCTAssertEqual(cappedUpshift, .rendition(10_000_000))
+
+        // Manual episode/quality change clears the anti-ping-pong cap.
+        policy.manualSourceCommitted(now: 330)
+        XCTAssertNil(policy.maxVerifiedCeilingAfterDownshift)
+    }
+
+    func testHLSSegmentThroughputAccumulationExclusionsAndParentTraceCorrelation() throws {
+        let store = PlaybackRecentThroughputStore()
+        let oldTrace = "584710D5"
+        let hlsTrace = "7311D7F3"
+        let routeKey = "https://jf.example.test|wifi"
+        store.bindRoute(traceID: oldTrace, routeKey: routeKey)
+        store.bindRoute(traceID: hlsTrace, routeKey: routeKey)
+
+        // Old original stream throttled sample stays isolated to oldTrace.
+        XCTAssertEqual(
+            store.record(
+                traceID: oldTrace,
+                bytes: 2_748_920,
+                seconds: 10.0,
+                backpressureSeconds: 0,
+                now: 100
+            ),
+            .recorded(bitrate: 2_199_136)
+        )
+        XCTAssertNil(store.estimateSample(traceID: hlsTrace, now: 105))
+
+        // Global single-transfer record floor (1 MiB & 250 ms) remains unchanged.
+        XCTAssertEqual(
+            store.record(traceID: hlsTrace, bytes: 540_000, seconds: 0.150, backpressureSeconds: 0, now: 106),
+            .rejected(reason: "belowMinimumBytes")
+        )
+        XCTAssertEqual(
+            store.record(traceID: hlsTrace, bytes: 1_200_000, seconds: 0.150, backpressureSeconds: 0, now: 106),
+            .rejected(reason: "belowMinimumDuration")
+        )
+
+        // Exclusions never accumulate or pollute HLS throughput buckets.
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 600_000, seconds: 0.150, backpressureSeconds: 0,
+                now: 107, isLoopbackHost: true, isLocalCacheHit: false, httpStatusCode: 200
+            ),
+            .rejected(reason: "loopbackOrigin")
+        )
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 600_000, seconds: 0.150, backpressureSeconds: 0,
+                now: 108, isLoopbackHost: false, isLocalCacheHit: true, httpStatusCode: 200
+            ),
+            .rejected(reason: "localCache")
+        )
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 600_000, seconds: 0.150, backpressureSeconds: 0,
+                now: 109, isLoopbackHost: false, isLocalCacheHit: false, httpStatusCode: 503
+            ),
+            .rejected(reason: "nonSuccessStatus_503")
+        )
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 600_000, seconds: 0.150, backpressureSeconds: 0.2,
+                now: 110, isLoopbackHost: false, isLocalCacheHit: false, httpStatusCode: 200
+            ),
+            .rejected(reason: "backpressureExceeded")
+        )
+        XCTAssertNil(store.estimateSample(traceID: hlsTrace, now: 110))
+
+        // Real ~0.5 MB / 96-185 ms HLS segments spaced 6s apart accumulate active bytes & active time only.
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 498_952, seconds: 0.096, backpressureSeconds: 0, now: 112
+            ),
+            .accumulated(segmentCount: 1, totalBytes: 498_952, totalActiveSeconds: 0.096)
+        )
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 520_100, seconds: 0.130, backpressureSeconds: 0, now: 118
+            ),
+            .accumulated(segmentCount: 2, totalBytes: 1_019_052, totalActiveSeconds: 0.226)
+        )
+        XCTAssertNil(store.estimateSample(traceID: hlsTrace, now: 118))
+
+        let expectedFirstBatchRate = Int(Double(498_952 + 520_100 + 584_492) * 8 / (0.096 + 0.130 + 0.185))
+        XCTAssertEqual(
+            store.recordHLSSegment(
+                traceID: hlsTrace, bytes: 584_492, seconds: 0.185, backpressureSeconds: 0, now: 124
+            ),
+            .recorded(bitrate: expectedFirstBatchRate)
+        )
+        // Server HLS rendition records into routeLowerBound, not sustained original capacity.
+        XCTAssertEqual(store.routeLowerBound(routeKey: routeKey, now: 124), expectedFirstBatchRate)
+
+        // Feed two more composite HLS batches within 60s so predictiveBitrate becomes non-nil.
+        for batchStart in [130.0, 145.0] {
+            _ = store.recordHLSSegment(traceID: hlsTrace, bytes: 550_000, seconds: 0.140, backpressureSeconds: 0, now: batchStart)
+            _ = store.recordHLSSegment(traceID: hlsTrace, bytes: 560_000, seconds: 0.145, backpressureSeconds: 0, now: batchStart + 6)
+        }
+        let estimate = try XCTUnwrap(store.estimateSample(traceID: hlsTrace, now: 155))
+        XCTAssertEqual(estimate.source, .completedTransfer)
+        XCTAssertNotNil(estimate.predictiveBitrate)
+        XCTAssertEqual(estimate.latestEvidenceUptime, 151)
+
+        // AVPlayer HLS provides bufferedAheadSeconds (~8s) with targetSeconds == nil; upshift waits dwell + 18s sustained.
+        var upshiftPolicy = PlaybackAdaptiveUpshiftPolicy(
+            minimumDwellSeconds: 45,
+            requiredSustainedSeconds: 18,
+            cooldownSeconds: 45,
+            antiPingPongWindowSeconds: 120
+        )
+        upshiftPolicy.noteCommittedStream(now: 100, ceiling: 1_000_000, wasUpshift: false, wasDownshift: true)
+
+        // Dwell < 45s rejects; low AV buffer (< 5.0s) rejects; nil ahead rejects.
+        XCTAssertNil(upshiftPolicy.sample(
+            now: 140, eligible: true, selectedQualityID: "auto", currentCeiling: 1_000_000,
+            sourceBitrate: 40_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: estimate.predictiveBitrate,
+            evidenceUptime: estimate.latestEvidenceUptime,
+            networkKey: "wifi", recentStallObserved: false
+        ))
+        XCTAssertNil(upshiftPolicy.sample(
+            now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 1_000_000,
+            sourceBitrate: 40_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 4.5, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: estimate.predictiveBitrate,
+            evidenceUptime: estimate.latestEvidenceUptime,
+            networkKey: "wifi", recentStallObserved: false
+        ))
+        // Start healthy streak at 151; refresh composite segment at 166 so latestEvidenceUptime stays fresh (<= 15s).
+        XCTAssertNil(upshiftPolicy.sample(
+            now: 151, eligible: true, selectedQualityID: "auto", currentCeiling: 1_000_000,
+            sourceBitrate: 40_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: estimate.predictiveBitrate,
+            evidenceUptime: estimate.latestEvidenceUptime,
+            networkKey: "wifi", recentStallObserved: false
+        ))
+        _ = store.recordHLSSegment(traceID: hlsTrace, bytes: 560_000, seconds: 0.145, backpressureSeconds: 0, now: 160)
+        _ = store.recordHLSSegment(traceID: hlsTrace, bytes: 560_000, seconds: 0.145, backpressureSeconds: 0, now: 166)
+        let refreshedEstimate = try XCTUnwrap(store.estimateSample(traceID: hlsTrace, now: 169))
+        let triggered = upshiftPolicy.sample(
+            now: 169, eligible: true, selectedQualityID: "auto", currentCeiling: 1_000_000,
+            sourceBitrate: 40_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: refreshedEstimate.predictiveBitrate,
+            evidenceUptime: refreshedEstimate.latestEvidenceUptime,
+            networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(triggered, .rendition(12_000_000))
+        XCTAssertEqual(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 1_000_000,
+                sourceBitrate: 20_000_000,
+                capacity: try XCTUnwrap(refreshedEstimate.predictiveBitrate),
+                isPrivateRoute: false,
+                allowsOriginalRecovery: true,
+                networkKey: "wifi"
+            ),
+            .original
+        )
+
+        // Parent trace linkage survives runtime preference propagation.
+        let req = MediaPlaybackRequest(
+            url: URL(string: "https://jf.example.test/Videos/1/master.m3u8")!,
+            title: "凛冬将至",
+            playbackTraceID: hlsTrace
+        ).applyingParentTraceID(oldTrace)
+        let applied = req.applyingRuntimePreferences(MediaPlaybackRuntimeState(
+            normalizedPosition: 0.1,
+            positionSeconds: 34,
+            playbackRate: 1,
+            audioTrackOrdinal: 0,
+            subtitleTrackOrdinal: nil,
+            subtitlesDisabled: true,
+            subtitleSelectionKnown: true,
+            orientationMode: .landscape
+        ))
+        XCTAssertEqual(applied.playbackTraceID, hlsTrace)
+        XCTAssertEqual(applied.parentPlaybackTraceID, oldTrace)
+    }
+
+    func testMuse159SecondWaveformPerGateAttribution1MbpsAccumulationAndQualitySwitchCoordination() throws {
+        // 1. Reproduce 70E5E366 having a fresh 42,305,199 bps completed sample choosing 20 -> 12 Mbps:
+        //    PlaybackAdaptiveBitratePolicy.target caps limit at min(currentCeiling - 1, safeCapacity).
+        XCTAssertEqual(
+            PlaybackAdaptiveBitratePolicy.target(
+                currentCeiling: 20_000_000,
+                capacity: 42_305_199,
+                networkKey: "wifi"
+            ),
+            12_000_000
+        )
+
+        // 2. Reproduce Muse's 159s AVPlayer waveform on 77A30E73:
+        //    107 eligible=true inspections, bufferTargetSeconds == nil, predictiveCapacity = 51_501_661,
+        //    20 inspections with bufferedAheadSeconds < 5.0 s so max contiguous >= 5.0 s streak stays <= 9.524 s.
+        var waveformPolicy = PlaybackAdaptiveUpshiftPolicy()
+        let streamStart: TimeInterval = 1_000
+        waveformPolicy.noteCommittedStream(now: streamStart, ceiling: 12_000_000, wasUpshift: false, wasDownshift: true)
+
+        // Pattern: 107 eligible samples at 1.48s cadence (total ~158s), dipping below 5.0s for 2 ticks
+        // after at most 6 passing ticks (6 * 1.48 = 8.88s < 18s), hitting >=20 sub-5s ticks.
+        var totalEligible = 0
+        var sub5Count = 0
+        var reserveResets = 0
+        var observedDwellBlock = false
+        var observedReserveFloorBlock = false
+        var observedSustaining = false
+        var maxHealthyStreak: TimeInterval = 0
+
+        for step in 1...149 {
+            let now = streamStart + Double(step) * 1.07
+            // 107 eligible=true out of 149 ticks (skip steps > 107? No, keep realistic initial warm-in + active playback)
+            let eligible = step >= 4 && (step % 4 != 0)
+            if eligible { totalEligible += 1 }
+            // Keep contiguous >=5.0s streaks <= 9.524s across eligible ticks: dip to 4.4s on steps 8,9 mod 10!
+            let inDipWindow = (step % 10 == 8) || (step % 10 == 9)
+            let ahead: Double = inDipWindow ? 4.4 : 7.8
+            if eligible && ahead < 5.0 { sub5Count += 1 }
+
+            let eval = waveformPolicy.evaluate(
+                now: now,
+                eligible: eligible,
+                selectedQualityID: "auto",
+                currentCeiling: 12_000_000,
+                sourceBitrate: 40_000_000,
+                isPrivateRoute: false,
+                allowsOriginalRecovery: true,
+                aheadSeconds: ahead,
+                targetSeconds: nil,
+                runtimeDemand: nil,
+                predictiveCapacity: 51_501_661,
+                evidenceUptime: now - 2.0,
+                networkKey: "wifi",
+                recentStallObserved: false
+            )
+            XCTAssertNil(eval.target, "Waveform with <= 9.5s contiguous >=5s buffer must never trigger 18s upshift")
+            switch eval.gate {
+            case .dwellNotMet: observedDwellBlock = true
+            case .reserveBelowFloor:
+                observedReserveFloorBlock = true
+                XCTAssertEqual(eval.requiredAheadSeconds, 5.0)
+            case .sustainingHealthWindow:
+                observedSustaining = true
+                maxHealthyStreak = max(maxHealthyStreak, eval.healthyElapsedSeconds ?? 0)
+            default:
+                break
+            }
+            reserveResets = max(reserveResets, eval.reserveResetCount)
+        }
+        XCTAssertGreaterThanOrEqual(totalEligible, 100)
+        XCTAssertGreaterThanOrEqual(sub5Count, 18)
+        XCTAssertTrue(observedDwellBlock)
+        XCTAssertTrue(observedReserveFloorBlock)
+        XCTAssertTrue(observedSustaining)
+        XCTAssertLessThan(maxHealthyStreak, 18.0)
+        XCTAssertGreaterThanOrEqual(reserveResets, 5)
+
+        // 3. Verify explicit per-gate failures across cooldown, freshness, reserve, candidate, anti-ping-pong, and 18s completion.
+        var diagPolicy = PlaybackAdaptiveUpshiftPolicy()
+        diagPolicy.noteCommittedStream(now: 100, ceiling: 12_000_000, wasUpshift: false, wasDownshift: true)
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 120, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: 118, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .dwellNotMet
+        )
+        // Evidence predating stream start and stale (> 15s) are separated cleanly.
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: 99, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .evidencePredatesStream
+        )
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: 134, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .evidenceStale
+        )
+        // Target-aware reserve failure (target = 8 -> requires 10.0s) vs AVPlayer target-less floor (5.0s).
+        let targetGate = diagPolicy.evaluate(
+            now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+            sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 9.0, targetSeconds: 8.0, runtimeDemand: nil,
+            predictiveCapacity: 50_000_000, evidenceUptime: 148, networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(targetGate.gate, .reserveBelowTarget)
+        XCTAssertEqual(targetGate.requiredAheadSeconds ?? -1, 10.0, accuracy: 0.01)
+
+        // Insufficient candidate headroom reports .noUpgradeCandidate.
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 22_000_000, evidenceUptime: 148, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .noUpgradeCandidate
+        )
+
+        // Unbroken 18s window triggers without loosening any threshold, and subsequent upshift hits cooldownActive.
+        let begin = diagPolicy.evaluate(
+            now: 150, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+            sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: 50_000_000, evidenceUptime: 149, networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(begin.gate, .sustainingHealthWindow)
+        let triggered = diagPolicy.evaluate(
+            now: 168, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+            sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: 50_000_000, evidenceUptime: 166, networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(triggered.gate, .triggered)
+        XCTAssertEqual(triggered.target, .original)
+
+        // Cooldown active immediately after attempt/downshift activity once dwell is already satisfied.
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 185, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: 184, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .cooldownActive
+        )
+
+        // And 120s anti-ping-pong caps ceiling after committing an upshift that quickly downshifts back.
+        diagPolicy.noteCommittedStream(now: 168, ceiling: 20_000_000, wasUpshift: true, wasDownshift: false)
+        diagPolicy.noteCommittedStream(now: 210, ceiling: 12_000_000, wasUpshift: false, wasDownshift: true)
+        XCTAssertEqual(diagPolicy.maxVerifiedCeilingAfterDownshift, 19_999_999)
+        // Before 45s on the new stream, dwellNotMet fires first.
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 250, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: 249, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .dwellNotMet
+        )
+        // After dwell+cooldown, 120s lock blocks upgrading back to 20 Mbps / original -> noUpgradeCandidate.
+        let lockedEval = diagPolicy.evaluate(
+            now: 260, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+            sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: 50_000_000, evidenceUptime: 259, networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(lockedEval.gate, .noUpgradeCandidate)
+        XCTAssertEqual(lockedEval.maxAllowedCeiling, 19_999_999)
+
+        // Manual quality lock isolates automatic upshift regardless of buffer/capacity.
+        XCTAssertEqual(
+            diagPolicy.evaluate(
+                now: 300, eligible: true, selectedQualityID: "12000000", currentCeiling: 12_000_000,
+                sourceBitrate: 25_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: 299, networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .manualQualityLocked
+        )
+
+        // 4. Positive 1 Mbps small-segment cumulative throughput case driving upshift from 1 Mbps -> higher rung.
+        let store = PlaybackRecentThroughputStore()
+        let smallSegTrace = "1MTRACE1"
+        store.bindRoute(traceID: smallSegTrace, routeKey: "https://jf.example.test:443|wifi")
+        // Realistic ~1 Mbps HLS segments (< 1 MiB each): 3 segments of ~420 KB in ~0.095 s each -> ~35 Mbps post-restore!
+        for batchStart in [500.0, 520.0, 540.0] {
+            XCTAssertEqual(
+                store.recordHLSSegment(traceID: smallSegTrace, bytes: 420_000, seconds: 0.095, backpressureSeconds: 0, now: batchStart),
+                .accumulated(segmentCount: 1, totalBytes: 420_000, totalActiveSeconds: 0.095)
+            )
+            XCTAssertNil(
+                batchStart == 500.0 ? store.estimateSample(traceID: smallSegTrace, now: batchStart) : nil,
+                "Incomplete <1 MiB single segment must wait before writing capacity"
+            )
+            XCTAssertEqual(
+                store.recordHLSSegment(traceID: smallSegTrace, bytes: 420_000, seconds: 0.095, backpressureSeconds: 0, now: batchStart + 4),
+                .accumulated(segmentCount: 2, totalBytes: 840_000, totalActiveSeconds: 0.190)
+            )
+            let recorded = store.recordHLSSegment(
+                traceID: smallSegTrace, bytes: 420_000, seconds: 0.095, backpressureSeconds: 0, now: batchStart + 8
+            )
+            XCTAssertEqual(recorded, .recorded(bitrate: 35_368_421))
+        }
+        let smallEstimate = try XCTUnwrap(store.estimateSample(traceID: smallSegTrace, now: 550))
+        XCTAssertEqual(smallEstimate.source, .completedTransfer)
+        XCTAssertEqual(smallEstimate.bitrate, 35_368_421)
+        XCTAssertEqual(smallEstimate.predictiveBitrate, 35_368_421)
+        XCTAssertEqual(smallEstimate.latestEvidenceUptime, 548)
+
+        var smallSegUpshift = PlaybackAdaptiveUpshiftPolicy()
+        smallSegUpshift.noteCommittedStream(now: 500, ceiling: 1_000_000, wasUpshift: false, wasDownshift: true)
+        XCTAssertEqual(
+            smallSegUpshift.evaluate(
+                now: 548, eligible: true, selectedQualityID: "auto", currentCeiling: 1_000_000,
+                sourceBitrate: 40_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 8.5, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: smallEstimate.predictiveBitrate,
+                evidenceUptime: smallEstimate.latestEvidenceUptime,
+                networkKey: "wifi", recentStallObserved: false
+            ).gate,
+            .sustainingHealthWindow
+        )
+        // Keep evidence fresh across the 18s window via one more composite 3-segment batch.
+        _ = store.recordHLSSegment(traceID: smallSegTrace, bytes: 420_000, seconds: 0.095, backpressureSeconds: 0, now: 556)
+        _ = store.recordHLSSegment(traceID: smallSegTrace, bytes: 420_000, seconds: 0.095, backpressureSeconds: 0, now: 560)
+        _ = store.recordHLSSegment(traceID: smallSegTrace, bytes: 420_000, seconds: 0.095, backpressureSeconds: 0, now: 564)
+        let refreshedSmall = try XCTUnwrap(store.estimateSample(traceID: smallSegTrace, now: 566))
+        let upshiftEval = smallSegUpshift.evaluate(
+            now: 566, eligible: true, selectedQualityID: "auto", currentCeiling: 1_000_000,
+            sourceBitrate: 40_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 8.5, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: refreshedSmall.predictiveBitrate,
+            evidenceUptime: refreshedSmall.latestEvidenceUptime,
+            networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(upshiftEval.gate, .triggered)
+        XCTAssertEqual(upshiftEval.target, .rendition(12_000_000))
+
+        // 5. PlaybackSourceChangeCoordinator supports manual .quality switches without dropping live playback or coalescing rules.
+        var coordinator = PlaybackSourceChangeCoordinator()
+        let liveAuto = PlaybackSourceChangeCoordinator.Live(qualityID: "auto")
+        XCTAssertEqual(coordinator.submit(.quality("auto"), live: liveAuto), .coalesced)
+        let startQuality = coordinator.submit(.quality("12000000"), live: liveAuto)
+        guard case .start(let firstQualityAttempt) = startQuality else {
+            return XCTFail("Expected manual quality change to start immediately")
+        }
+        XCTAssertFalse(firstQualityAttempt.target.holdsPlayback)
+        XCTAssertEqual(firstQualityAttempt.target.qualityID, "12000000")
+        // Selecting back to live quality cancels the in-flight manual switch.
+        XCTAssertEqual(coordinator.submit(.quality("auto"), live: liveAuto), .cancels)
+        _ = coordinator.finish(firstQualityAttempt.id, .abandoned, live: liveAuto)
+        // Manual quality replaces in-flight automatic downshift/upshift.
+        guard case .start(let autoAttempt) = coordinator.submit(.automatic, live: liveAuto) else {
+            return XCTFail("Expected automatic change to start")
+        }
+        XCTAssertEqual(coordinator.submit(.quality("original"), live: liveAuto), .replaces)
+        let done = coordinator.finish(autoAttempt.id, .abandoned, live: liveAuto)
+        XCTAssertEqual(done.next?.target.qualityID, "original")
+    }
+
+    func testOriginalAntiPingPongRetainsLockAcrossNullRequestCeilingAndBlocksOriginalTarget() {
+        // Real-device sequence from MUSE-2026-12-09-PX03-PX12-PX15-DEVICE-RECEIPT:
+        // t=0.000 (21:05:16.760): initial 20->12 Mbps fallback (33334BD3)
+        // t=69.086 (21:06:25.846): upshift to Original (E5705BC8, streamBitrateCeiling = nil)
+        // t=127.101 (21:07:23.861): downshift requested from Original (`currentCeiling = nil`)
+        // t=134.480 (21:07:31.240): 12 Mbps fallback committed (`7DE588F9`, ceiling = 12_000_000)
+        // t=187.111..206.085 (21:08:23.871..21:08:42.845): high bandwidth returns -> MUST block re-upshift!
+        var policy = PlaybackAdaptiveUpshiftPolicy()
+        policy.noteCommittedStream(now: 0.0, ceiling: 12_000_000, wasUpshift: false, wasDownshift: true)
+
+        // First recovery (69.086s later): Original is allowed cleanly before any bounce.
+        XCTAssertNil(policy.evaluate(
+            now: 48.0, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 18.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: 40_000_000, evidenceUptime: 47.0, networkKey: "wifi", recentStallObserved: false
+        ).target)
+        let firstRecovery = policy.evaluate(
+            now: 67.0, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+            sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+            aheadSeconds: 18.0, targetSeconds: nil, runtimeDemand: nil,
+            predictiveCapacity: 40_000_000, evidenceUptime: 66.0, networkKey: "wifi", recentStallObserved: false
+        )
+        XCTAssertEqual(firstRecovery.gate, .triggered)
+        XCTAssertEqual(firstRecovery.target, .original)
+
+        // Commit Original (`ceiling = nil`) at t=69.086.
+        policy.noteCommittedStream(now: 69.086, ceiling: nil, wasUpshift: true, wasDownshift: false)
+
+        // Downshift requested at t=127.101 while running Original (`currentCeiling = nil`).
+        // Must lock Original recovery immediately AND NOT wipe `lastCommittedUpshift` before commit.
+        policy.recordDownshiftActivity(now: 127.101, currentCeiling: nil)
+        XCTAssertTrue(policy.originalRecoveryLockedAfterDownshift)
+        XCTAssertNil(policy.maxVerifiedCeilingAfterDownshift)
+        XCTAssertNil(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 12_000_000,
+                sourceBitrate: 10_000_000,
+                capacity: 60_000_000,
+                isPrivateRoute: true,
+                allowsOriginalRecovery: true,
+                networkKey: "wifi",
+                maxAllowedCeiling: policy.maxVerifiedCeilingAfterDownshift,
+                locksOriginalRecovery: policy.originalRecoveryLockedAfterDownshift
+            ),
+            "Even before fallback commit sets numeric ceiling, failed Original lock must block .original"
+        )
+
+        // Fallback commits 12 Mbps at t=134.480 (~7.4s later).
+        policy.noteCommittedStream(now: 134.480, ceiling: 12_000_000, wasUpshift: false, wasDownshift: true)
+        XCTAssertEqual(policy.maxVerifiedCeilingAfterDownshift, 12_000_000)
+        XCTAssertTrue(policy.originalRecoveryLockedAfterDownshift)
+
+        // At t=187.111 (dwell/cooldown met) and t=206.085 (+71.6s after fallback commit, where real device erred):
+        // must evaluate as .noUpgradeCandidate with explicit lock metrics instead of triggering Original!
+        for sampleTime in [187.111, 206.085, 260.0] {
+            let blocked = policy.evaluate(
+                now: sampleTime, eligible: true, selectedQualityID: "auto", currentCeiling: 12_000_000,
+                sourceBitrate: 18_000_000, isPrivateRoute: false, allowsOriginalRecovery: true,
+                aheadSeconds: 20.0, targetSeconds: nil, runtimeDemand: nil,
+                predictiveCapacity: 50_000_000, evidenceUptime: sampleTime - 1.0, networkKey: "wifi", recentStallObserved: false
+            )
+            XCTAssertEqual(blocked.gate, .noUpgradeCandidate)
+            XCTAssertNil(blocked.target)
+            XCTAssertEqual(blocked.maxAllowedCeiling, 12_000_000)
+            XCTAssertTrue(blocked.locksOriginalRecovery)
+        }
+
+        // Also test that locks block Original specifically (even when sourceBitrate <= maxAllowedCeiling or nil/private),
+        // rather than only constraining numeric renditions.
+        XCTAssertNil(PlaybackAdaptiveBitratePolicy.upgradeTarget(
+            currentCeiling: 8_000_000,
+            sourceBitrate: 10_000_000,
+            capacity: 50_000_000,
+            isPrivateRoute: false,
+            allowsOriginalRecovery: true,
+            networkKey: "wifi",
+            maxAllowedCeiling: 12_000_000,
+            locksOriginalRecovery: true
+        ))
+        XCTAssertNil(PlaybackAdaptiveBitratePolicy.upgradeTarget(
+            currentCeiling: 8_000_000,
+            sourceBitrate: 10_000_000,
+            capacity: 50_000_000,
+            isPrivateRoute: false,
+            allowsOriginalRecovery: true,
+            networkKey: "wifi",
+            maxAllowedCeiling: 11_999_999,
+            locksOriginalRecovery: false
+        ))
+        XCTAssertEqual(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 4_000_000,
+                sourceBitrate: 18_000_000,
+                capacity: 50_000_000,
+                isPrivateRoute: false,
+                allowsOriginalRecovery: true,
+                networkKey: "wifi",
+                maxAllowedCeiling: 12_000_000,
+                locksOriginalRecovery: true
+            ),
+            .rendition(12_000_000),
+            "Locked policy may step up to verified renditions at/below ceiling, never Original"
+        )
+        XCTAssertEqual(
+            PlaybackAdaptiveBitratePolicy.upgradeTarget(
+                currentCeiling: 8_000_000,
+                sourceBitrate: nil,
+                capacity: 50_000_000,
+                isPrivateRoute: true,
+                allowsOriginalRecovery: true,
+                networkKey: "wifi",
+                maxAllowedCeiling: 12_000_000,
+                locksOriginalRecovery: true
+            ),
+            .rendition(12_000_000),
+            "Even on private route with unknown sourceBitrate, lock blocks .original and stops at 12 Mbps"
+        )
+        XCTAssertNil(PlaybackAdaptiveBitratePolicy.upgradeTarget(
+            currentCeiling: 12_000_000,
+            sourceBitrate: nil,
+            capacity: 50_000_000,
+            isPrivateRoute: true,
+            allowsOriginalRecovery: true,
+            networkKey: "wifi",
+            maxAllowedCeiling: 12_000_000,
+            locksOriginalRecovery: true
+        ))
+
+        // Request inside 120s (t=115s) whose fallback commits slightly past 120s (t=123s) still preserves the lock.
+        var boundaryPolicy = PlaybackAdaptiveUpshiftPolicy()
+        boundaryPolicy.noteCommittedStream(now: 0.0, ceiling: nil, wasUpshift: true, wasDownshift: false)
+        boundaryPolicy.recordDownshiftActivity(now: 115.0, currentCeiling: nil)
+        boundaryPolicy.noteCommittedStream(now: 123.0, ceiling: 12_000_000, wasUpshift: false, wasDownshift: true)
+        XCTAssertEqual(boundaryPolicy.maxVerifiedCeilingAfterDownshift, 12_000_000)
+        XCTAssertTrue(boundaryPolicy.originalRecoveryLockedAfterDownshift)
+    }
+
+    @MainActor
+    func testQualitySwitchPreservesPGSExternalExplicitOffAndUnrenderedSubtitlesAndClockThrottling() throws {
+        let pgsTrack = MediaPlaybackSourceTrack(id: 2, name: "中文 (PGS)")
+        let extURL = URL(string: "https://jf.example.test/Videos/1/5/Subtitles.srt")!
+        let extTrack = MediaPlaybackSourceTrack(id: 5, name: "中英 (SRT)", externalURL: extURL)
+        let audioTrack = MediaPlaybackSourceTrack(id: 1, name: "English AC3")
+
+        // Case 1 & 4: Enabled PGS 2, even when KSPlayer has not yet populated/rendered a subtitle track (selectedSubtitleTrackID == -1).
+        let pgsRequest = MediaPlaybackRequest(
+            url: URL(string: "https://jf.example.test/Videos/1/stream.mkv")!,
+            title: "凛冬将至",
+            prefersSubtitlesDisabled: false,
+            sourceAudioTracks: [audioTrack],
+            sourceSubtitleTracks: [pgsTrack, extTrack],
+            selectedSourceAudioTrackID: 1,
+            selectedSourceSubtitleTrackID: 2,
+            selectedQualityID: "original",
+            playbackTraceID: "7EF9D045"
+        )
+        let ksUnrendered = GreenfieldPlaybackControls()
+        ksUnrendered.isReady = true
+        ksUnrendered.selectedSubtitleTrackID = -1
+        ksUnrendered.automaticallySelectsEmbeddedSubtitles = false
+        ksUnrendered.sourceRuntimeStreamIndexes = (1, 2)
+        ksUnrendered.sourceRuntimeTracks = (0, 0, false)
+        let ksState = ksUnrendered.runtimeState(orientationMode: .landscape)
+        XCTAssertFalse(ksState.subtitlesDisabled)
+        XCTAssertEqual(ksState.sourceSubtitleStreamIndex, 2)
+
+        // Menu-authoritative runtimeStateForSourceChange retains PGS 2 across quality switch.
+        let menuPGSState = pgsRequest.runtimeStateForSourceChange(ksState, selectedAudioID: 1, selectedSubtitleID: 2)
+        XCTAssertFalse(menuPGSState.subtitlesDisabled)
+        XCTAssertTrue(menuPGSState.subtitleSelectionKnown)
+        XCTAssertEqual(menuPGSState.sourceSubtitleStreamIndex, 2)
+        XCTAssertEqual(menuPGSState.subtitleTrackOrdinal, 0)
+
+        // Simulating a stale engine state with subtitlesDisabled=true during keepPlayingDuringPreparation:
+        // applyingSourceTrackRuntimePreferences must NOT overwrite the newly requested PGS 2 stream!
+        let serverHLS12M = MediaPlaybackRequest(
+            url: URL(string: "https://jf.example.test/Videos/1/master.m3u8")!,
+            title: "凛冬将至",
+            prefersSubtitlesDisabled: false,
+            streamBitrateCeiling: 12_000_000,
+            sourceAudioTracks: [audioTrack],
+            sourceSubtitleTracks: [pgsTrack, extTrack],
+            selectedSourceAudioTrackID: 1,
+            selectedSourceSubtitleTrackID: 2,
+            selectedQualityID: "12000000",
+            playbackTraceID: "F6906462"
+        ).applyingParentTraceID("7EF9D045")
+        let staleEngineOffState = MediaPlaybackRuntimeState(
+            normalizedPosition: nil,
+            positionSeconds: 45,
+            playbackRate: 1,
+            audioTrackOrdinal: 0,
+            subtitleTrackOrdinal: nil,
+            subtitlesDisabled: true,
+            subtitleSelectionKnown: true,
+            orientationMode: .landscape
+        )
+        let preparedWithSourceProtection = serverHLS12M.applyingSourceTrackRuntimePreferences(staleEngineOffState)
+        XCTAssertFalse(preparedWithSourceProtection.prefersSubtitlesDisabled)
+        XCTAssertEqual(preparedWithSourceProtection.selectedSourceSubtitleTrackID, 2)
+        XCTAssertEqual(preparedWithSourceProtection.parentPlaybackTraceID, "7EF9D045")
+        XCTAssertEqual(pgsRequest.committedSourceSubtitleTrackID(forRuntimeState: ksState), 2)
+
+        // Case 2: External SRT subtitle (externalURL != nil -> sourceSubtitleStreamIndex is nil, activeExternalSubtitleURL set).
+        let extMenuState = pgsRequest.runtimeStateForSourceChange(ksState, selectedAudioID: 1, selectedSubtitleID: 5)
+        XCTAssertFalse(extMenuState.subtitlesDisabled)
+        XCTAssertTrue(extMenuState.subtitleSelectionKnown)
+        XCTAssertEqual(extMenuState.activeExternalSubtitleURL, extURL)
+        XCTAssertEqual(pgsRequest.sourceSubtitleTrackID(forExternalURL: extURL), 5)
+        XCTAssertEqual(pgsRequest.committedSourceSubtitleTrackID(forRuntimeState: extMenuState), 5)
+
+        // Case 3: Explicit Off keeps subtitlesDisabled=true.
+        let offState = pgsRequest.runtimeStateForSourceChange(ksState, selectedAudioID: 1, selectedSubtitleID: nil)
+        XCTAssertTrue(offState.subtitlesDisabled)
+        XCTAssertTrue(offState.subtitleSelectionKnown)
+        XCTAssertNil(offState.sourceSubtitleStreamIndex)
+
+        // Case 5: In-session original -> auto coordination carries tracks & flips back to automatic adjustment.
+        var coordinator = PlaybackSourceChangeCoordinator()
+        let liveOriginal = PlaybackSourceChangeCoordinator.Live(
+            tracks: .init(audio: 1, subtitle: 2),
+            qualityID: "original"
+        )
+        let originalToAuto = coordinator.submit(.quality("auto", .init(audio: 1, subtitle: 2)), live: liveOriginal)
+        guard case .start(let autoSwitchAttempt) = originalToAuto else {
+            return XCTFail("Expected in-session original -> auto switch to start")
+        }
+        XCTAssertEqual(autoSwitchAttempt.target.qualityID, "auto")
+        XCTAssertEqual(autoSwitchAttempt.target.qualityTracks, .init(audio: 1, subtitle: 2))
+        XCTAssertTrue(PlaybackAdaptiveBitratePolicy.allowsAutomaticAdjustment(selectedQualityID: "auto"))
+        _ = coordinator.finish(autoSwitchAttempt.id, .committed, live: PlaybackSourceChangeCoordinator.Live(qualityID: "auto"))
+
+        // Case 6: Sub-1 MiB fragment followed by >1 MiB fragment clears bucket (does not pretend composite batch passed).
+        let store = PlaybackRecentThroughputStore()
+        let mixedTrace = "91C41C5C"
+        XCTAssertEqual(
+            store.recordHLSSegment(traceID: mixedTrace, bytes: 62_471, seconds: 0.330, backpressureSeconds: 0, now: 100),
+            .accumulated(segmentCount: 1, totalBytes: 62_471, totalActiveSeconds: 0.330)
+        )
+        // Next large segment bypasses bucket and clears it directly into recorded(...).
+        let directRecorded = store.recordHLSSegment(traceID: mixedTrace, bytes: 6_740_364, seconds: 0.63168, backpressureSeconds: 0, now: 105)
+        guard case .recorded = directRecorded else {
+            return XCTFail("Expected >1 MiB segment to record directly")
+        }
+        // Subsequent single small segment starts a fresh bucket at segmentCount=1 instead of reusing pre-clear state.
+        XCTAssertEqual(
+            store.recordHLSSegment(traceID: mixedTrace, bytes: 300_000, seconds: 0.25, backpressureSeconds: 0, now: 110),
+            .accumulated(segmentCount: 1, totalBytes: 300_000, totalActiveSeconds: 0.25)
+        )
+
+        // Case 7: KSPlayer clock throttling keeps sub-0.45s same-second ticks from flooding SwiftUI updates while playing.
+        let ksClock = GreenfieldPlaybackControls()
+        ksClock.isPlaying = true
+        ksClock.updateClock(10.0)
+        ksClock.updateClock(10.1)
+        XCTAssertEqual(ksClock.currentSeconds, 10.0, accuracy: 0.001)
+        ksClock.updateClock(11.0)
+        XCTAssertEqual(ksClock.currentSeconds, 11.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testRapidEpisodeSelectionReplacesPendingSwitchAndPreservesPreferencesWithoutOverwritingResume() {
+        var coordinator = PlaybackSourceChangeCoordinator()
+        let live = PlaybackSourceChangeCoordinator.Live(wantsPlayback: true)
+
+        guard case .start(let ep2Attempt) = coordinator.submit(.episode("ep-2"), live: live) else {
+            return XCTFail("Expected first episode selection to start")
+        }
+        XCTAssertEqual(ep2Attempt.target.item, .episode("ep-2"))
+        XCTAssertTrue(coordinator.holdsPlayback)
+        XCTAssertTrue(coordinator.isChangingItem)
+
+        // Rapid consecutive taps E4 -> E7 coalesce/replace E2 cleanly.
+        XCTAssertEqual(coordinator.submit(.episode("ep-4"), live: live), .replaces)
+        XCTAssertEqual(coordinator.submit(.episode("ep-7"), live: live), .replaces)
+        XCTAssertEqual(coordinator.submit(.episode("ep-7"), live: live), .coalesced)
+        XCTAssertFalse(coordinator.mayCommit(ep2Attempt.id, live: live))
+
+        // Finishing superseded E2 yields only the latest E7 attempt.
+        let completion = coordinator.finish(ep2Attempt.id, .abandoned, live: live)
+        XCTAssertEqual(completion.next?.target.item, .episode("ep-7"))
+
+        // Target episode request preserves rate/orientation without overwriting its own resume position,
+        // and carries normalized chapter markers.
+        let targetRequest = MediaPlaybackRequest(
+            url: URL(string: "https://media.example.test/ep7.mkv")!,
+            title: "Episode 7",
+            initialPosition: 0.42,
+            initialOrientationMode: .portrait,
+            initialPlaybackRate: 1.0,
+            totalDurationSeconds: 1800,
+            selectedQualityID: "12000000",
+            chapters: [
+                PlaybackChapter(title: "Opening", startSeconds: 0),
+                PlaybackChapter(title: "Climax", startSeconds: 1200)
+            ],
+            localResumeKey: "jellyfin:ep7"
+        )
+        let applied = targetRequest.applyingEpisodePreferences(
+            MediaPlaybackEpisodePreferences(
+                selectedQualityID: "12000000",
+                playbackRate: 1.5,
+                orientationMode: .landscape
+            )
+        )
+        XCTAssertEqual(applied.initialPosition, 0.42)
+        XCTAssertEqual(applied.localResumeKey, "jellyfin:ep7")
+        XCTAssertEqual(applied.initialPlaybackRate, 1.5)
+        XCTAssertEqual(applied.initialOrientationMode, .landscape)
+        XCTAssertEqual(applied.chapters.count, 2)
+        XCTAssertEqual(applied.chapters.first?.endSeconds, 1200)
+        XCTAssertEqual(applied.chapters.last?.endSeconds, 1800)
     }
 }
 
@@ -12142,6 +13816,92 @@ private final class ControlledIdentityProbe {
 
 /// Materializes fixture bytes before marking a range; the observer cannot stand
 /// in for a byte cache when testing successful preloading.
+#if canImport(KSPlayer)
+private final class RejectableKSSeekOptions: KSOptions {
+    private let io: RejectableKSSeekFixture
+
+    init(io: RejectableKSSeekFixture) {
+        self.io = io
+        super.init()
+    }
+
+    override func process(url: URL) -> AbstractAVIOContext? { io }
+}
+
+private final class RejectableKSSeekFixture: AbstractAVIOContext {
+    private let lock = NSLock()
+    private let wav: Data
+    private var cursor = 0
+    private var reject = false
+    private var rejected = 0
+
+    var rejectSeeks: Bool {
+        get { lock.withLock { reject } }
+        set { lock.withLock { reject = newValue } }
+    }
+
+    var rejectedSeekCount: Int { lock.withLock { rejected } }
+
+    init() {
+        let sampleRate: UInt32 = 16_000
+        let byteRate = sampleRate * 2
+        let pcmSize = byteRate * 180
+        var data = Data("RIFF".utf8)
+        func append<T: FixedWidthInteger>(_ integer: T) {
+            var value = integer.littleEndian
+            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+        }
+        append(pcmSize + 36)
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        append(UInt32(16))
+        append(UInt16(1)) // PCM
+        append(UInt16(1)) // Mono
+        append(sampleRate)
+        append(byteRate)
+        append(UInt16(2))
+        append(UInt16(16))
+        data.append(contentsOf: "data".utf8)
+        append(pcmSize)
+        data.append(Data(repeating: 0, count: Int(pcmSize)))
+        wav = data
+        super.init(bufferSize: 4_096)
+    }
+
+    override func fileSize() -> Int64 { Int64(wav.count) }
+
+    override func read(buffer: UnsafePointer<UInt8>?, size: Int32) -> Int32 {
+        guard let buffer else { return -1 }
+        return lock.withLock {
+            let count = min(Int(size), wav.count - cursor)
+            guard count > 0 else { return swift_AVERROR_EOF }
+            let output = UnsafeMutableBufferPointer(start: UnsafeMutablePointer(mutating: buffer), count: count)
+            wav.copyBytes(to: output, from: cursor..<(cursor + count))
+            cursor += count
+            return Int32(count)
+        }
+    }
+
+    override func seek(offset: Int64, whence: Int32) -> Int64 {
+        lock.withLock {
+            guard !reject else {
+                rejected += 1
+                return -1
+            }
+            let target: Int64
+            switch whence {
+            case SEEK_SET: target = offset
+            case SEEK_CUR: target = Int64(cursor) + offset
+            case SEEK_END: target = Int64(wav.count) + offset
+            default: return -1
+            }
+            guard target >= 0, target <= Int64(wav.count) else { return -1 }
+            cursor = Int(target)
+            return target
+        }
+    }
+}
+#endif
+
 private final class VerifiedMemoryPlaybackIOContext: PlaybackIOContext {
     let route: PlaybackRoute
     private let bytes: Data

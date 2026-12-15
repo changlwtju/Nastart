@@ -61,7 +61,15 @@ public struct DAVPath: Codable, Hashable, Sendable {
         }
         encodedSegments = result
     }
-    public var displayPath: String { encodedSegments.map { $0.removingPercentEncoding ?? $0 }.joined(separator: "/") }
+    var decodedSegments: [String] { encodedSegments.map { $0.removingPercentEncoding ?? $0 } }
+    public var displayPath: String { decodedSegments.joined(separator: "/") }
+
+    /// FTP and SMB names are literal single segments, including percent signs.
+    func appendingLiteralName(_ name: String) throws -> DAVPath {
+        guard !name.isEmpty else { throw NetworkMediaError.outsideRoot }
+        let child = try DAVPath(rawSegments: [name], decode: false)
+        return DAVPath(validated: encodedSegments + child.encodedSegments)
+    }
     public var name: String { encodedSegments.last?.removingPercentEncoding ?? "" }
     public var parent: DAVPath? { encodedSegments.isEmpty ? nil : DAVPath(validated: Array(encodedSegments.dropLast())) }
     public var key: String { encodedSegments.joined(separator: "/") }

@@ -213,6 +213,25 @@ public struct PlexMedia: Equatable, Hashable, Sendable {
     }
 }
 
+public struct PlexChapter: Equatable, Hashable, Sendable {
+    public let tag: String?
+    public let index: Int?
+    public let startTimeOffsetMs: Int?
+    public let endTimeOffsetMs: Int?
+
+    public init(
+        tag: String? = nil,
+        index: Int? = nil,
+        startTimeOffsetMs: Int? = nil,
+        endTimeOffsetMs: Int? = nil
+    ) {
+        self.tag = tag
+        self.index = index
+        self.startTimeOffsetMs = startTimeOffsetMs
+        self.endTimeOffsetMs = endTimeOffsetMs
+    }
+}
+
 public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
     public let ratingKey: String
     public let key: String
@@ -220,6 +239,8 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
     public let title: String
     public let parentTitle: String?
     public let grandparentTitle: String?
+    public let parentRatingKey: String?
+    public let grandparentRatingKey: String?
     public let index: Int?
     public let parentIndex: Int?
     public let year: Int?
@@ -232,8 +253,26 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
     public let lastViewedAt: Int?
     public let updatedAt: Int?
     public let media: [PlexMedia]
+    public let chapters: [PlexChapter]
 
     public var id: String { ratingKey }
+
+    public var playbackChapters: [PlaybackChapter] {
+        let totalDuration = durationMs.flatMap { $0 > 0 ? Double($0) / 1000 : nil }
+        let raw = chapters.compactMap { chapter -> PlaybackChapter? in
+            guard let startMs = chapter.startTimeOffsetMs, startMs >= 0 else { return nil }
+            let endSeconds = chapter.endTimeOffsetMs.flatMap { $0 > startMs ? Double($0) / 1000 : nil }
+            let fallbackTitle = chapter.index.map { "章节 \($0)" } ?? ""
+            return PlaybackChapter(
+                title: (chapter.tag?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? (chapter.tag ?? "")
+                    : fallbackTitle,
+                startSeconds: Double(startMs) / 1000,
+                endSeconds: endSeconds
+            )
+        }
+        return PlaybackChapterCatalogPolicy.normalize(raw, totalDuration: totalDuration)
+    }
 
     public init(
         ratingKey: String,
@@ -242,6 +281,8 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         title: String,
         parentTitle: String? = nil,
         grandparentTitle: String? = nil,
+        parentRatingKey: String? = nil,
+        grandparentRatingKey: String? = nil,
         index: Int? = nil,
         parentIndex: Int? = nil,
         year: Int? = nil,
@@ -253,7 +294,8 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         viewCount: Int? = nil,
         lastViewedAt: Int? = nil,
         updatedAt: Int? = nil,
-        media: [PlexMedia] = []
+        media: [PlexMedia] = [],
+        chapters: [PlexChapter] = []
     ) {
         self.ratingKey = ratingKey
         self.key = key
@@ -261,6 +303,8 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         self.title = title
         self.parentTitle = parentTitle
         self.grandparentTitle = grandparentTitle
+        self.parentRatingKey = parentRatingKey
+        self.grandparentRatingKey = grandparentRatingKey
         self.index = index
         self.parentIndex = parentIndex
         self.year = year
@@ -273,6 +317,7 @@ public struct PlexMediaItem: Identifiable, Equatable, Hashable, Sendable {
         self.lastViewedAt = lastViewedAt
         self.updatedAt = updatedAt
         self.media = media
+        self.chapters = chapters
     }
 
     public var isContainer: Bool {
@@ -648,7 +693,7 @@ public struct PlexClient: Sendable {
             clientIdentifier: clientIdentifier,
             username: username
         )
-        let data = try await sendRaw(path: [], session: tempSession)
+        let data = try await send(path: [], session: tempSession).data
         if let container = try? JSONDecoder().decode(PlexEnvelope.self, from: data).MediaContainer,
            let machineID = container.machineIdentifier, !machineID.isEmpty {
             if let expectedServerID, !expectedServerID.isEmpty, machineID != expectedServerID {
@@ -715,7 +760,7 @@ public struct PlexClient: Sendable {
     }
 
     public func children(_ session: PlexServerSession, ratingKey: String) async throws -> [PlexMediaItem] {
-        try await childrenPage(session, ratingKey: ratingKey, start: 0, size: 200).items
+        try await allItems(session, path: ["library", "metadata", ratingKey, "children"])
     }
 
     public func childrenPage(
@@ -737,11 +782,58 @@ public struct PlexClient: Sendable {
     }
 
     public func metadata(_ session: PlexServerSession, ratingKey: String) async throws -> PlexMediaItem {
-        let container = try await decodeContainer(path: ["library", "metadata", ratingKey], session: session)
+        let container = try await decodeContainer(
+            path: ["library", "metadata", ratingKey],
+            query: [URLQueryItem(name: "includeChapters", value: "1")],
+            session: session
+        )
         guard let first = container.Metadata?.first else {
             throw PlexClientError.invalidResponse
         }
         return first.asItem
+    }
+
+    public func showEpisodes(_ session: PlexServerSession, showRatingKey: String) async throws -> [PlexMediaItem] {
+        try await allItems(session, path: ["library", "metadata", showRatingKey, "allLeaves"])
+            .filter { $0.type.lowercased() == "episode" }
+    }
+
+    private func allItems(_ session: PlexServerSession, path: [String]) async throws -> [PlexMediaItem] {
+        let limit = 200
+        var result: [PlexMediaItem] = []
+        var seen = Set<String>()
+        var start = 0
+        while true {
+            let response = try await send(path: path, query: [
+                URLQueryItem(name: "X-Plex-Container-Start", value: String(start)),
+                URLQueryItem(name: "X-Plex-Container-Size", value: String(limit))
+            ], session: session)
+            let container = try Self.decodeContainer(response.data)
+            let offset = container.offset ?? response.plexContainerStart
+            let total = container.totalSize ?? response.plexContainerTotalSize
+            guard offset.map({ $0 == start }) ?? true else {
+                throw PlexClientError.invalidResponse
+            }
+            let page = container.Metadata ?? []
+            if page.isEmpty {
+                if let total, start < total { throw PlexClientError.invalidResponse }
+                return result
+            }
+
+            let newItems = page.filter { seen.insert($0.ratingKey).inserted }
+            if newItems.isEmpty {
+                // Some older servers ignore pagination and return an identical list.
+                if offset != nil || total != nil { throw PlexClientError.invalidResponse }
+                return result
+            }
+            result.append(contentsOf: newItems.map(\.asItem))
+            start += page.count
+            if let total {
+                if start >= total { return result }
+            } else if offset == nil, page.count != limit {
+                return result
+            }
+        }
     }
 
     public func search(_ session: PlexServerSession, query: String) async throws -> [PlexMediaItem] {
@@ -929,7 +1021,7 @@ public struct PlexClient: Sendable {
         return url
     }
 
-    private func sendRaw(path: [String], query: [URLQueryItem] = [], session: PlexServerSession) async throws -> Data {
+    private func send(path: [String], query: [URLQueryItem] = [], session: PlexServerSession) async throws -> PublicMediaServiceResponse {
         guard MediaServiceEndpoint.matches(endpoint, session.endpoint) else {
             throw PlexClientError.invalidAddress
         }
@@ -947,7 +1039,7 @@ public struct PlexClient: Sendable {
         guard (200..<300).contains(response.statusCode) else {
             throw PlexClientError.httpStatus(response.statusCode)
         }
-        return response.data
+        return response
     }
 
     private func decodeContainer(
@@ -955,7 +1047,10 @@ public struct PlexClient: Sendable {
         query: [URLQueryItem] = [],
         session: PlexServerSession
     ) async throws -> PlexMediaContainerWire {
-        let data = try await sendRaw(path: path, query: query, session: session)
+        try Self.decodeContainer(await send(path: path, query: query, session: session).data)
+    }
+
+    private static func decodeContainer(_ data: Data) throws -> PlexMediaContainerWire {
         do {
             return try JSONDecoder().decode(PlexEnvelope.self, from: data).MediaContainer
         } catch {
@@ -1001,6 +1096,7 @@ private struct PlexMediaContainerWire: Decodable {
     let machineIdentifier: String?
     let friendlyName: String?
     let totalSize: Int?
+    let offset: Int?
     let Directory: [PlexDirectoryWire]?
     let Metadata: [PlexMetadataWire]?
 }
@@ -1018,6 +1114,8 @@ private struct PlexMetadataWire: Decodable {
     let title: String
     let parentTitle: String?
     let grandparentTitle: String?
+    let parentRatingKey: String?
+    let grandparentRatingKey: String?
     let index: Int?
     let parentIndex: Int?
     let year: Int?
@@ -1030,6 +1128,7 @@ private struct PlexMetadataWire: Decodable {
     let lastViewedAt: Int?
     let updatedAt: Int?
     let Media: [PlexMediaWire]?
+    let Chapter: [PlexChapterWire]?
 
     var asItem: PlexMediaItem {
         PlexMediaItem(
@@ -1039,6 +1138,8 @@ private struct PlexMetadataWire: Decodable {
             title: title,
             parentTitle: parentTitle,
             grandparentTitle: grandparentTitle,
+            parentRatingKey: parentRatingKey,
+            grandparentRatingKey: grandparentRatingKey,
             index: index,
             parentIndex: parentIndex,
             year: year,
@@ -1050,7 +1151,24 @@ private struct PlexMetadataWire: Decodable {
             viewCount: viewCount,
             lastViewedAt: lastViewedAt,
             updatedAt: updatedAt,
-            media: (Media ?? []).map(\.asMedia)
+            media: (Media ?? []).map(\.asMedia),
+            chapters: (Chapter ?? []).map(\.asChapter)
+        )
+    }
+}
+
+private struct PlexChapterWire: Decodable {
+    let tag: String?
+    let index: Int?
+    let startTimeOffset: Int?
+    let endTimeOffset: Int?
+
+    var asChapter: PlexChapter {
+        PlexChapter(
+            tag: tag,
+            index: index,
+            startTimeOffsetMs: startTimeOffset,
+            endTimeOffsetMs: endTimeOffset
         )
     }
 }

@@ -274,6 +274,197 @@ final class MediaPlaybackQueueTests: XCTestCase {
         XCTAssertEqual(queue.playbackOrder[idx + 1].id, extra.id)
     }
 
+    func testDuplicateQueueInstancesAndThreeByTwoRepeatShuffleMatrix() {
+        let sameURL = URL(fileURLWithPath: "/fixture/nocturne.flac")
+        let dupA = MediaPlaybackRequest(url: sameURL, title: "nocturne.flac", sourceTrackID: "song-1")
+        let other = MediaPlaybackRequest(url: URL(fileURLWithPath: "/fixture/qilixiang.flac"), title: "qilixiang.flac", sourceTrackID: "song-2")
+        let dupB = MediaPlaybackRequest(url: sameURL, title: "nocturne.flac", sourceTrackID: "song-1")
+        XCTAssertNotEqual(dupA.id, dupB.id)
+
+        var queue = MediaPlaybackQueue(requests: [dupA, other], startingIndex: 0)
+        queue.append([dupB])
+        XCTAssertEqual(queue.count, 3)
+        XCTAssertEqual(queue.playbackOrder.map(\.id), [dupA.id, other.id, dupB.id])
+
+        // Select the second occurrence of the exact same song and verify identity isolation.
+        XCTAssertEqual(queue.select(id: dupB.id)?.id, dupB.id)
+        XCTAssertEqual(queue.currentIndex, 2)
+        XCTAssertEqual(queue.current?.id, dupB.id)
+
+        // Removing the first instance must leave the second instance selected and playing cleanly.
+        let removal = queue.remove(id: dupA.id)
+        if case .unchanged = removal {} else {
+            XCTFail("Expected .unchanged when removing non-current duplicate instance")
+        }
+        XCTAssertEqual(queue.count, 2)
+        XCTAssertEqual(queue.current?.id, dupB.id)
+        XCTAssertEqual(queue.currentIndex, 1)
+
+        // Orthogonal 3x2 RepeatMode x Shuffle matrix over a queue containing duplicate instances.
+        let dupC = MediaPlaybackRequest(url: sameURL, title: "nocturne.flac", sourceTrackID: "song-1")
+        queue.insertNext([dupC])
+        XCTAssertEqual(queue.select(id: other.id)?.id, other.id)
+        for shuffle in [false, true] {
+            queue.setShuffleEnabled(shuffle)
+            if shuffle {
+                XCTAssertEqual(queue.playbackOrder.count, 3)
+                XCTAssertEqual(queue.playbackOrder.first?.id, other.id)
+            } else {
+                XCTAssertEqual(queue.playbackOrder.map(\.id), [other.id, dupB.id, dupC.id])
+            }
+            for repeatMode in [RepeatMode.off, .all, .one] {
+                queue.repeatMode = repeatMode
+                let startID = queue.current?.id
+                if repeatMode == .one {
+                    XCTAssertEqual(queue.advance(afterPlaybackEnded: true)?.id, startID)
+                }
+                let second = queue.advance(afterPlaybackEnded: false)
+                XCTAssertNotNil(second)
+                let third = queue.advance(afterPlaybackEnded: false)
+                XCTAssertNotNil(third)
+                switch repeatMode {
+                case .off, .one:
+                    XCTAssertNil(queue.advance(afterPlaybackEnded: false))
+                case .all:
+                    XCTAssertEqual(queue.advance(afterPlaybackEnded: false)?.id, startID)
+                }
+                XCTAssertEqual(queue.select(id: startID!)?.id, startID)
+            }
+        }
+        queue.setShuffleEnabled(false)
+        XCTAssertEqual(queue.playbackOrder.map(\.id), [other.id, dupB.id, dupC.id])
+    }
+
+    func testAudioLibraryQueueBuilderExpandsSingleAndMultiTrackAlbumsWithoutBreakingPlaylists() {
+        let l1 = request("A-晴天.mp3")
+        let l2 = request("B-夜曲.mp3")
+        let single = request("C-以父之名.mp3")
+        let l4 = request("D-七里香.mp3")
+        let library = [l1, l2, single, l4]
+
+        // 1. Single-track album expands with surrounding library tracks so Prev & Next both work.
+        let singleExpanded = AudioLibraryQueueBuilder.build(
+            selected: single,
+            contextItems: [single],
+            libraryItems: library,
+            scope: .library,
+            keepCollectionScoped: false,
+            key: { $0.title },
+            title: { $0.title }
+        )
+        XCTAssertEqual(singleExpanded.items.map(\.title), [l1.title, l2.title, single.title, l4.title])
+        XCTAssertEqual(singleExpanded.startingIndex, 2)
+        let singleQueue = MediaPlaybackQueue(requests: singleExpanded.items, startingIndex: singleExpanded.startingIndex)
+        XCTAssertTrue(singleQueue.canGoPrevious)
+        XCTAssertTrue(singleQueue.canGoNext)
+
+        // 2. Multi-track album not present in initial library page inserts alphabetically while keeping album tracks contiguous.
+        let m1 = request("M1-花海.flac")
+        let m2 = request("M2-兰亭序.flac")
+        let unindexedAlbum = AudioLibraryQueueBuilder.build(
+            selected: m1,
+            contextItems: [m1, m2],
+            libraryItems: library,
+            scope: .library,
+            keepCollectionScoped: false,
+            key: { $0.title },
+            title: { $0.title }
+        )
+        XCTAssertEqual(
+            unindexedAlbum.items.map(\.title),
+            [l1.title, l2.title, single.title, l4.title, m1.title, m2.title]
+        )
+        XCTAssertEqual(unindexedAlbum.startingIndex, 4)
+
+        // 3. Collection scope or explicit playlist/folder scope does not inject unrelated library tracks.
+        let collectionOnly = AudioLibraryQueueBuilder.build(
+            selected: single,
+            contextItems: [single],
+            libraryItems: library,
+            scope: .collection,
+            keepCollectionScoped: false,
+            key: { $0.title },
+            title: { $0.title }
+        )
+        XCTAssertEqual(collectionOnly.items.map(\.title), [single.title])
+        XCTAssertEqual(collectionOnly.startingIndex, 0)
+
+        let playlistScoped = AudioLibraryQueueBuilder.build(
+            selected: single,
+            contextItems: [single],
+            libraryItems: library,
+            scope: .library,
+            keepCollectionScoped: true,
+            key: { $0.title },
+            title: { $0.title }
+        )
+        XCTAssertEqual(playlistScoped.items.map(\.title), [single.title])
+    }
+
+    func testAudioSeekCoordinatorOptimisticWindowAndLatencyMeasurement() {
+        var coordinator = AudioSeekCoordinator()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        _ = coordinator.beginSeek(targetSeconds: 42.0, origin: "lyric", holdDuration: 1.5, now: t0)
+        // Stale engine callback still near 10s must not snap UI clock backward before deadline.
+        let held = coordinator.resolveClock(engineClock: 10.2, toleranceSeconds: 1.75, now: t0.addingTimeInterval(0.18))
+        XCTAssertEqual(held.displaySeconds, 42.0, accuracy: 0.001)
+        XCTAssertNil(held.settled)
+
+        // Once engine catches up within tolerance, lock releases and settled latency is recorded.
+        let settled = coordinator.resolveClock(engineClock: 41.8, toleranceSeconds: 1.75, now: t0.addingTimeInterval(0.32))
+        XCTAssertEqual(settled.displaySeconds, 41.8, accuracy: 0.001)
+        XCTAssertEqual(settled.settled?.origin, "lyric")
+        XCTAssertEqual(settled.settled?.latencyMs, 320)
+        XCTAssertEqual(coordinator.lastSettledLatencyMs, 320)
+
+        // After deadline expires with unresponsive engine, optimistic lock clears gracefully.
+        let t1 = Date(timeIntervalSince1970: 2_000)
+        _ = coordinator.beginSeek(targetSeconds: 90.0, origin: "slider", holdDuration: 0.5, now: t1)
+        let expired = coordinator.resolveClock(engineClock: 25.0, toleranceSeconds: 1.75, now: t1.addingTimeInterval(0.6))
+        XCTAssertEqual(expired.displaySeconds, 25.0, accuracy: 0.001)
+        XCTAssertNil(expired.settled)
+        XCTAssertNil(coordinator.optimisticSeconds)
+
+        // Adaptive hold window gives remote LAN/public HTTP Range seeks longer protection against snapback.
+        XCTAssertEqual(AudioSeekCoordinator.recommendedHoldDuration(isLocalFile: true, isPrivateNetwork: true), 1.5, accuracy: 0.01)
+        XCTAssertEqual(AudioSeekCoordinator.recommendedHoldDuration(isLocalFile: false, isPrivateNetwork: true), 2.5, accuracy: 0.01)
+        XCTAssertEqual(AudioSeekCoordinator.recommendedHoldDuration(isLocalFile: false, isPrivateNetwork: false), 4.0, accuracy: 0.01)
+        let publicHold = AudioSeekCoordinator.recommendedHoldDuration(isLocalFile: false, isPrivateNetwork: false)
+        _ = coordinator.beginSeek(targetSeconds: 120.0, origin: "slider", holdDuration: publicHold, now: t1)
+        let stillHeld = coordinator.resolveClock(engineClock: 5.0, toleranceSeconds: 1.75, now: t1.addingTimeInterval(2.2))
+        XCTAssertEqual(stillHeld.displaySeconds, 120.0, accuracy: 0.001)
+    }
+
+    func testAudioStreamFormatEvidenceSeparatesRequestedPolicyHTTPProbeAndDecodedTrack() {
+        // Policy alone without decoder bitrate must never invent "320 kbps".
+        let unmeasured = AudioStreamFormatEvidence.summary(
+            requestedExtension: "mp3",
+            requestedPolicyNote: "320k 策略",
+            metadataSampleRateHz: nil,
+            httpProbe: AudioHTTPProbeSummary(statusCode: 206, mimeType: "audio/mpeg", contentLength: "2", contentRange: "bytes 0-1/9040000"),
+            decodedTrack: AudioDecodedTrackSnapshot(codecFourCC: 0x6167706d, sampleRateHz: 44_100, channels: 2, bitrateBps: 0)
+        )
+        XCTAssertEqual(unmeasured[0], "请求 MP3 (320k 策略)")
+        XCTAssertEqual(unmeasured[1], "实测解码 mpga / 44.1 kHz / 2 ch")
+        XCTAssertEqual(unmeasured[2], "HTTP 206 audio/mpeg")
+        XCTAssertFalse(unmeasured.joined(separator: " ").contains("kbps"))
+
+        // Measured bitrate from decoder renders separately alongside HTTP response & request policy.
+        let measured = AudioStreamFormatEvidence.summary(
+            requestedExtension: "mp3",
+            requestedPolicyNote: "320k 策略",
+            metadataSampleRateHz: 44_100,
+            httpProbe: AudioHTTPProbeSummary(statusCode: 206, mimeType: "audio/mpeg", contentLength: "2", contentRange: "bytes 0-1/9040000"),
+            decodedTrack: AudioDecodedTrackSnapshot(codecFourCC: 0x6167706d, sampleRateHz: 44_100, channels: 2, bitrateBps: 320_000)
+        )
+        XCTAssertEqual(measured, [
+            "请求 MP3 (320k 策略)",
+            "实测解码 mpga / 44.1 kHz / 2 ch / 320 kbps",
+            "HTTP 206 audio/mpeg"
+        ])
+    }
+
     private func request(_ name: String) -> MediaPlaybackRequest {
         MediaPlaybackRequest(url: URL(fileURLWithPath: "/fixture/" + name), title: name)
     }

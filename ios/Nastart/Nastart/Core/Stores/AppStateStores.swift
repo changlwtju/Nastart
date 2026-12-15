@@ -29,6 +29,18 @@ enum DSMURLBuilder {
     }
 }
 
+struct TLSPinDiagnosticsContext: Sendable {
+    let stage: String
+    let requestID: String?
+    let targetURL: URL?
+
+    init(stage: String, requestID: String? = nil, targetURL: URL? = nil) {
+        self.stage = stage
+        self.requestID = requestID
+        self.targetURL = targetURL
+    }
+}
+
 final class CertificatePinStore: @unchecked Sendable {
     static let shared = CertificatePinStore()
 
@@ -45,7 +57,8 @@ final class CertificatePinStore: @unchecked Sendable {
 
     func credential(
         for challenge: URLAuthenticationChallenge,
-        expectedHost: String?
+        expectedHost: String?,
+        context: TLSPinDiagnosticsContext? = nil
     ) -> URLCredential? {
         guard
             challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
@@ -60,12 +73,14 @@ final class CertificatePinStore: @unchecked Sendable {
         let certificateData = SecCertificateCopyData(leafCertificate) as Data
         let systemTrusted = SecTrustEvaluateWithError(trust, nil)
         guard acceptPresentedCertificate(certificateData, host: challenge.protectionSpace.host,
-                                         port: challenge.protectionSpace.port, systemTrusted: systemTrusted)
+                                         port: challenge.protectionSpace.port, systemTrusted: systemTrusted,
+                                         context: context)
         else { return nil }
         return URLCredential(trust: trust)
     }
 
-    func acceptPresentedCertificate(_ data: Data, host: String, port: Int, systemTrusted: Bool) -> Bool {
+    func acceptPresentedCertificate(_ data: Data, host: String, port: Int, systemTrusted: Bool,
+                                    context: TLSPinDiagnosticsContext? = nil) -> Bool {
         let fingerprint = Self.fingerprint(data)
         let key = "\(host.lowercased()):\(port)"
         lock.lock()
@@ -73,11 +88,25 @@ final class CertificatePinStore: @unchecked Sendable {
         guard var pins = loadPins() else { return false }
         if let storedFingerprint = pins[key], storedFingerprint != fingerprint {
             untrustedTargets.insert(key)
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = host.lowercased()
+            components.port = port > 0 ? port : nil
+            let redactedTarget = (context?.targetURL ?? components.url)
+                .map(DiagnosticLogStore.redactedURL) ?? "<redacted-host>:\(port)"
+            var details: [String: String] = [
+                "target": redactedTarget,
+                "stage": context?.stage ?? "unspecified",
+                "requestID": context?.requestID ?? "-",
+                "systemTrusted": systemTrusted ? "yes" : "no",
+                "storedPinPrefix": String(storedFingerprint.prefix(8)),
+                "presentedPinPrefix": String(fingerprint.prefix(8))
+            ]
             DiagnosticLogStore.shared.record(
                 .warning,
                 categoryKey: "diagnostics.category.connection",
                 messageKey: "diagnostics.certificate.pin_mismatch",
-                details: ["target": key]
+                details: details
             )
             return false
         }
@@ -564,9 +593,10 @@ struct DSMSession {
             details: authenticationObservationFields.merging(["authenticationStage": stage.rawValue]) { _, new in new })
     }
 
-    func replacingConnection(endpoints: DSMConnectionEndpoints,
+    func replacingConnection(baseURL: URL? = nil,
+                             endpoints: DSMConnectionEndpoints,
                              actualRoute: DSMConnectionRoute? = nil) -> DSMSession {
-        DSMSession(baseURL: baseURL, sid: sid, fileStationSID: fileStationSID,
+        DSMSession(baseURL: baseURL ?? self.baseURL, sid: sid, fileStationSID: fileStationSID,
             account: account, allowsSelfSignedCertificates: allowsSelfSignedCertificates,
             deviceID: deviceID, endpoints: endpoints, actualRoute: actualRoute ?? self.actualRoute,
             authenticationGeneration: authenticationGeneration, fileStationGeneration: fileStationGeneration)
@@ -1157,14 +1187,80 @@ final class AppDataStore: ObservableObject {
     }
 
     #if DEBUG
+    var suppliesOfflineFolderListings: Bool { isOfflineFixture }
+
     @MainActor
     static func offlineFixture(
         defaults: UserDefaults,
+        provider: AppDataProviding = MockAppDataProvider(),
         cancelReminder: @escaping @MainActor (TaskItem) -> Void = { _ in },
         cloudSyncStore: CloudSyncStore? = nil
     ) -> AppDataStore {
-        AppDataStore(provider: MockAppDataProvider(), defaults: defaults, isOfflineFixture: true,
+        AppDataStore(provider: provider, defaults: defaults, isOfflineFixture: true,
                      cancelTaskReminder: cancelReminder, cloudSyncStore: cloudSyncStore)
+    }
+
+    @MainActor
+    func setTestingConnectionRecoveryFailed() {
+        connectionRecoveryState = .failed
+        cachedDSMSnapshotSavedAt = Date()
+    }
+
+    @MainActor
+    func setTestingP1Layout(includesImageDigest: Bool, emptyServices: Bool) {
+        guard isOfflineFixture else { return }
+        isDSMReachable = true
+        if emptyServices { services = [] }
+        // Place the same known container in the middle of a scrollable list.
+        func sample(_ index: Int) -> DockerContainer {
+            let showsDigest = includesImageDigest && index == 16
+            let name = showsDigest ? "fixture-container-16-observability-gateway-replica" : "fixture-container-\(index)"
+            let digest = showsDigest ? "@sha256:" + String(repeating: "0123456789abcdef", count: 4) : ""
+            return DockerContainer(id: UUID(), name: name,
+                image: "example.invalid/layout/worker:stable" + digest, status: .online,
+                cpu: 0.03, memoryText: "138 MB", memoryBytes: 144_703_488,
+                memoryPercent: 0.017, ports: [])
+        }
+        containers = (1...16).map(sample) + containers + (17...34).map(sample)
+    }
+
+    @MainActor
+    func setTestingP1Tasks(empty: Bool) {
+        guard isOfflineFixture else { return }
+        guard !empty else {
+            tasks = []
+            completedTasks = []
+            return
+        }
+        let names = ["Home Assistant", "Node-RED", "Immich", "Jellyseerr"]
+        let fixtures = names.map { name in
+            LaunchpadService(id: UUID(), name: name, iconText: "S", category: .tools,
+                status: .offline, subtitle: "", detail: "", isMedia: false, cpu: nil, memoryText: nil)
+        }
+        services += fixtures
+        let observed = Date().addingTimeInterval(-48 * 3600)
+        let issues = fixtures.map {
+            TaskAutoInput.ServiceHealthIssue(key: $0.launchpadVisibilityKey, name: $0.name, isOffline: true)
+        }
+        let records = TaskAutoDetectionEngine.reconcile(
+            input: TaskAutoInput(serviceIssues: issues),
+            existingPending: [], existingCompleted: [], deletedIDs: [], now: observed
+        ).pending
+        tasks = records.map(TaskItem.init(autoSnapshot:)) + [
+            TaskItem(id: UUID(), title: "自建事项：核对备份", subtitle: "保留我的备注",
+                symbol: "archivebox", isUrgent: false)
+        ]
+        completedTasks = records.map { record in
+            var archived = record
+            archived.completedAt = observed.addingTimeInterval(3600)
+            return TaskItem(autoSnapshot: archived)
+        }
+    }
+
+    @MainActor
+    func setTestingHealthyServices() {
+        guard isOfflineFixture else { return }
+        services = services.map { $0.replacing(status: .online) }
     }
 
     @MainActor
@@ -1832,7 +1928,9 @@ final class AppDataStore: ObservableObject {
             return nil
         }
         let pruned = Self.sessionByClearingStaleLANIfNeeded(currentSession)
-        guard pruned.endpoints != currentSession.endpoints else { return currentSession }
+        guard pruned.baseURL != currentSession.baseURL
+                || pruned.endpoints != currentSession.endpoints
+                || pruned.actualRoute != currentSession.actualRoute else { return currentSession }
         connectionStore.updateDSMSession(pruned)
         if let currentSource = activeDataSource as? DSMNASDataSource,
            currentSource.session.authenticationGeneration == pruned.authenticationGeneration {
@@ -2331,12 +2429,22 @@ final class AppDataStore: ObservableObject {
     }
 
     private static func sessionByClearingStaleLANIfNeeded(_ session: DSMSession) -> DSMSession {
-        guard !NetworkHostClassifier.isPrivate(session.baseURL.host),
-              session.endpoints.lanAddress != nil
+        let clearedEndpoints = session.endpoints.removingLANAddress()
+        if !NetworkHostClassifier.isPrivate(session.baseURL.host) {
+            guard session.endpoints.lanAddress != nil else { return session }
+            return session.replacingConnection(endpoints: clearedEndpoints)
+        }
+        guard let externalURL = [session.endpoints.primaryDomain, session.endpoints.publicAddress]
+            .compactMap({ $0 })
+            .first(where: { !NetworkHostClassifier.isPrivate($0.host) })
         else {
             return session
         }
-        return session.replacingConnection(endpoints: session.endpoints.removingLANAddress())
+        return session.replacingConnection(
+            baseURL: externalURL,
+            endpoints: clearedEndpoints,
+            actualRoute: DSMConnectionRouteResolver.route(for: externalURL, endpoints: clearedEndpoints)
+        )
     }
 
     private static func session(
@@ -2479,7 +2587,33 @@ final class AppDataStore: ObservableObject {
             ? "/"
             : path
         if isOfflineFixture {
-            return DSMFolderListing(items: localChildren(for: normalizedPath, in: files), isTruncated: false)
+            if ProcessInfo.processInfo.arguments.contains("--offline-ui-files-error")
+                || (forceRefresh && ProcessInfo.processInfo.arguments.contains("--offline-ui-files-error-on-refresh")) {
+                throw DSMClientError.apiFailed(code: 407)
+            }
+            var items = normalizedPath == "/" ? files : localChildren(for: normalizedPath, in: files)
+            if ProcessInfo.processInfo.arguments.contains("--offline-ui-long-files"),
+               normalizedPath == "/volume1/Backup" || normalizedPath.hasSuffix("/Backup") {
+                let extraFiles: [FileItem] = (1...22).map { index in
+                    let label = index == 18
+                        ? "Long Filename Media Archive 18 Very Long Title For Accessibility Wrapping Verification.mkv"
+                        : (index == 19 ? "Target File 19 Focus Anchor.txt"
+                           : (index == 20 ? "Target File 20 Adjacent Fallback.txt" : String(format: "Document %02d.txt", index)))
+                    let path = "\(normalizedPath)/\(label)"
+                    return FileItem(
+                        id: UUID(),
+                        name: label,
+                        subtitle: index == 18 ? "Video · 4K" : "Text",
+                        path: path,
+                        kind: index == 18 ? .video : .text,
+                        sizeText: index == 18 ? "18.4 GB" : "\(index * 12) KB",
+                        children: []
+                    )
+                }
+                let dropTarget = forceRefresh && ProcessInfo.processInfo.arguments.contains("--offline-ui-vanish-target")
+                items = items + extraFiles.filter { !dropTarget || $0.name != "Target File 19 Focus Anchor.txt" }
+            }
+            return DSMFolderListing(items: items, isTruncated: false)
         }
         if !forceRefresh, let cachedListing = folderCache.freshListing(for: normalizedPath) {
             DiagnosticLogStore.shared.record(
@@ -3400,11 +3534,8 @@ enum PlusStatus {
 }
 
 enum PlusFeature: String {
-    case unlimitedCards
-    case multipleDevices
     case iCloudSync
     case advancedThemes
-    case moreReminders
 }
 
 enum LaunchpadTheme: String, CaseIterable, Identifiable, Hashable {
@@ -3441,7 +3572,12 @@ enum LaunchpadTheme: String, CaseIterable, Identifiable, Hashable {
     }
 
     var isPremium: Bool {
-        self != .cleanGrid
+        self == .glassDeck
+    }
+
+    func resolved(canUsePremiumThemes: Bool) -> LaunchpadTheme {
+        if isPremium && !canUsePremiumThemes { return .cleanGrid }
+        return self
     }
 }
 
@@ -3810,9 +3946,13 @@ final class EntitlementStore: ObservableObject {
         }
     }
 
+    func effectiveLaunchpadTheme(_ stored: LaunchpadTheme) -> LaunchpadTheme {
+        stored.resolved(canUsePremiumThemes: canUse(.advancedThemes))
+    }
+
     func canUse(_ feature: PlusFeature) -> Bool {
         switch feature {
-        case .unlimitedCards, .multipleDevices, .iCloudSync, .advancedThemes, .moreReminders:
+        case .iCloudSync, .advancedThemes:
             return hasPlus
         }
     }

@@ -3,8 +3,98 @@ import CloudKit
 import Get
 import Security
 import SwiftUI
+import UIKit
 @testable import NetworkMedia
 @testable import Nastart
+
+final class NetworkLibraryScanFailureTests: XCTestCase {
+    @MainActor func testAnotherLibrariesFailureKeepsTheOriginalWebDAVRecoveryAction() throws {
+        let scope = try WebDAVScope(address: "http://127.0.0.1:1/")
+        let movies = NetworkStorageConnection(name: "Movies", scope: scope)
+        let series = NetworkStorageConnection(name: "Series", scope: scope)
+        let movieLibrary = NetworkLibrary(name: "Movies", scope: scope, root: try DAVPath("Movies"), connectionID: movies.id)
+        let seriesLibrary = NetworkLibrary(name: "Series", scope: scope, root: try DAVPath("Series"), connectionID: series.id)
+        let model = NetworkLibrariesModel(offlineLibraries: [movieLibrary, seriesLibrary], connections: [movies, series])
+
+        model.recordScanFailure(NetworkMediaError.http(401), for: movieLibrary)
+        model.recordScanFailure(NetworkMediaError.http(403), for: seriesLibrary)
+
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movieLibrary)?.id, movies.id)
+        XCTAssertNil(model.webDAVCredentialRecovery(for: seriesLibrary))
+
+        model.recordScanFailure(NetworkMediaError.http(401), for: seriesLibrary)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movieLibrary)?.id, movies.id)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: seriesLibrary)?.id, series.id)
+    }
+
+    @MainActor func testCancelledRefreshKeepsItsFailureAndSuccessfulRefreshClearsOnlyItsOwn() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NetworkLibraryStore(directory: directory)
+        let scope = try WebDAVScope(address: "http://127.0.0.1:1/")
+        let connection = NetworkStorageConnection(name: "Movies", scope: scope)
+        let movies = NetworkLibrary(name: "Movies", scope: scope, root: try DAVPath("Movies"), connectionID: connection.id)
+        var series = NetworkLibrary(name: "Series", scope: scope, root: try DAVPath("Series"), fileStationAccount: "fixture")
+        let original = RemoteMediaEntry(path: try series.root.appendingLiteralName("Original.mkv"), isDirectory: false, size: 10)
+        let replacement = RemoteMediaEntry(path: try series.root.appendingLiteralName("Replacement.mkv"), isDirectory: false, size: 20)
+        series.files = [original]
+        try await store.addConnection(connection, library: movies)
+        try await store.add(series)
+
+        let source = ScanSource(entry: replacement)
+        let model = NetworkLibrariesModel(tmdbDefaults: nil, store: store)
+        model.nas = NetworkNASContext(name: "Fixture", address: series.address, account: "fixture") { source }
+        await model.refresh()
+        model.recordScanFailure(NetworkMediaError.http(401), for: movies)
+        model.recordScanFailure(NetworkMediaError.http(403), for: series)
+        let originalFailure = try XCTUnwrap(model.scanFailure(for: series.id)?.message)
+
+        model.scan(series)
+        defer { model.cancel() }
+        try await waitForScanState { await source.started }
+        XCTAssertEqual(model.latestScanFailure?.libraryID, movies.id)
+        model.cancel()
+        try await waitForScanState { !model.canCancelScan }
+
+        XCTAssertEqual(model.scanFailure(for: series.id)?.message, originalFailure)
+        XCTAssertEqual(model.libraries.first { $0.id == series.id }?.files, [original])
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movies)?.id, connection.id)
+
+        await source.allowListing()
+        model.scan(series)
+        try await waitForScanState { !model.canCancelScan }
+
+        XCTAssertNil(model.scanFailure(for: series.id))
+        XCTAssertEqual(model.libraries.first { $0.id == series.id }?.files.map(\.path), [replacement.path])
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movies)?.id, connection.id)
+    }
+
+    @MainActor private func waitForScanState(_ ready: @MainActor () async -> Bool) async throws {
+        for _ in 0..<300 {
+            if await ready() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw ScanWaitFailure.timeout
+    }
+
+    private enum ScanWaitFailure: Error { case timeout }
+
+    private actor ScanSource: ReadOnlyDirectorySource {
+        let entry: RemoteMediaEntry
+        private(set) var started = false
+        private var ready = false
+
+        init(entry: RemoteMediaEntry) { self.entry = entry }
+
+        func allowListing() { ready = true }
+
+        func list(_ directory: DAVPath) async throws -> [RemoteMediaEntry] {
+            started = true
+            if !ready { try await Task.sleep(nanoseconds: 60_000_000_000) }
+            return [entry]
+        }
+    }
+}
 
 final class HostedTMDBCredentialVaultTests: XCTestCase {
     func testLiveKeychainSaveReplaceAndRemove() throws {
@@ -134,14 +224,23 @@ final class LaunchpadAgentHealthTests: XCTestCase {
     }
 
     @MainActor
-    func testNilSnapshotRendersNoRow() {
+    func testOnlyStaleAndFailedSnapshotsRenderRows() {
         let empty = UIHostingController(rootView: LaunchpadAgentHealthRow(health: nil, repair: {}))
         let connected = UIHostingController(rootView: LaunchpadAgentHealthRow(
             health: Self.healthySnapshot(seenAt: Date()), repair: {}
         ))
+        let stale = UIHostingController(rootView: LaunchpadAgentHealthRow(
+            health: Self.healthySnapshot(seenAt: Date().addingTimeInterval(-AgentHealthSnapshot.staleInterval - 1)),
+            repair: {}
+        ))
+        let failed = UIHostingController(rootView: LaunchpadAgentHealthRow(
+            health: Self.failedSnapshot(.unauthorized), repair: {}
+        ))
         let proposedSize = CGSize(width: 360, height: 640)
         XCTAssertEqual(empty.sizeThatFits(in: proposedSize).height, 0)
-        XCTAssertGreaterThan(connected.sizeThatFits(in: proposedSize).height, 0)
+        XCTAssertEqual(connected.sizeThatFits(in: proposedSize).height, 0)
+        XCTAssertGreaterThan(stale.sizeThatFits(in: proposedSize).height, 0)
+        XCTAssertGreaterThan(failed.sizeThatFits(in: proposedSize).height, 0)
     }
 
     func testCandidateURLsAddVerifiedPrivateLANFallbackForHTTPOnly() {
@@ -2245,10 +2344,13 @@ final class NonPlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(DSMClient.unverifiedFallbackEndpoint(for: jellyfin, candidates: jellyfinCandidates)?.host, "192.168.1.20")
     }
 
-    func testReadableWidthAdaptsToWidePadViewports() {
-        XCTAssertEqual(NastartReadableWidth.readableWidth(for: 820), 788, accuracy: 0.1)
-        XCTAssertGreaterThan(NastartReadableWidth.readableWidth(for: 1180), 1000)
-        XCTAssertEqual(NastartReadableWidth.readableWidth(for: 1366), 1080, accuracy: 0.1)
+    func testInformationPageWidthUsesAvailableViewportAndCapsWideWindows() {
+        XCTAssertEqual(MediaInformationPageLayout.margin(for: 390), 16)
+        XCTAssertEqual(MediaInformationPageLayout.contentWidth(for: 390), 358)
+        XCTAssertEqual(MediaInformationPageLayout.margin(for: 550), 16)
+        XCTAssertEqual(MediaInformationPageLayout.contentWidth(for: 820), 788)
+        XCTAssertEqual(MediaInformationPageLayout.margin(for: 1180), 50)
+        XCTAssertEqual(MediaInformationPageLayout.contentWidth(for: 1366), 1080)
     }
 
     func testJellyfinContainerDefaultsToMediaGroupAndHiddenSortSurfacesManuallyHiddenFirst() throws {
@@ -3844,6 +3946,111 @@ final class NonPlaybackPolicyTests: XCTestCase {
         XCTAssertFalse(decoded.services.contains { $0.source == .manual }, "manual services use their own store")
     }
 
+    func testP2NoteColorMeetsWCAGAAAcrossLightAndDarkCanvas() {
+        func luminance(_ c: UIColor) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            XCTAssertTrue(c.getRed(&r, green: &g, blue: &b, alpha: &a))
+            func lin(_ v: CGFloat) -> Double {
+                let d = Double(v)
+                return d <= 0.03928 ? d / 12.92 : pow((d + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        func contrast(_ a: UIColor, _ b: UIColor) -> Double {
+            let l1 = luminance(a), l2 = luminance(b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let note = UIColor(DeviceInformationStyle.note)
+        let lightNote = note.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        let lightCanvas = UIColor(red: 0.976, green: 0.976, blue: 0.969, alpha: 1)
+        let lightSurface = UIColor.white
+        XCTAssertGreaterThanOrEqual(contrast(lightNote, lightCanvas), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(lightNote, lightSurface), 4.5)
+
+        let darkNote = note.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        let darkCanvas = UIColor(red: 0.071, green: 0.071, blue: 0.078, alpha: 1)
+        let darkSurface = UIColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1)
+        XCTAssertGreaterThanOrEqual(contrast(darkNote, darkCanvas), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(darkNote, darkSurface), 4.5)
+
+        for semanticColor in [AppTheme.secondaryInk, AppTheme.accentDeep] {
+            let resolvedLight = UIColor(semanticColor).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+            let resolvedDark = UIColor(semanticColor).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+            XCTAssertGreaterThanOrEqual(contrast(resolvedLight, lightCanvas), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(resolvedLight, lightSurface), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(resolvedDark, darkCanvas), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(resolvedDark, darkSurface), 4.5)
+        }
+    }
+
+    func testP2MediaInformationPageLayoutThresholds() {
+        for narrow in [CGFloat(390), 440, 820, 899] {
+            XCTAssertFalse(MediaInformationPageLayout.usesStackedColumns(width: narrow, accessibilitySize: false),
+                           "width \(narrow) must stay single column")
+        }
+        for wide in [CGFloat(900), 1024, 1180, 1366] {
+            XCTAssertTrue(MediaInformationPageLayout.usesStackedColumns(width: wide, accessibilitySize: false),
+                          "width \(wide) at standard text must split into 2 columns")
+            XCTAssertFalse(MediaInformationPageLayout.usesStackedColumns(width: wide, accessibilitySize: true),
+                           "width \(wide) at accessibility text must collapse to single column")
+            let leading = MediaInformationPageLayout.stackedLeadingWidth(for: wide)
+            XCTAssertGreaterThanOrEqual(leading, 248)
+            XCTAssertLessThanOrEqual(leading, 320)
+        }
+    }
+
+    func testP2MigratedViewsKeepContinuousCanvasAndInlineTitleContract() throws {
+        let appRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Nastart")
+
+        let migratedBatch2And3Files = [
+            "Features/Devices/DeviceStatusViews.swift",
+            "Features/Launchpad/EmbyLibraryView.swift",
+            "Features/Launchpad/PlexLibraryView.swift",
+            "Features/Launchpad/NavidromeLibraryView.swift",
+            "Features/Launchpad/AudioStationLibraryView.swift",
+            "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
+            "Features/Launchpad/LaunchpadDirectMediaSetupView.swift",
+            "Features/Launchpad/LaunchpadServiceDetailViews.swift",
+            "Features/Tasks/TasksView.swift",
+        ]
+        for rel in migratedBatch2And3Files {
+            let source = try String(contentsOf: appRoot.appendingPathComponent(rel), encoding: .utf8)
+            XCTAssertFalse(source.contains(".nastartPageTheme()"),
+                           "\(rel) regressed to non-continuous .nastartPageTheme()")
+        }
+
+        // Strict functional-text files must not silently drop back to dimmed .secondary outside system icons.
+        for rel in [
+            "Features/Devices/DeviceStatusViews.swift",
+            "Features/Launchpad/LaunchpadDirectMediaSetupView.swift",
+            "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
+        ] {
+            let source = try String(contentsOf: appRoot.appendingPathComponent(rel), encoding: .utf8)
+            XCTAssertFalse(source.contains(".foregroundStyle(.secondary)"),
+                           "\(rel) should use DeviceInformationStyle.note instead of .secondary for functional copy")
+        }
+
+        // Every inline stacked list with a direct .navigationTitle must enforce .inline to prevent AX10 large-title overlap.
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: appRoot, includingPropertiesForKeys: nil))
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let lines = try String(contentsOf: fileURL, encoding: .utf8).components(separatedBy: .newlines)
+            for (idx, line) in lines.enumerated() where line.contains(".nastartInlineStackedPageList()") {
+                let window = lines[max(0, idx - 3)...min(lines.count - 1, idx + 8)].joined(separator: "\n")
+                if window.contains(".navigationTitle(") {
+                    let hasInline = window.contains(".navigationBarTitleDisplayMode(.inline)")
+                        || window.contains(".nastartPaneNavigationTitle(")
+                        || window.contains(".nastartRootNavigationTitle(")
+                    XCTAssertTrue(hasInline,
+                                  "\(fileURL.lastPathComponent):\(idx + 1) uses .nastartInlineStackedPageList() + .navigationTitle without .inline display mode")
+                }
+            }
+        }
+    }
+
     private static func inventoryService(id: UUID = UUID(), source: LaunchpadServiceSource,
                                          endpoint: String = "https://inventory.example.test") -> LaunchpadService {
         LaunchpadService(id: id, name: "Fixture", iconText: "F", category: .media, status: .online,
@@ -4430,6 +4637,31 @@ final class FileThumbnailTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    func testLeavingTheLastThumbnailSubscriberCancelsFetchWithoutCooldown() async {
+        let cache = FileThumbnailCache(directory: nil)
+        let key = cacheKey()
+        let started = expectation(description: "thumbnail fetch started")
+        let cancelled = expectation(description: "offscreen fetch cancelled")
+        let row = Task {
+            await cache.image(for: key, sessionID: sessionID) {
+                started.fulfill()
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch {
+                    cancelled.fulfill()
+                    throw error
+                }
+                return nil
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        row.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        let abandoned = await row.value
+        XCTAssertNil(abandoned)
+        let visible = await cache.image(for: key, sessionID: sessionID) { Self.jpegOrPNG }
+        XCTAssertNotNil(visible)
+    }
+
     func testMissingVideoThumbSharesFrameGenerationAndPersistsTheResult() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -4719,6 +4951,16 @@ private final class DroppingResumeDefaults: UserDefaults {
 
 // MARK: - 第八批：可注入偏好域与缓存清理步骤
 
+final class LaunchpadThemePreviewLayoutTests: XCTestCase {
+    func testOnlyStackedPreviewSplitsWhenActualWidthAllowsIt() {
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .commandCenter, width: 559, accessibility: false))
+        XCTAssertTrue(LaunchpadThemePreviewLayout.usesSplit(theme: .commandCenter, width: 560, accessibility: false))
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .commandCenter, width: 1000, accessibility: true))
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .cleanGrid, width: 1000, accessibility: false))
+        XCTAssertFalse(LaunchpadThemePreviewLayout.usesSplit(theme: .glassDeck, width: 1000, accessibility: false))
+    }
+}
+
 final class AppearanceStoreInjectionTests: XCTestCase {
     private func makeSuite() -> UserDefaults {
         let name = "nastart.tests.appearance.\(UUID().uuidString)"
@@ -4808,6 +5050,45 @@ final class AppearanceStoreInjectionTests: XCTestCase {
         XCTAssertFalse(store.isDebugPlusActive)
         XCTAssertFalse(store.hasPlus)
         XCTAssertFalse(store.canUse(.advancedThemes))
+    }
+
+    @MainActor
+    func testBatch1CommandCenterIsFreeWhileGlassDeckAndCloudSyncPauseNonDestructivelyOnExpiry() {
+        XCTAssertFalse(LaunchpadTheme.cleanGrid.isPremium)
+        XCTAssertFalse(LaunchpadTheme.commandCenter.isPremium)
+        XCTAssertTrue(LaunchpadTheme.glassDeck.isPremium)
+
+        let suite = makeSuite()
+        let appearance = AppearanceStore(defaults: suite, noteChange: {})
+        appearance.launchpadTheme = .commandCenter
+
+        let freeStore = EntitlementStore(offlineFixtureStatus: .free, debugPlusDefaults: suite)
+        XCTAssertEqual(freeStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .commandCenter)
+        XCTAssertFalse(freeStore.canUse(.iCloudSync))
+        XCTAssertFalse(freeStore.canUse(.advancedThemes))
+
+        let expiredStore = EntitlementStore(offlineFixtureStatus: .expired, debugPlusDefaults: suite)
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .commandCenter)
+        XCTAssertFalse(expiredStore.canUse(.iCloudSync))
+
+        // Saved Glass Deck preset falls back cleanly on expiry and restores when Plus becomes active again.
+        appearance.launchpadTheme = .glassDeck
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .cleanGrid)
+        XCTAssertEqual(suite.string(forKey: LaunchpadTheme.storageKey), LaunchpadTheme.glassDeck.rawValue)
+        XCTAssertEqual(appearance.launchpadTheme, .glassDeck)
+
+        expiredStore.isDebugPlusOverrideEnabled = true
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .glassDeck)
+        expiredStore.isDebugPlusOverrideEnabled = false
+        XCTAssertEqual(expiredStore.effectiveLaunchpadTheme(appearance.launchpadTheme), .cleanGrid)
+        XCTAssertEqual(suite.string(forKey: LaunchpadTheme.storageKey), LaunchpadTheme.glassDeck.rawValue)
+
+        // CloudSync pause on expiry keeps local tasks, history, and user's enabled preference intact.
+        suite.set(true, forKey: "sync.icloud.enabled.v1")
+        let syncStore = CloudSyncStore(defaults: suite, database: MockCloudSyncDatabase())
+        syncStore.pauseForEntitlementExpiration()
+        XCTAssertTrue(syncStore.isEnabled)
+        XCTAssertEqual(syncStore.status, .disabled)
     }
 }
 
@@ -5952,5 +6233,145 @@ private final class MockCloudSyncDatabase: CloudSyncDatabase {
         records[name] = record.copy() as? CKRecord
         writes.append(name)
         afterStore?(name)
+    }
+}
+
+@MainActor
+final class DSONEAudioAndPhotoTests: XCTestCase {
+    func testNavidromeEstimatedHomeSongCountText() {
+        XCTAssertEqual(NavidromeLibraryView.estimatedHomeSongCountText(albums: [], hasMoreAlbums: false), "搜索")
+
+        let a1 = SubsonicAlbum(id: "a1", name: "Album 1", songCount: 10)
+        let a2 = SubsonicAlbum(id: "a2", name: "Album 2", songCount: 14)
+        let a3 = SubsonicAlbum(id: "a3", name: "Album 3", songCount: nil)
+        XCTAssertEqual(NavidromeLibraryView.estimatedHomeSongCountText(albums: [a1, a2, a3], hasMoreAlbums: false), "24")
+        XCTAssertEqual(NavidromeLibraryView.estimatedHomeSongCountText(albums: [a1, a2, a3], hasMoreAlbums: true), "24+")
+    }
+
+    func testAudioStationStoreHasMoreDefaultsAndDisconnectReset() {
+        let store = AudioStationStore()
+        for tab in AudioStationTab.allCases {
+            XCTAssertFalse(store.hasMore(for: tab))
+        }
+        store.disconnect()
+        XCTAssertTrue(store.albums.isEmpty)
+        XCTAssertTrue(store.songs.isEmpty)
+        XCTAssertTrue(store.artists.isEmpty)
+        XCTAssertTrue(store.playlists.isEmpty)
+        XCTAssertTrue(store.folderEntries.isEmpty)
+    }
+
+    func testVinylShelfRendersOpaqueCoverOverRecord() throws {
+        let view = AudioVinylAlbumShelfCard(title: "Album", subtitle: nil) { Color.clear }
+            .environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.cgImage)
+        let context = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let center = (66 * image.width + 75) * 4
+        XCTAssertGreaterThan(pixels[center], 190, "A transparent cover must show its light backing")
+        XCTAssertEqual(pixels[center + 3], 255)
+    }
+
+    func testMultiTrackSpecsWrapByPillAtCompactWidth() {
+        let tracks = "Mandarin AC3 5.1 / Cantonese AC3 5.1"
+        let single = UIHostingController(rootView: MediaEditorialSpecStrip(pills: [tracks]))
+        let all = UIHostingController(rootView: MediaEditorialSpecStrip(
+            pills: ["1080p HEVC", tracks, "MKV", "5.63 GB", "我的媒体库"]))
+        let proposal = CGSize(width: 350, height: 1000)
+        let singleHeight = single.sizeThatFits(in: proposal).height
+        let allSize = all.sizeThatFits(in: proposal)
+        XCTAssertLessThanOrEqual(allSize.width, proposal.width)
+        XCTAssertLessThan(singleHeight, 54, "The long track pill should use at most two compact lines")
+        XCTAssertGreaterThan(allSize.height, singleHeight, "Wrap whole pills to a new row")
+        XCTAssertLessThan(allSize.height, 100, "The specification strip should remain compact")
+    }
+
+    func testFileBrowserViewModeToggleAndMediaFilter() {
+        XCTAssertEqual(FileBrowserViewMode.list.toggled, .grid)
+        XCTAssertEqual(FileBrowserViewMode.grid.toggled, .list)
+        XCTAssertEqual(FileBrowserViewMode.list.symbolName, "list.bullet")
+        XCTAssertEqual(FileBrowserViewMode.grid.symbolName, "square.grid.2x2")
+
+        let folder = FileItem(id: UUID(), name: "旅行照片", subtitle: "/photos", kind: .folder, sizeText: nil, children: [])
+        let image = FileItem(id: UUID(), name: "IMG_001.JPG", subtitle: "2.4 MB", path: "/photos/IMG_001.JPG", kind: .image, sizeText: "2.4 MB", children: [])
+        let video = FileItem(id: UUID(), name: "CLIP_002.MOV", subtitle: "42 MB", path: "/photos/CLIP_002.MOV", kind: .video, sizeText: "42 MB", children: [])
+        let audio = FileItem(id: UUID(), name: "BGM.FLAC", subtitle: "30 MB", path: "/photos/BGM.FLAC", kind: .audio, sizeText: "30 MB", children: [])
+        let doc = FileItem(id: UUID(), name: "notes.txt", subtitle: "4 KB", path: "/photos/notes.txt", kind: .text, sizeText: "4 KB", children: [])
+
+        let items = [folder, image, video, audio, doc]
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .all).map(\.name),
+                       ["旅行照片", "IMG_001.JPG", "CLIP_002.MOV", "BGM.FLAC", "notes.txt"])
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .media).map(\.name),
+                       ["IMG_001.JPG", "CLIP_002.MOV"])
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .images).map(\.name),
+                       ["IMG_001.JPG"])
+        XCTAssertEqual(FileBrowserMediaFilter.filtered(items, filter: .videos).map(\.name),
+                       ["CLIP_002.MOV"])
+    }
+
+    func testFileBrowserReturnResolverPreservesExactAndAdjacentTargets() {
+        let folderA = FileItem(id: UUID(), name: "A", subtitle: "/A", path: "/A", kind: .folder, sizeText: nil, children: [])
+        let folderB = FileItem(id: UUID(), name: "B", subtitle: "/B", path: "/B", kind: .folder, sizeText: nil, children: [])
+        let file1 = FileItem(id: UUID(), name: "1.txt", subtitle: "Text", path: "/1.txt", kind: .text, sizeText: "1 KB", children: [])
+        let file2 = FileItem(id: UUID(), name: "2.txt", subtitle: "Text", path: "/2.txt", kind: .text, sizeText: "2 KB", children: [])
+        let file3 = FileItem(id: UUID(), name: "3.txt", subtitle: "Text", path: "/3.txt", kind: .text, sizeText: "3 KB", children: [])
+        let initial = [folderA, folderB, file1, file2, file3]
+
+        // 1. Refresh changes UUIDs but keeps matching path -> exact item preserved.
+        let file2Refreshed = FileItem(id: UUID(), name: "2.txt", subtitle: "Text", path: "/2.txt", kind: .text, sizeText: "4 KB", children: [])
+        if case .exact(let matched) = FileBrowserReturnResolver.resolve(
+            targetPath: "/2.txt", wasFolder: false, previousItems: initial,
+            updatedItems: [folderA, folderB, file1, file2Refreshed, file3]
+        ) {
+            XCTAssertEqual(matched.id, file2Refreshed.id)
+            XCTAssertEqual(matched.sizeText, "4 KB")
+        } else {
+            XCTFail("Expected exact match when path still exists")
+        }
+
+        // 2. Removing middle file falls back to next file in the same group (not folders).
+        if case .adjacent(let nextSibling) = FileBrowserReturnResolver.resolve(
+            targetPath: "/2.txt", wasFolder: false, previousItems: initial,
+            updatedItems: [folderA, folderB, file1, file3]
+        ) {
+            XCTAssertEqual(nextSibling.path, "/3.txt")
+        } else {
+            XCTFail("Expected next adjacent file")
+        }
+
+        // 3. Removing last file falls back to previous file in the same group.
+        if case .adjacent(let prevSibling) = FileBrowserReturnResolver.resolve(
+            targetPath: "/3.txt", wasFolder: false, previousItems: initial,
+            updatedItems: [folderA, folderB, file1, file2]
+        ) {
+            XCTAssertEqual(prevSibling.path, "/2.txt")
+        } else {
+            XCTFail("Expected previous adjacent file")
+        }
+
+        // 4. Removing last remaining file falls back to groupRoot even while folders remain.
+        if case .groupRoot = FileBrowserReturnResolver.resolve(
+            targetPath: "/1.txt", wasFolder: false, previousItems: [folderA, file1],
+            updatedItems: [folderA]
+        ) {
+            // Expected.
+        } else {
+            XCTFail("Expected groupRoot fallback when no items remain in the file group")
+        }
+
+        // 5. Removing target folder falls back to adjacent folder, not files.
+        if case .adjacent(let folderFallback) = FileBrowserReturnResolver.resolve(
+            targetPath: "/A", wasFolder: true, previousItems: initial,
+            updatedItems: [folderB, file1, file2]
+        ) {
+            XCTAssertEqual(folderFallback.path, "/B")
+        } else {
+            XCTFail("Expected adjacent folder fallback")
+        }
     }
 }

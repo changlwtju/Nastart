@@ -147,7 +147,19 @@ private final class PlexIdentityXML: NSObject, XMLParserDelegate {
 public struct PublicMediaServiceResponse: Sendable {
     public let statusCode: Int
     public let data: Data
-    public init(statusCode: Int, data: Data) { self.statusCode = statusCode; self.data = data }
+    let plexContainerStart: Int?
+    let plexContainerTotalSize: Int?
+
+    public init(statusCode: Int, data: Data) {
+        self.init(statusCode: statusCode, data: data, plexContainerStart: nil, plexContainerTotalSize: nil)
+    }
+
+    init(statusCode: Int, data: Data, plexContainerStart: Int?, plexContainerTotalSize: Int?) {
+        self.statusCode = statusCode
+        self.data = data
+        self.plexContainerStart = plexContainerStart
+        self.plexContainerTotalSize = plexContainerTotalSize
+    }
 }
 public protocol PublicMediaServiceTransport: Sendable {
     func send(_ request: URLRequest) async throws -> PublicMediaServiceResponse

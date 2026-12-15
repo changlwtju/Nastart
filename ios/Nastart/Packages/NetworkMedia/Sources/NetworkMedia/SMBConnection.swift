@@ -83,6 +83,65 @@ final class SMBCancelSignal: @unchecked Sendable {
   }
 }
 
+/// Enforces share-relative SMB confinement across base prefixes, intermediate
+/// directory components, and directory entries.
+enum SMBPathPolicy {
+  static func isSafeSegment(_ segment: String) -> Bool {
+    !segment.isEmpty
+      && segment != "."
+      && segment != ".."
+      && !segment.contains("/")
+      && !segment.contains("\\")
+      && !segment.contains(":")
+      && !segment.utf8.contains(0)
+  }
+
+  static func validatedSegments(_ segments: [String]) throws -> [String] {
+    guard segments.allSatisfy(isSafeSegment) else {
+      throw SMBReadError.invalidPath
+    }
+    return segments
+  }
+
+  /// Returns every strict ancestor directory path from the share root down so
+  /// callers can open and check each intermediate component against reparse points.
+  static func ancestorDirectoryPaths(shareRelativePath: String) throws -> [String] {
+    if shareRelativePath.isEmpty { return [] }
+    let rawSegments = shareRelativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    let segments = try validatedSegments(rawSegments)
+    guard segments.count > 1 else { return [] }
+    return (1..<segments.count).map { segments[0..<$0].joined(separator: "/") }
+  }
+
+  static func verifyHandleAttributes(fileAttributes: UInt32, expectedDirectory: Bool) throws {
+    if fileAttributes & UInt32(SMB2_FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+      throw SMBReadError.link
+    }
+    let isDirectory = fileAttributes & UInt32(SMB2_FILE_ATTRIBUTE_DIRECTORY) != 0
+    if expectedDirectory != isDirectory {
+      throw SMBReadError.invalidPath
+    }
+  }
+
+  static func verifyFileIdentity(
+    expectedSize: Int64,
+    expectedModified: String,
+    actualSize: UInt64,
+    actualModified: UInt64,
+    expectedCreationTime: UInt64?,
+    actualCreationTime: UInt64
+  ) throws {
+    guard expectedSize >= 0,
+          actualSize == UInt64(expectedSize),
+          String(actualModified) == expectedModified else {
+      throw NetworkMediaPlaybackError.staleFile
+    }
+    if let expectedCreationTime, actualCreationTime != expectedCreationTime {
+      throw NetworkMediaPlaybackError.staleFile
+    }
+  }
+}
+
 struct SMBDirectoryEntry: Sendable {
   let name: String
   let isDirectory: Bool
@@ -165,6 +224,7 @@ final class SMBConnection {
   private var inFlight: [ObjectIdentifier: SMBReply] = [:]
   private let readBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: SMBConnection.readBufferSize)
   private var openFile: (path: String, handle: smb2_create_reply)?
+  private var verifiedCreationTimes: [String: UInt64] = [:]
   private(set) var isDead = false
   var signal: SMBCancelSignal
 
@@ -345,6 +405,33 @@ final class SMBConnection {
   /// Opens for reading without blocking anyone else: other clients may still write,
   /// rename or delete a file while it plays. Links are refused, not followed.
   private func open(_ path: String, directory: Bool) throws -> smb2_create_reply {
+    for ancestor in try SMBPathPolicy.ancestorDirectoryPaths(shareRelativePath: path) {
+      let ancestorHandle = try openSingle(ancestor, directory: true)
+      do {
+        try SMBPathPolicy.verifyHandleAttributes(
+          fileAttributes: ancestorHandle.file_attributes,
+          expectedDirectory: true
+        )
+      } catch {
+        try? close(ancestorHandle)
+        throw error
+      }
+      try? close(ancestorHandle)
+    }
+    let handle = try openSingle(path, directory: directory)
+    do {
+      try SMBPathPolicy.verifyHandleAttributes(
+        fileAttributes: handle.file_attributes,
+        expectedDirectory: directory
+      )
+    } catch {
+      try? close(handle)
+      throw error
+    }
+    return handle
+  }
+
+  private func openSingle(_ path: String, directory: Bool) throws -> smb2_create_reply {
     let reply = SMBReply(.create)
     var request = smb2_create_request()
     request.impersonation_level = UInt32(SMB2_IMPERSONATION_IMPERSONATION)
@@ -434,7 +521,7 @@ final class SMBConnection {
       }
       let attributes = UInt32(try number(offset + 56, 4))
       if let name = String(bytes: data[(offset + 64)..<(offset + 64 + nameSize)], encoding: .utf16LittleEndian),
-        name != ".", name != ".."
+        SMBPathPolicy.isSafeSegment(name)
       {
         result.append(SMBDirectoryEntry(
           name: name, isDirectory: attributes & UInt32(SMB2_FILE_ATTRIBUTE_DIRECTORY) != 0,
@@ -487,10 +574,20 @@ final class SMBConnection {
         try? close(previous.handle)
       }
       let handle = try open(path, directory: false)
-      guard handle.end_of_file == UInt64(size), String(handle.last_write_time) == modified else {
+      do {
+        try SMBPathPolicy.verifyFileIdentity(
+          expectedSize: size,
+          expectedModified: modified,
+          actualSize: handle.end_of_file,
+          actualModified: handle.last_write_time,
+          expectedCreationTime: verifiedCreationTimes[path],
+          actualCreationTime: handle.creation_time
+        )
+      } catch {
         try? close(handle)
-        throw NetworkMediaPlaybackError.staleFile
+        throw error
       }
+      verifiedCreationTimes[path] = handle.creation_time
       openFile = (path, handle)
     }
     return try read(openFile!.handle, offset: offset, count: count)
@@ -522,7 +619,7 @@ final class SMBWorker: @unchecked Sendable {
     _ body: @escaping @Sendable (SMBConnection) throws -> T
   ) async throws -> T {
     let signal = SMBCancelSignal()
-    return try await withTaskCancellationHandler {
+    let result: T = try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         Self.timed(on: queue, timing: timing, { [self] in try perform(signal: signal, body) }) {
           continuation.resume(with: $0)
@@ -531,6 +628,8 @@ final class SMBWorker: @unchecked Sendable {
     } onCancel: {
       signal.cancel()
     }
+    try Task.checkCancellation()
+    return result
   }
 
   /// Blocking work on a serial queue, with its wait for the queue told apart
@@ -564,6 +663,7 @@ final class SMBWorker: @unchecked Sendable {
         guard let failure = error as? SMBReadError, failure == .connectionLost else { throw error }
       }
     }
+    if signal.isCancelled { throw CancellationError() }
     let fresh = try SMBConnection(endpoint: endpoint, share: share, signal: signal)
     connection = fresh
     defer { if fresh.isDead { connection = nil } }
@@ -579,21 +679,55 @@ final class SMBWorkerPool: @unchecked Sendable {
     let endpoint: SMBEndpoint
     let share: String
   }
-  private let lock = NSLock()
-  private var workers: [Key: (worker: SMBWorker, used: Date)] = [:]
+  private struct Entry {
+    let worker: SMBWorker
+    var active = 0
+    var lastUsed = ProcessInfo.processInfo.systemUptime
+  }
 
-  func worker(endpoint: SMBEndpoint, share: String) -> SMBWorker {
+  private let lock = NSLock()
+  private var workers: [Key: Entry] = [:]
+  private var cleanupScheduled = false
+
+  func run<T: Sendable>(endpoint: SMBEndpoint, share: String,
+                        _ body: @escaping @Sendable (SMBConnection) throws -> T) async throws -> T {
+    let key = Key(endpoint: endpoint, share: share)
+    let worker = acquire(key)
+    defer { release(key) }
+    return try await worker.run(body)
+  }
+
+  private func acquire(_ key: Key) -> SMBWorker {
     lock.lock()
     defer { lock.unlock() }
-    let key = Key(endpoint: endpoint, share: share)
-    let worker = workers[key]?.worker ?? SMBWorker(endpoint: endpoint, share: share)
-    workers[key] = (worker, Date())
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 35) { [weak self] in self?.dropIdle() }
-    return worker
+    var entry = workers[key] ?? Entry(worker: SMBWorker(endpoint: key.endpoint, share: key.share))
+    entry.active += 1
+    workers[key] = entry
+    return entry.worker
   }
+
+  private func release(_ key: Key) {
+    lock.lock()
+    defer { lock.unlock() }
+    workers[key]?.active -= 1
+    workers[key]?.lastUsed = ProcessInfo.processInfo.systemUptime
+    scheduleCleanupIfNeeded()
+  }
+
   private func dropIdle() {
     lock.lock()
     defer { lock.unlock() }
-    workers = workers.filter { Date().timeIntervalSince($0.value.used) < 30 }
+    let cutoff = ProcessInfo.processInfo.systemUptime - 30
+    workers = workers.filter { $0.value.active > 0 || $0.value.lastUsed > cutoff }
+    cleanupScheduled = false
+    scheduleCleanupIfNeeded()
+  }
+
+  private func scheduleCleanupIfNeeded() {
+    guard !cleanupScheduled,
+          let oldest = workers.values.lazy.filter({ $0.active == 0 }).map(\.lastUsed).min() else { return }
+    cleanupScheduled = true
+    let delay = max(0, oldest + 30 - ProcessInfo.processInfo.systemUptime)
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in self?.dropIdle() }
   }
 }

@@ -1,5 +1,9 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Network
+import SwiftUI
+import UIKit
 @testable import Nastart
 @testable import NetworkMedia
 import XCTest
@@ -931,6 +935,31 @@ final class TaskNotificationTests: XCTestCase {
         )
         XCTAssertEqual(deniedState, .denied)
         XCTAssertTrue(mock.scheduled.isEmpty)
+    }
+
+    func testTaskStatusDotToneUsesSeverityAndLifecycleNotServiceKind() {
+        XCTAssertEqual(TaskStatusDotTone.resolve(isUrgent: true, lifecycle: .completed), .danger)
+        XCTAssertEqual(TaskStatusDotTone.resolve(isUrgent: false, lifecycle: .expired(Date())), .danger)
+        XCTAssertEqual(TaskStatusDotTone.resolve(isUrgent: false, lifecycle: .muted), .neutral)
+        XCTAssertEqual(TaskStatusDotTone.resolve(isUrgent: false, lifecycle: .authorizationDenied), .neutral)
+        XCTAssertEqual(TaskStatusDotTone.resolve(isUrgent: false, lifecycle: .completed), .warning)
+        XCTAssertEqual(TaskStatusDotTone.resolve(isUrgent: false, lifecycle: .scheduled(Date())), .warning)
+    }
+
+    func testLaunchpadNASStatusNeverShowsOnlineWhenDisconnectedOrUnavailable() {
+        let healthyDevice = MockAppDataProvider().device
+        if case .online = LaunchpadNASStatus(connected: false, recovery: .idle, data: .current, device: healthyDevice) {
+            XCTFail("Disconnected NAS must not display online")
+        }
+        if case .online = LaunchpadNASStatus(connected: true, recovery: .idle, data: .unavailable, device: healthyDevice) {
+            XCTFail("Unavailable refresh state must not display online")
+        }
+        if case .online = LaunchpadNASStatus(connected: false, recovery: .restoring, data: .cached, device: healthyDevice) {
+            XCTFail("Restoring state must not display online")
+        }
+        if case .online = LaunchpadNASStatus(connected: true, recovery: .idle, data: .cached, device: healthyDevice) {
+            XCTFail("Cached state must not display online")
+        }
     }
 }
 
@@ -1936,14 +1965,305 @@ final class T05EndpointAndBrowserTests: XCTestCase {
     }
 }
 
+final class NetworkLibraryCredentialRecoveryTests: XCTestCase {
+    @MainActor func testSavedCredentialRetryIdentifiesDeniedRootAndCommitsOnlyWhenBothRootsPass() async throws {
+        let requests = LockedBox<[String]>([])
+        let seriesDenied = LockedBox(true)
+        let moviePath = "/saved/Movies/"
+        let seriesPath = "/saved/Series/"
+        let server = try LocalT05HTTPServer(contentType: "application/xml") { path in
+            requests.value.append(path)
+            guard path == moviePath || (path == seriesPath && !seriesDenied.value) else { return (403, Data()) }
+            let listing = """
+            <d:multistatus xmlns:d="DAV:"><d:response><d:href>\(path)</d:href>
+            <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+            <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
+            """
+            return (207, Data(listing.utf8))
+        }
+        defer { server.stop() }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NetworkLibraryStore(directory: directory)
+        let scope = try WebDAVScope(address: "http://127.0.0.1:\(server.port)/saved/")
+        let credential = WebDAVCredential(username: "fixture-reader", password: "fixture-password")
+        let connection = NetworkStorageConnection(name: "Saved connection", scope: scope)
+        let unrelated = NetworkStorageConnection(name: "Another connection", scope: scope)
+
+        func library(named name: String, on connection: NetworkStorageConnection) throws -> NetworkLibrary {
+            let root = try DAVPath(name)
+            var library = NetworkLibrary(name: name, scope: scope, root: root, connectionID: connection.id)
+            library.files = [RemoteMediaEntry(path: try root.appendingLiteralName("Indexed.mkv"), isDirectory: false, size: 10)]
+            return library
+        }
+
+        let movies = try library(named: "Movies", on: connection)
+        let series = try library(named: "Series", on: connection)
+        let other = try library(named: "Other", on: unrelated)
+        defer {
+            for id in [connection.id, movies.id, series.id] { NetworkCredentialVault.remove(id) }
+        }
+        try NetworkCredentialVault.save(credential, connection: connection)
+        try NetworkCredentialVault.save(credential, library: movies)
+        try NetworkCredentialVault.save(credential, library: series)
+        try await store.addConnection(connection, library: movies)
+        try await store.add(series)
+        try await store.addConnection(unrelated, library: other)
+        let originalIndex = try await store.libraries()
+
+        let model = NetworkLibrariesModel(tmdbDefaults: nil, store: store)
+        await model.refresh()
+        for library in originalIndex { model.recordScanFailure(NetworkMediaError.http(401), for: library) }
+
+        do {
+            try await model.editConnection(connection, name: "Verified", scope: scope, credential: credential)
+            XCTFail("The second directory denied this credential")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("HTTP 403"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains(series.folderPath), error.localizedDescription)
+        }
+        XCTAssertEqual(requests.value, [moviePath, seriesPath])
+        XCTAssertEqual(model.connections, [connection, unrelated])
+        XCTAssertEqual(model.libraries, originalIndex)
+        for library in [movies, series] { XCTAssertEqual(model.webDAVCredentialRecovery(for: library)?.id, connection.id) }
+
+        seriesDenied.value = false
+        requests.value = []
+        try await model.editConnection(connection, name: "Verified", scope: scope, credential: credential)
+
+        XCTAssertEqual(requests.value, [moviePath, seriesPath])
+        XCTAssertEqual(model.connections.map(\.id), [connection.id, unrelated.id])
+        XCTAssertEqual(model.connections.first?.name, "Verified")
+        XCTAssertEqual(model.libraries, originalIndex)
+        XCTAssertNil(model.scanFailure(for: movies.id))
+        XCTAssertNil(model.scanFailure(for: series.id))
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: other)?.id, unrelated.id)
+    }
+
+    @MainActor func testSavedCredentialRetryPreservesRecognizablePosterImagesAcross401Partial403AndRecovery() async throws {
+        func makeSolidPNG(width: Int, height: Int, red: UInt8, green: UInt8, blue: UInt8) throws -> Data {
+            var pixels = Data(capacity: width * height * 4)
+            for _ in 0..<(width * height) {
+                pixels.append(contentsOf: [red, green, blue, 255])
+            }
+            let bitmap = try XCTUnwrap(CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: try XCTUnwrap(CGDataProvider(data: pixels as CFData)),
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            ))
+            let output = NSMutableData()
+            let encoder = try XCTUnwrap(CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(encoder, bitmap, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(encoder))
+            return output as Data
+        }
+
+        func centerRGBAComponents(of cgImage: CGImage) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+            var rgba = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(
+                data: &rgba,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return (rgba[0], rgba[1], rgba[2])
+        }
+
+        let moviesPosterPNG = try makeSolidPNG(width: 12, height: 18, red: 220, green: 40, blue: 40)
+        let seriesPosterPNG = try makeSolidPNG(width: 16, height: 24, red: 30, green: 90, blue: 230)
+        XCTAssertNotEqual(moviesPosterPNG, seriesPosterPNG)
+
+        let dirRequests = LockedBox<[String]>([])
+        let posterRequests = LockedBox<[String]>([])
+        let blockPosters = LockedBox(false)
+        let moviesDenied = LockedBox(false)
+        let seriesDenied = LockedBox(false)
+        let moviePath = "/saved/Movies/"
+        let seriesPath = "/saved/Series/"
+        let moviePosterPath = "/saved/Movies/Movie-poster.png"
+        let seriesPosterPath = "/saved/Series/Show-poster.png"
+
+        let server = try LocalT05HTTPServer(contentType: "application/xml") { path in
+            if path == moviePosterPath || path == seriesPosterPath {
+                posterRequests.value.append(path)
+                if blockPosters.value { return (401, Data()) }
+                return (200, path == moviePosterPath ? moviesPosterPNG : seriesPosterPNG)
+            }
+            dirRequests.value.append(path)
+            if path == moviePath {
+                if moviesDenied.value { return (401, Data()) }
+            } else if path == seriesPath {
+                if seriesDenied.value { return (403, Data()) }
+            } else {
+                return (403, Data())
+            }
+            let listing = """
+            <d:multistatus xmlns:d="DAV:"><d:response><d:href>\(path)</d:href>
+            <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+            <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
+            """
+            return (207, Data(listing.utf8))
+        }
+        defer { server.stop() }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NetworkLibraryStore(directory: directory)
+        let scope = try WebDAVScope(address: "http://127.0.0.1:\(server.port)/saved/")
+        let credential = WebDAVCredential(username: "fixture-reader", password: "fixture-password")
+        let connection = NetworkStorageConnection(name: "Saved connection", scope: scope)
+
+        func makeLibrary(named name: String, videoName: String, posterName: String, etag: String, size: Int64) throws -> NetworkLibrary {
+            let root = try DAVPath(name)
+            var lib = NetworkLibrary(name: name, scope: scope, root: root, connectionID: connection.id)
+            let posterEntry = RemoteMediaEntry(path: try root.appendingLiteralName(posterName), isDirectory: false, size: size, etag: etag)
+            var video = RemoteMediaEntry(path: try root.appendingLiteralName(videoName), isDirectory: false, size: 1024)
+            video.metadata = LocalMediaMetadata(title: name, artwork: LocalArtworkReference(posterEntry))
+            lib.files = [video]
+            lib.lastCompletedScan = Date(timeIntervalSince1970: 1)
+            lib.artworkScanVersion = 5
+            return lib
+        }
+
+        let movies = try makeLibrary(named: "Movies", videoName: "Movie.mkv", posterName: "Movie-poster.png",
+            etag: "\"movies-v1\"", size: Int64(moviesPosterPNG.count))
+        let series = try makeLibrary(named: "Series", videoName: "Show.mkv", posterName: "Show-poster.png",
+            etag: "\"series-v1\"", size: Int64(seriesPosterPNG.count))
+        defer {
+            Task { @MainActor in
+                await LocalArtworkCache.shared.remove(movies.id)
+                await LocalArtworkCache.shared.remove(series.id)
+            }
+            for id in [connection.id, movies.id, series.id] { NetworkCredentialVault.remove(id) }
+        }
+        try NetworkCredentialVault.save(credential, connection: connection)
+        try NetworkCredentialVault.save(credential, library: movies)
+        try NetworkCredentialVault.save(credential, library: series)
+        try await store.addConnection(connection, library: movies)
+        try await store.add(series)
+        let originalIndex = try await store.libraries()
+
+        let model = NetworkLibrariesModel(tmdbDefaults: nil, store: store)
+        await model.refresh()
+
+        // Pre-seed recognizable cached poster images from the authorized fixture before 401 occurs.
+        let seededMovies = try await model.artwork(library: movies, file: movies.files[0])
+        let seededSeries = try await model.artwork(library: series, file: series.files[0])
+        XCTAssertEqual(seededMovies, moviesPosterPNG)
+        XCTAssertEqual(seededSeries, seriesPosterPNG)
+        XCTAssertEqual(Set(posterRequests.value), [moviePosterPath, seriesPosterPath])
+
+        // Block all subsequent remote poster requests so any loss or placeholder fallback fails loudly.
+        blockPosters.value = true
+        posterRequests.value = []
+
+        @MainActor func assertRenderedPoster(
+            for library: NetworkLibrary,
+            expectedData: Data,
+            expectedSize: (width: Int, height: Int),
+            isCrimson: Bool,
+            stage: String
+        ) async throws {
+            let cachedBytes = try await model.artwork(library: library, file: library.files[0])
+            XCTAssertEqual(cachedBytes, expectedData, "[\(stage)] Cached poster bytes altered for \(library.name)")
+
+            DecodedArtworkCache.shared.removeAll()
+            var rendered: CGImage?
+            let host = UIHostingController(rootView: NetworkLocalPoster(
+                library: library,
+                file: library.files[0],
+                model: model,
+                onImage: { image in rendered = image }
+            ).frame(width: 120, height: 180))
+
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 240))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+
+            for _ in 0..<40 where rendered == nil {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            let image = try XCTUnwrap(rendered, "[\(stage)] Expected rendered poster image for \(library.name), not placeholder")
+            XCTAssertEqual(image.width, expectedSize.width, "[\(stage)] Poster width mismatch")
+            XCTAssertEqual(image.height, expectedSize.height, "[\(stage)] Poster height mismatch")
+            let pixel = try centerRGBAComponents(of: image)
+            if isCrimson {
+                XCTAssertGreaterThan(pixel.r, 180, "[\(stage)] Expected crimson poster R channel, got \(pixel)")
+                XCTAssertLessThan(pixel.b, 80, "[\(stage)] Expected crimson poster B channel, got \(pixel)")
+            } else {
+                XCTAssertGreaterThan(pixel.b, 180, "[\(stage)] Expected cobalt poster B channel, got \(pixel)")
+                XCTAssertLessThan(pixel.r, 80, "[\(stage)] Expected cobalt poster R channel, got \(pixel)")
+            }
+            XCTAssertTrue(posterRequests.value.isEmpty, "[\(stage)] Must preserve cached poster instead of fetching from 401/403 server")
+        }
+
+        // Stage 1: Both libraries report HTTP 401 while keeping recognizable cached posters.
+        moviesDenied.value = true
+        seriesDenied.value = true
+        for library in originalIndex {
+            model.recordScanFailure(NetworkMediaError.http(401), for: library)
+        }
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movies)?.id, connection.id)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: series)?.id, connection.id)
+        try await assertRenderedPoster(for: movies, expectedData: moviesPosterPNG, expectedSize: (12, 18), isCrimson: true, stage: "Stage1-401")
+        try await assertRenderedPoster(for: series, expectedData: seriesPosterPNG, expectedSize: (16, 24), isCrimson: false, stage: "Stage1-401")
+
+        // Stage 2: First submit returns 207 on /saved/Movies and 403 on /saved/Series; both keep posters & recovery prompts.
+        moviesDenied.value = false
+        seriesDenied.value = true
+        dirRequests.value = []
+        do {
+            try await model.editConnection(connection, name: "Verified", scope: scope, credential: credential)
+            XCTFail("Expected partial 403 on /saved/Series")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("HTTP 403"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains(series.folderPath), error.localizedDescription)
+        }
+        XCTAssertEqual(dirRequests.value, [moviePath, seriesPath])
+        XCTAssertEqual(model.libraries, originalIndex)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: movies)?.id, connection.id)
+        XCTAssertEqual(model.webDAVCredentialRecovery(for: series)?.id, connection.id)
+        try await assertRenderedPoster(for: movies, expectedData: moviesPosterPNG, expectedSize: (12, 18), isCrimson: true, stage: "Stage2-403")
+        try await assertRenderedPoster(for: series, expectedData: seriesPosterPNG, expectedSize: (16, 24), isCrimson: false, stage: "Stage2-403")
+
+        // Stage 3: Restore /saved/Series permission -> both return 207, both recovery prompts disappear, old posters remain.
+        seriesDenied.value = false
+        dirRequests.value = []
+        try await model.editConnection(connection, name: "Verified", scope: scope, credential: credential)
+        XCTAssertEqual(dirRequests.value, [moviePath, seriesPath])
+        XCTAssertEqual(model.libraries, originalIndex)
+        XCTAssertNil(model.scanFailure(for: movies.id))
+        XCTAssertNil(model.scanFailure(for: series.id))
+        XCTAssertNil(model.webDAVCredentialRecovery(for: movies))
+        XCTAssertNil(model.webDAVCredentialRecovery(for: series))
+        try await assertRenderedPoster(for: movies, expectedData: moviesPosterPNG, expectedSize: (12, 18), isCrimson: true, stage: "Stage3-Recovered")
+        try await assertRenderedPoster(for: series, expectedData: seriesPosterPNG, expectedSize: (16, 24), isCrimson: false, stage: "Stage3-Recovered")
+    }
+}
+
 private final class LocalT05HTTPServer {
     let port: UInt16
     private let listener: NWListener
     private let queue = DispatchQueue(label: "nastart.tests.t05.http")
 
-    init(handler: @escaping @Sendable (String) -> (Int, Data)) throws {
+    init(contentType: String = "application/json", handler: @escaping @Sendable (String) -> (Int, Data)) throws {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let queue = self.queue
         let listener = try NWListener(using: params, on: .any)
         self.listener = listener
@@ -1963,7 +2283,7 @@ private final class LocalT05HTTPServer {
                 let parts = firstLine.split(separator: " ")
                 let path = parts.count >= 2 ? String(parts[1]) : "/"
                 let (status, body) = handler(path)
-                let head = "HTTP/1.1 \(status) OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                let head = "HTTP/1.1 \(status) OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
                 var responseData = Data(head.utf8)
                 if parts.first != "HEAD" {
                     responseData.append(body)

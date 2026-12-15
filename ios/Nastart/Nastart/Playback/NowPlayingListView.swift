@@ -1,4 +1,5 @@
 import SwiftUI
+import NetworkMedia
 
 extension RepeatMode {
     var label: LocalizedStringKey {
@@ -61,10 +62,101 @@ struct FolderTransportRow<PlayButton: View>: View {
 
 struct NowPlayingListView: View {
     @ObservedObject var playback: FolderPlaybackSession
+    var alignsToCurrent = false
+    var close: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @State private var isEditing = false
+    @Namespace private var queueCoordinates
 
     var body: some View {
-        NavigationStack {
+        if alignsToCurrent {
+            VStack(spacing: 0) {
+                audioHeader
+                GeometryReader { viewport in
+                    queueList(durationTrailing: viewport.size.width - 66)
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .environment(\.editMode, .constant(isEditing ? .active : .inactive))
+                }
+            }
+            .background(AudioPlayerPanelAppearance.background)
+            .foregroundStyle(.white)
+            .tint(AppTheme.accent)
+        } else {
+            NavigationStack {
+                queueList(durationTrailing: nil)
+                    .navigationTitle("player.queue.title")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { clearButton }
+                        ToolbarItem(placement: .confirmationAction) {
+                            HStack(spacing: 12) {
+                                if canReorder { EditButton() }
+                                MediaNavigationActionButton(Text("action.done"), action: closeQueue)
+                                    .accessibilityIdentifier("audio.player.queue.close")
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private var canReorder: Bool { playback.canEditQueue && playback.queue.count > 1 }
+
+    private var clearButton: some View {
+        Button("player.queue.clear", role: .destructive, action: playback.clearQueue)
+            .disabled(!playback.canClearQueue || playback.queue.count == 0)
+    }
+
+    private func closeQueue() {
+        if let close { close() } else { dismiss() }
+    }
+
+    private var editTitle: LocalizedStringKey { isEditing ? "action.done" : "action.edit" }
+
+    private var audioHeader: some View {
+        HStack(spacing: 12) {
+            clearButton
+                .foregroundStyle(.white.opacity(0.7))
+                .font(.subheadline)
+                .frame(minHeight: 44)
+            Text("player.queue.title")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity)
+            if canReorder {
+                Button {
+                    isEditing.toggle()
+                } label: {
+                    ZStack {
+                        Text("action.edit").hidden()
+                        Text("action.done").hidden()
+                        Text(editTitle)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .foregroundStyle(.white)
+                .accessibilityLabel(Text(editTitle))
+                .accessibilityIdentifier("audio.player.queue.edit")
+            }
+            Button(action: closeQueue) {
+                Image(systemName: "xmark")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("action.done"))
+            .accessibilityIdentifier("audio.player.queue.close")
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .padding(.top, 10)
+    }
+
+    private func queueList(durationTrailing: CGFloat?) -> some View {
+        ScrollViewReader { proxy in
             List {
                 Section {
                     Toggle(isOn: Binding(get: { playback.queue.shuffleEnabled }, set: playback.setShuffleEnabled)) {
@@ -79,11 +171,13 @@ struct NowPlayingListView: View {
                         }
                     }
                 }
+                .listRowBackground(alignsToCurrent ? AudioPlayerPanelAppearance.row : nil)
                 .disabled(!playback.canChangeModes)
 
                 Section {
                     ForEach(playback.queue.playbackOrder) { item in
-                        row(item)
+                        row(item, durationTrailing: durationTrailing)
+                            .id(item.id)
                     }
                     .onMove { offsets, destination in
                         playback.move(fromOffsets: offsets, toOffset: destination)
@@ -92,22 +186,13 @@ struct NowPlayingListView: View {
                     .deleteDisabled(!playback.canEditQueue)
                 }
             }
-            .navigationTitle("player.queue.title")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("player.queue.clear", role: .destructive, action: playback.clearQueue)
-                        .disabled(!playback.canClearQueue || playback.queue.count == 0)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    HStack(spacing: 12) {
-                        if playback.canEditQueue && playback.queue.count > 1 {
-                            EditButton()
-                        }
-                        Button("action.done") { dismiss() }
-                    }
-                }
+            .coordinateSpace(name: queueCoordinates)
+            .task {
+                guard alignsToCurrent, let current = playback.queue.current?.id else { return }
+                await Task.yield()
+                if !Task.isCancelled { proxy.scrollTo(current, anchor: .center) }
             }
+            .accessibilityIdentifier("audio.player.queue")
             .overlay {
                 if playback.isPreparing { ProgressView().allowsHitTesting(false) }
             }
@@ -117,8 +202,9 @@ struct NowPlayingListView: View {
         }
     }
 
-    private func row(_ item: MediaPlaybackRequest) -> some View {
+    private func row(_ item: MediaPlaybackRequest, durationTrailing: CGFloat?) -> some View {
         let selected = item.id == playback.queue.current?.id
+        let duration = Self.durationText(playback.rowDurations[item.id], fallback: item.totalDurationSeconds)
         return Button {
             playback.select(id: item.id)
         } label: {
@@ -130,16 +216,34 @@ struct NowPlayingListView: View {
                 Text(playback.title(for: item))
                     .lineLimit(2)
                 Spacer()
-                Text(Self.durationText(playback.rowDurations[item.id], fallback: item.totalDurationSeconds))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if durationTrailing == nil {
+                    durationLabel(duration)
+                }
             }
             .foregroundStyle(selected ? AppTheme.accent : .primary)
+            .padding(.trailing, durationTrailing == nil ? 0 : 104)
+            .frame(maxWidth: .infinity, minHeight: alignsToCurrent ? 30 : nil, alignment: .leading)
+            .overlay(alignment: .leading) {
+                if let durationTrailing {
+                    GeometryReader { row in
+                        // List inserts its own reorder handle, changing the label's proposal in edit mode.
+                        // Align the time to the visible list instead of that changing proposal.
+                        durationLabel(duration)
+                            .frame(width: max(0, durationTrailing - row.frame(in: .named(queueCoordinates)).minX),
+                                   height: row.size.height, alignment: .trailing)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(Text(alignsToCurrent ? duration : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .listRowBackground(selected ? AppTheme.accent.opacity(0.12) : nil)
+        .accessibilityIdentifier(selected ? "playback.queue.current" : "playback.queue.item")
+        .listRowBackground(selected ? AppTheme.accent.opacity(0.12)
+                           : (alignsToCurrent ? AudioPlayerPanelAppearance.row : nil))
         .swipeActions(edge: .trailing) {
             if playback.canEditQueue {
                 Button("player.queue.remove", role: .destructive) { playback.remove(id: item.id) }
@@ -147,6 +251,12 @@ struct NowPlayingListView: View {
         }
         .disabled(!playback.canEditQueue)
         .task { await playback.loadRowMetadata(for: item) }
+    }
+
+    private func durationLabel(_ duration: String) -> some View {
+        Text(duration)
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
     }
 
     private static func durationText(_ seconds: Int?, fallback: Double?) -> String {

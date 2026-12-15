@@ -12,21 +12,31 @@ public struct PlaybackSeekState: Equatable, Sendable {
     public init() {}
 
     /// Preserve the existing mobile boundary, including its 0.1s end margin.
-    public static func target(absolute seconds: Double, duration: Double) -> Double? {
-        guard seconds.isFinite, duration.isFinite, duration > 0 else { return nil }
-        return min(max(seconds, 0), max(duration - 0.1, 0))
+    /// When `allowUnboundedWhenUnknown` is enabled by a seekable stream whose container duration
+    /// is still unknown, clamp only to >= 0 so relative seeks remain responsive.
+    public static func target(absolute seconds: Double, duration: Double,
+                              allowUnboundedWhenUnknown: Bool = false) -> Double? {
+        guard seconds.isFinite else { return nil }
+        if duration.isFinite, duration > 0 {
+            return min(max(seconds, 0), max(duration - 0.1, 0))
+        }
+        guard allowUnboundedWhenUnknown else { return nil }
+        return max(seconds, 0)
     }
 
     public func target(relative delta: Double, clock: Double, fallback: Double,
-                       duration: Double) -> Double? {
+                       duration: Double, allowUnboundedWhenUnknown: Bool = false) -> Double? {
         guard delta.isFinite else { return nil }
         let anchor = pendingTarget ?? (clock.isFinite && clock >= 0 ? clock : fallback)
         guard anchor.isFinite, anchor >= 0 else { return nil }
-        return Self.target(absolute: anchor + delta, duration: duration)
+        return Self.target(absolute: anchor + delta, duration: duration,
+                           allowUnboundedWhenUnknown: allowUnboundedWhenUnknown)
     }
 
-    public mutating func begin(absolute seconds: Double, duration: Double) -> Request? {
-        guard let target = Self.target(absolute: seconds, duration: duration) else { return nil }
+    public mutating func begin(absolute seconds: Double, duration: Double,
+                               allowUnboundedWhenUnknown: Bool = false) -> Request? {
+        guard let target = Self.target(absolute: seconds, duration: duration,
+                                       allowUnboundedWhenUnknown: allowUnboundedWhenUnknown) else { return nil }
         generation += 1
         pendingTarget = target
         return Request(generation: generation, target: target)

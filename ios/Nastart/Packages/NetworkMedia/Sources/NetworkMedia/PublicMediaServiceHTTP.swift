@@ -36,6 +36,8 @@ final class MediaServiceReadRequest: NSObject, URLSessionDataDelegate, @unchecke
     private var task: URLSessionDataTask?
     private var buffer = Data()
     private var status = 0
+    private var plexContainerStart: Int?
+    private var plexContainerTotalSize: Int?
     private var failure: Error?
     private var authenticationRejected = false
     private let limit: Int
@@ -62,6 +64,8 @@ final class MediaServiceReadRequest: NSObject, URLSessionDataDelegate, @unchecke
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse else { failure = NetworkMediaError.invalidResponse; completionHandler(.cancel); return }
         status = http.statusCode
+        plexContainerStart = http.value(forHTTPHeaderField: "X-Plex-Container-Start").flatMap(Int.init)
+        plexContainerTotalSize = http.value(forHTTPHeaderField: "X-Plex-Container-Total-Size").flatMap(Int.init)
         guard http.expectedContentLength <= Int64(limit) else { failure = NetworkMediaError.responseTooLarge; completionHandler(.cancel); return }
         completionHandler(.allow)
     }
@@ -96,7 +100,10 @@ final class MediaServiceReadRequest: NSObject, URLSessionDataDelegate, @unchecke
         if wasCancelled { continuation?.resume(throwing: CancellationError()) }
         else if authenticationRejected { continuation?.resume(returning: .init(statusCode: 401, data: Data())) }
         else if let error = failure ?? error { continuation?.resume(throwing: error) }
-        else { continuation?.resume(returning: .init(statusCode: status, data: buffer)) }
+        else {
+            continuation?.resume(returning: .init(statusCode: status, data: buffer,
+                plexContainerStart: plexContainerStart, plexContainerTotalSize: plexContainerTotalSize))
+        }
     }
 }
 

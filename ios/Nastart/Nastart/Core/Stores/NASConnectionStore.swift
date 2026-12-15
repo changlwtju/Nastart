@@ -11,7 +11,7 @@ final class NASConnectionStore: ObservableObject {
 
     private var dsmConnectionAttemptID = UUID()
     /// DEBUG offline UI only: never reads or writes the Keychain and never contacts DSM.
-    private var isOfflineFixture = false
+    private(set) var isOfflineFixture = false
 
     @MainActor
     func beginDSMConnectionAttempt() -> UUID {
@@ -37,9 +37,9 @@ final class NASConnectionStore: ObservableObject {
     }
 
     #if DEBUG
-    init(offlineFixture device: NASDevice) {
-        connectedDevice = device
-        isConnected = true
+    init(offlineFixture device: NASDevice, connected: Bool = true) {
+        connectedDevice = connected ? device : nil
+        isConnected = connected
         connectionEndpoints = nil
         actualRoute = nil
         agentConnection = nil

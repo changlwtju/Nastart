@@ -102,9 +102,11 @@ enum PlayerOrientationMode: String, CaseIterable, Identifiable {
 @MainActor
 enum PlayerOrientationController {
     private static var updateRevision = 0
+    private(set) static var playerMode = PlayerOrientationMode.automatic
 
-    static func prepareForPresentation(_ mode: PlayerOrientationMode) {
-        let configuration = orientationConfiguration(for: initialMode(mode))
+    static func prepareForPresentation(_ mode: PlayerOrientationMode, restoring: Bool = false) {
+        playerMode = restoring ? mode : initialMode(mode)
+        let configuration = orientationConfiguration(for: playerMode)
         NastartAppDelegate.supportedOrientations = configuration.supported
         updateScenes(
             preferredOrientation: configuration.preferred,
@@ -124,6 +126,7 @@ enum PlayerOrientationController {
             applyPlayerOrientationMode(self.initialMode(initialMode))
             return
         }
+        playerMode = .automatic
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         NastartAppDelegate.supportedOrientations = isPad ? .all : .portrait
         updateScenes(
@@ -145,6 +148,7 @@ enum PlayerOrientationController {
     }
 
     static func applyPlayerOrientationMode(_ mode: PlayerOrientationMode) {
+        playerMode = mode
         let configuration = orientationConfiguration(for: mode)
         NastartAppDelegate.supportedOrientations = configuration.supported
         updateScenes(
@@ -244,7 +248,17 @@ struct NastartApp: App {
     var body: some Scene {
         WindowGroup {
 #if DEBUG
-            if let configuration = OfflineUIConfiguration.requested(arguments: ProcessInfo.processInfo.arguments) {
+            if ProcessInfo.processInfo.arguments.contains("--debug-airplay-audio-compare") {
+                #if canImport(MobileVLCKit)
+                NavigationStack {
+                    AudioAirPlayComparisonScene()
+                }
+                #else
+                Text("VLC is unavailable")
+                #endif
+            } else if ProcessInfo.processInfo.arguments.contains("--debug-webdav-directory") {
+                WebDAVDebugDiagnosticRoot()
+            } else if let configuration = OfflineUIConfiguration.requested(arguments: ProcessInfo.processInfo.arguments) {
                 NastartOfflineUIRoot(configuration: configuration)
             } else { NastartApplicationContent() }
 #else
@@ -360,6 +374,12 @@ private struct NastartApplicationContent: View {
                 }
                 .onChange(of: connectionStore.isConnected) { connected in
                     if connected { didCompleteRestore = true }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .playbackNetworkDidChange)) { _ in
+                    guard scenePhase == .active, didCompleteRestore else { return }
+                    Task {
+                        await appDataStore.monitorConnectivity(using: connectionStore)
+                    }
                 }
                 .onChange(of: scenePhase) { phase in
                     guard phase == .active, didCompleteRestore else { return }

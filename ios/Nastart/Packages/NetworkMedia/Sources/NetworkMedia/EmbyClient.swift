@@ -22,11 +22,30 @@ public enum EmbyEntryKind: String, Decodable, Sendable {
 }
 
 public struct EmbyMediaEntry: Decodable, Identifiable, Sendable {
-    public struct PlaybackUserData: Decodable, Sendable {
+    public struct PlaybackUserData: Decodable, Equatable, Sendable {
         public let PlaybackPositionTicks: Int?
         public let PlayedPercentage: Double?
         public let Played: Bool?
+        public let IsFavorite: Bool?
         public let LastPlayedDate: String?
+
+        public func applying(_ confirmed: Self, action: EmbyClient.ItemAction) -> Self {
+            switch action {
+            case .favorite:
+                return Self(PlaybackPositionTicks: PlaybackPositionTicks,
+                            PlayedPercentage: PlayedPercentage, Played: Played,
+                            IsFavorite: confirmed.IsFavorite, LastPlayedDate: LastPlayedDate)
+            case .played:
+                return Self(PlaybackPositionTicks: confirmed.PlaybackPositionTicks ?? 0,
+                            PlayedPercentage: confirmed.PlayedPercentage, Played: confirmed.Played,
+                            IsFavorite: confirmed.IsFavorite ?? IsFavorite, LastPlayedDate: confirmed.LastPlayedDate)
+            }
+        }
+    }
+
+    public struct Chapter: Decodable, Equatable, Sendable {
+        public let Name: String?
+        public let StartPositionTicks: Int?
     }
 
     public let Id: String
@@ -37,10 +56,15 @@ public struct EmbyMediaEntry: Decodable, Identifiable, Sendable {
     public let CollectionType: String?
     public let ProductionYear: Int?
     public let Overview: String?
+    public let SeriesId: String?
+    public let SeasonId: String?
+    public let ParentIndexNumber: Int?
+    public let IndexNumber: Int?
     public let ImageTags: [String: String]?
     public let BackdropImageTags: [String]?
     public let RunTimeTicks: Int?
-    public let UserData: PlaybackUserData?
+    public private(set) var UserData: PlaybackUserData?
+    public let Chapters: [Chapter]?
 
     public var id: String { Id }
     public var isFolder: Bool {
@@ -48,6 +72,22 @@ public struct EmbyMediaEntry: Decodable, Identifiable, Sendable {
     }
     public var isVideo: Bool { !isFolder && (MediaType == "Video" || `Type`?.isVideo == true) }
     public var duration: Double? { RunTimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil } }
+    public func applyingUserData(_ data: PlaybackUserData) -> Self {
+        var item = self
+        item.UserData = data
+        return item
+    }
+
+    public var playbackChapters: [PlaybackChapter] {
+        let raw = (Chapters ?? []).compactMap { chapter -> PlaybackChapter? in
+            guard let ticks = chapter.StartPositionTicks, ticks >= 0 else { return nil }
+            return PlaybackChapter(
+                title: chapter.Name ?? "",
+                startSeconds: Double(ticks) / 10_000_000
+            )
+        }
+        return PlaybackChapterCatalogPolicy.normalize(raw, totalDuration: duration)
+    }
 }
 
 public enum EmbyResumePosition {
@@ -222,7 +262,8 @@ public struct EmbyClient: Sendable {
     }
 
     public func items(_ session: EmbySession, parentID: String? = nil, start: Int = 0,
-                      limit: Int = 48, resuming: Bool = false, searchTerm: String? = nil) async throws -> Page {
+                      limit: Int = 48, resuming: Bool = false, searchTerm: String? = nil,
+                      favoritesOnly: Bool = false) async throws -> Page {
         try validate(session)
         if let parentID { try Self.validate(id: parentID) }
         var query: [URLQueryItem] = [
@@ -231,12 +272,18 @@ public struct EmbyClient: Sendable {
             .init(name: "EnableTotalRecordCount", value: "true"),
             .init(name: "EnableUserData", value: "true"),
             .init(name: "EnableImages", value: "true"),
-            .init(name: "Fields", value: "Overview"),
+            .init(name: "Fields", value: "Overview,Chapters"),
             .init(name: "SortBy", value: resuming ? "DatePlayed" : "SortName"),
             .init(name: "SortOrder", value: resuming ? "Descending" : "Ascending")
         ]
         if let parentID { query.append(.init(name: "ParentId", value: parentID)) }
-        if resuming {
+        if favoritesOnly {
+            query += [
+                .init(name: "Recursive", value: "true"),
+                .init(name: "IsFavorite", value: "true"),
+                .init(name: "IncludeItemTypes", value: "Movie,Series,Episode,Video,MusicVideo")
+            ]
+        } else if resuming {
             query += [.init(name: "Recursive", value: "true"), .init(name: "Filters", value: "IsResumable"),
                       .init(name: "MediaTypes", value: "Video")]
         } else if let searchTerm = searchTerm?.trimmingCharacters(in: .whitespacesAndNewlines), !searchTerm.isEmpty {
@@ -249,10 +296,99 @@ public struct EmbyClient: Sendable {
         return try await decode(["Users", session.userID, "Items"], query: query, session: session)
     }
 
+    public enum ItemAction: Sendable {
+        case favorite(Bool)
+        case played(Bool)
+
+        fileprivate var resource: String {
+            switch self {
+            case .favorite: return "FavoriteItems"
+            case .played: return "PlayedItems"
+            }
+        }
+
+        fileprivate var enabled: Bool {
+            switch self {
+            case .favorite(let value), .played(let value): return value
+            }
+        }
+
+        fileprivate func confirms(_ data: EmbyMediaEntry.PlaybackUserData) -> Bool {
+            switch self {
+            case .favorite(let value): return data.IsFavorite == value
+            case .played(let value): return data.Played == value
+            }
+        }
+    }
+
+    public func updateItem(_ session: EmbySession, itemID: String,
+                           action: ItemAction) async throws -> EmbyMediaEntry.PlaybackUserData {
+        try validate(session)
+        try Self.validate(id: itemID)
+        var request = try request(["Users", session.userID, action.resource, itemID], session: session)
+        request.httpMethod = action.enabled ? "POST" : "DELETE"
+        let bytes = try await send(request)
+        if let data = try? JSONDecoder().decode(EmbyMediaEntry.PlaybackUserData.self, from: bytes),
+           action.confirms(data) {
+            return data
+        }
+        // Some servers return an empty body after a successful mutation.
+        let item = try await detail(session, itemID: itemID)
+        guard let data = item.UserData, action.confirms(data) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+
     public func detail(_ session: EmbySession, itemID: String) async throws -> EmbyMediaEntry {
         try validate(session)
         try Self.validate(id: itemID)
-        return try await decode(["Users", session.userID, "Items", itemID], session: session)
+        return try await decode(
+            ["Users", session.userID, "Items", itemID],
+            query: [
+                .init(name: "Fields", value: "Overview,Chapters"),
+                .init(name: "EnableUserData", value: "true")
+            ],
+            session: session
+        )
+    }
+
+    public func episodes(_ session: EmbySession, seriesID: String) async throws -> [EmbyMediaEntry] {
+        try validate(session)
+        try Self.validate(id: seriesID)
+        let query: [URLQueryItem] = [
+            .init(name: "UserId", value: session.userID),
+            .init(name: "Fields", value: "Overview,Chapters"),
+            .init(name: "EnableUserData", value: "true"),
+            .init(name: "EnableImages", value: "true"),
+            .init(name: "Limit", value: "100")
+        ]
+        var result: [EmbyMediaEntry] = []
+        var seen = Set<String>()
+        var start = 0
+        var total: Int?
+        while true {
+            try Task.checkCancellation()
+            let page: Page = try await decode(
+                ["Shows", seriesID, "Episodes"],
+                query: query + [.init(name: "StartIndex", value: String(start))],
+                session: session
+            )
+            try Task.checkCancellation()
+            total = page.TotalRecordCount ?? total
+            if page.Items.isEmpty {
+                if let total, start < total { throw URLError(.badServerResponse) }
+                return result
+            }
+
+            let newItems = page.Items.filter { seen.insert($0.id).inserted }
+            guard !newItems.isEmpty else { throw URLError(.badServerResponse) }
+            result.append(contentsOf: newItems)
+            // Servers can return fewer entries than requested. Use the raw page
+            // length for the next offset and keep reading if there is no total.
+            start += page.Items.count
+            if let total, start >= total { return result }
+        }
     }
 
     public func artwork(_ session: EmbySession, item: EmbyMediaEntry, maxWidth: Int = 720) async throws -> Data? {

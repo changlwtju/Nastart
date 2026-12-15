@@ -324,9 +324,20 @@ enum DSMReachabilityProbeResult: Equatable, Sendable {
 
 final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
     private let trustedHost: String?
+    private let stage: String
+    private let fallbackRequestID: String?
+    private let pinStore: CertificatePinStore
 
-    init(trustedHost: String? = nil) {
+    init(
+        trustedHost: String? = nil,
+        stage: String = "dsmClient",
+        fallbackRequestID: String? = nil,
+        pinStore: CertificatePinStore = .shared
+    ) {
         self.trustedHost = trustedHost
+        self.stage = stage
+        self.fallbackRequestID = fallbackRequestID
+        self.pinStore = pinStore
     }
 
     func urlSession(
@@ -345,9 +356,16 @@ final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
             return
         }
 
-        guard let credential = CertificatePinStore.shared.credential(
+        let taskRequestID = task.taskDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestID = (taskRequestID?.isEmpty == false) ? taskRequestID : fallbackRequestID
+        guard let credential = pinStore.credential(
             for: challenge,
-            expectedHost: expectedHost
+            expectedHost: expectedHost,
+            context: TLSPinDiagnosticsContext(
+                stage: stage,
+                requestID: requestID,
+                targetURL: task.currentRequest?.url ?? task.originalRequest?.url
+            )
         ) else {
             let disposition: URLSession.AuthChallengeDisposition =
                 challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
@@ -375,6 +393,7 @@ final class DSMClient {
     private let baseURL: URL
     private let urlSession: URLSession
     private let allowsSelfSignedCertificates: Bool
+    private let pinStore: CertificatePinStore
     private let ownsURLSession: Bool
     private let apiInfoCacheLock = NSLock()
     private var cachedFileStationAPIInfo: DSMJSONValue?
@@ -383,16 +402,23 @@ final class DSMClient {
     init(
         baseURL: URL,
         allowsSelfSignedCertificates: Bool = false,
-        urlSession: URLSession? = nil
+        urlSession: URLSession? = nil,
+        pinStore: CertificatePinStore = .shared
     ) {
         self.baseURL = baseURL
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
+        self.pinStore = pinStore
         ownsURLSession = urlSession == nil
 
         if let urlSession {
             self.urlSession = urlSession
         } else if allowsSelfSignedCertificates {
-            let delegate = DSMCertificateTrustDelegate(trustedHost: baseURL.host)
+            let delegate = DSMCertificateTrustDelegate(
+                trustedHost: baseURL.host,
+                stage: "dsmClient",
+                fallbackRequestID: diagnosticClientID,
+                pinStore: pinStore
+            )
             self.urlSession = URLSession(
                 configuration: Self.sessionConfiguration(),
                 delegate: delegate,
@@ -400,6 +426,61 @@ final class DSMClient {
             )
         } else {
             self.urlSession = URLSession(configuration: Self.sessionConfiguration())
+        }
+    }
+
+    static func makeRequestID() -> String {
+        String(UUID().uuidString.prefix(8))
+    }
+
+    static func data(
+        for request: URLRequest,
+        on session: URLSession,
+        requestID: String = makeRequestID()
+    ) async throws -> (Data, URLResponse) {
+        final class TaskBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var task: URLSessionDataTask?
+            private var isCancelled = false
+
+            func start(_ task: URLSessionDataTask) {
+                lock.lock()
+                let shouldCancel = isCancelled
+                self.task = task
+                lock.unlock()
+                if shouldCancel {
+                    task.cancel()
+                } else {
+                    task.resume()
+                }
+            }
+
+            func cancel() {
+                lock.lock()
+                isCancelled = true
+                let current = task
+                lock.unlock()
+                current?.cancel()
+            }
+        }
+
+        let box = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request) { data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let data, let response {
+                        continuation.resume(returning: (data, response))
+                    } else {
+                        continuation.resume(throwing: URLError(.unknown))
+                    }
+                }
+                task.taskDescription = requestID
+                box.start(task)
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 
@@ -1380,7 +1461,8 @@ final class DSMClient {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await idempotentData(for: request)
+        let requestID = Self.makeRequestID()
+        let (data, response) = try await idempotentData(for: request, requestID: requestID)
         try Task.checkCancellation()
         return try DSMAPIResponseDecoder.decode(data, response: response) { fields in
             // File-list failures used to collapse into invalidResponse after
@@ -1390,6 +1472,7 @@ final class DSMClient {
             if let folderContext {
                 details.merge(folderContext.fields(attempt: folderAttempt)) { _, new in new }
                 details["diagnosticClientID"] = diagnosticClientID
+                details["requestID"] = requestID
             }
             if let version = queryItems.first(where: { $0.name == "version" })?.value,
                let number = Int(version), number > 0 { details["apiVersion"] = String(number) }
@@ -1401,12 +1484,16 @@ final class DSMClient {
         }
     }
 
-    private func idempotentData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    private func idempotentData(
+        for request: URLRequest,
+        requestID: String = DSMClient.makeRequestID()
+    ) async throws -> (Data, URLResponse) {
         var attempt = 0
         while true {
             try Task.checkCancellation()
+            let attemptRequestID = attempt == 0 ? requestID : "\(requestID)-\(attempt + 1)"
             do {
-                return try await urlSession.data(for: request)
+                return try await Self.data(for: request, on: urlSession, requestID: attemptRequestID)
             } catch {
                 guard attempt < 1, Self.isTransientNetworkError(error), !Task.isCancelled else {
                     throw error
@@ -1494,10 +1581,14 @@ final class DSMClient {
 
     /// Credential POSTs use a wall deadline, not URLSession's inactivity timer.
     /// Cancellation also cancels the underlying data task; POST is never retried here.
-    func dataWithAbsoluteTimeout(for request: URLRequest, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+    func dataWithAbsoluteTimeout(
+        for request: URLRequest,
+        timeout: TimeInterval,
+        requestID: String = DSMClient.makeRequestID()
+    ) async throws -> (Data, URLResponse) {
         try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
             defer { group.cancelAll() }
-            group.addTask { try await self.urlSession.data(for: request) }
+            group.addTask { try await Self.data(for: request, on: self.urlSession, requestID: requestID) }
             group.addTask {
                 try await Task.sleep(nanoseconds: Self.nanoseconds(for: timeout))
                 throw URLError(.timedOut)
@@ -3164,11 +3255,14 @@ final class DSMClient {
 
     /// URLSession's request timeout measures inactivity. A service that keeps
     /// sending bytes (or waits for connectivity) must not hold up NAS discovery.
-    func endpointProbeResponse(for request: URLRequest) async throws -> URLResponse {
+    func endpointProbeResponse(
+        for request: URLRequest,
+        requestID: String = DSMClient.makeRequestID()
+    ) async throws -> URLResponse {
         try await withThrowingTaskGroup(of: URLResponse.self) { group in
             defer { group.cancelAll() }
             group.addTask {
-                let (_, response) = try await self.urlSession.data(for: request)
+                let (_, response) = try await Self.data(for: request, on: self.urlSession, requestID: requestID)
                 return response
             }
             group.addTask {
@@ -3249,7 +3343,11 @@ final class DSMClient {
                 try await withThrowingTaskGroup(of: ServiceWebUIProber.HTTPResponseSnapshot.self) { group in
                     defer { group.cancelAll() }
                     group.addTask {
-                        let (data, response) = try await urlSession.data(for: request)
+                        let (data, response) = try await Self.data(
+                            for: request,
+                            on: urlSession,
+                            requestID: Self.makeRequestID()
+                        )
                         guard let http = response as? HTTPURLResponse else {
                             throw URLError(.badServerResponse)
                         }

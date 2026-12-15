@@ -156,7 +156,9 @@ enum TMDBPreference {
             .navigationTitle("TMDB 资料补全")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.accessibilityIdentifier("network.tmdb.done") } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                MediaNavigationActionButton(Text("完成")) { dismiss() }.accessibilityIdentifier("network.tmdb.done")
+            } }
             #endif
         }
     }

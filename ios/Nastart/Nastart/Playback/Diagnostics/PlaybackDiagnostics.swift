@@ -348,6 +348,8 @@ actor PlaybackDiagnosticsRecorder {
 
 @MainActor
 final class PlaybackTelemetrySampler {
+    private static let progressTimeout: TimeInterval = 1.5
+
     private let recorder: PlaybackDiagnosticsRecorder
     private let plan: PlaybackPlan
     private let engineName: String
@@ -362,6 +364,8 @@ final class PlaybackTelemetrySampler {
     private var stallCount = 0
     private var lastKSPlayerState: String?
     private var lastAVTimeControlStatus: AVPlayer.TimeControlStatus?
+    private var hasObservedAVPlayback = false
+    private var avBufferedResumeWaitStartedAt: Date?
 
     init(
         recorder: PlaybackDiagnosticsRecorder,
@@ -387,15 +391,7 @@ final class PlaybackTelemetrySampler {
 
         let currentSeconds = player.currentTime().seconds
         let playbackSeconds = currentSeconds.isFinite ? currentSeconds : nil
-        // Paused replacement items can have empty buffers by design. On resume,
-        // give the clock a fresh progress baseline instead of counting the pause.
-        if player.timeControlStatus == .paused ||
-            (player.timeControlStatus == .playing && lastAVTimeControlStatus != .playing) {
-            lastProgressAt = now
-        }
-        lastAVTimeControlStatus = player.timeControlStatus
-        let deltaSeconds = updatePlaybackProgress(playbackSeconds, now: now)
-        let timeControlStatus = Self.describe(player.timeControlStatus)
+        let status = player.timeControlStatus
         let waitingReason = Self.describe(player.reasonForWaitingToPlay)
         let itemStatus = item.map { Self.describe($0.status) } ?? "-"
         let bufferAhead = item.flatMap { Self.bufferAheadSeconds(for: $0, playbackSeconds: playbackSeconds) }
@@ -408,22 +404,23 @@ final class PlaybackTelemetrySampler {
             bytes: bytesTransferred,
             duration: transferDuration
         )
-        let isWaiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         let isBufferEmpty = item?.isPlaybackBufferEmpty == true
         let isLikelyToKeepUp = item?.isPlaybackLikelyToKeepUp == true
-        let stallState = updateStallState(
-            isWaitingOrEmpty: isWaiting || (player.timeControlStatus == .playing && isBufferEmpty),
-            isPlaying: player.timeControlStatus == .playing,
+        let observation = updateAVPlaybackState(
+            status: status,
+            playbackSeconds: playbackSeconds,
+            bufferAheadSeconds: bufferAhead,
+            isBufferEmpty: isBufferEmpty,
             now: now
         )
 
         var metrics = baseMetrics(reason: reason, now: now)
-        metrics["timeControlStatus"] = timeControlStatus
+        metrics["timeControlStatus"] = Self.describe(status)
         metrics["reasonForWaiting"] = waitingReason
         metrics["itemStatus"] = itemStatus
         metrics["rate"] = Self.format(Double(player.rate))
         metrics["currentSeconds"] = Self.format(playbackSeconds)
-        metrics["deltaSeconds"] = Self.format(deltaSeconds)
+        metrics["deltaSeconds"] = Self.format(observation.deltaSeconds)
         metrics["bufferAheadSeconds"] = Self.format(bufferAhead)
         metrics["bufferEmpty"] = isBufferEmpty ? "yes" : "no"
         metrics["likelyToKeepUp"] = isLikelyToKeepUp ? "yes" : "no"
@@ -434,8 +431,47 @@ final class PlaybackTelemetrySampler {
         metrics["accessLogBytes"] = bytesTransferred.map { String($0) } ?? "-"
         metrics["accessLogTransferMs"] = transferDuration.map { String(Int(($0 * 1000).rounded())) } ?? "-"
         metrics["accessLogThroughputMbps"] = Self.format(accessLogThroughput)
-        metrics.merge(stallState) { _, new in new }
+        metrics.merge(observation.stall) { _, new in new }
         emit(metrics)
+    }
+
+    func updateAVPlaybackState(
+        status: AVPlayer.TimeControlStatus,
+        playbackSeconds: TimeInterval?,
+        bufferAheadSeconds: TimeInterval?,
+        isBufferEmpty: Bool,
+        now: Date
+    ) -> (deltaSeconds: TimeInterval?, stall: [String: String]) {
+        let isWaiting = status == .waitingToPlayAtSpecifiedRate
+        let isPlaying = status == .playing
+        let hasBufferedReserve = !isBufferEmpty && (bufferAheadSeconds ?? 0) > 0
+        if isWaiting, lastAVTimeControlStatus == .paused, hasObservedAVPlayback, hasBufferedReserve {
+            avBufferedResumeWaitStartedAt = now
+        }
+        if let startedAt = avBufferedResumeWaitStartedAt {
+            // Preserve the waiting sample. Count it only if reserve is lost
+            // or it reaches the existing no-progress window, even if the
+            // next sample arrives as playback resumes.
+            if (isWaiting && !hasBufferedReserve) || now.timeIntervalSince(startedAt) >= Self.progressTimeout {
+                startStall(at: startedAt)
+                avBufferedResumeWaitStartedAt = nil
+            } else if !isWaiting {
+                avBufferedResumeWaitStartedAt = nil
+            }
+        }
+        // Give resumed playback a fresh progress baseline after the pause.
+        if status == .paused || (isPlaying && lastAVTimeControlStatus != .playing) {
+            lastProgressAt = now
+        }
+        hasObservedAVPlayback = hasObservedAVPlayback || isPlaying
+        lastAVTimeControlStatus = status
+        let deltaSeconds = updatePlaybackProgress(playbackSeconds, now: now)
+        let stall = updateStallState(
+            isWaitingOrEmpty: (isWaiting && avBufferedResumeWaitStartedAt == nil) || (isPlaying && isBufferEmpty),
+            isPlaying: isPlaying,
+            now: now
+        )
+        return (deltaSeconds, stall)
     }
 
     func sampleKSPlayer(
@@ -540,13 +576,10 @@ final class PlaybackTelemetrySampler {
         now: Date
     ) -> [String: String] {
         var metrics: [String: String] = [:]
-        let progressRecentlyAdvanced = now.timeIntervalSince(lastProgressAt) < 1.5
+        let progressRecentlyAdvanced = now.timeIntervalSince(lastProgressAt) < Self.progressTimeout
         let isStalled = isWaitingOrEmpty || (isPlaying && !progressRecentlyAdvanced)
         if isStalled {
-            if stallStartedAt == nil {
-                stallStartedAt = now
-                stallCount += 1
-            }
+            startStall(at: now)
             metrics["stallActive"] = "yes"
             metrics["stallCount"] = String(stallCount)
             if let stallStartedAt {
@@ -565,6 +598,12 @@ final class PlaybackTelemetrySampler {
             metrics["stallCount"] = String(stallCount)
         }
         return metrics
+    }
+
+    private func startStall(at time: Date) {
+        guard stallStartedAt == nil else { return }
+        stallStartedAt = time
+        stallCount += 1
     }
 
     private static func bufferAheadSeconds(

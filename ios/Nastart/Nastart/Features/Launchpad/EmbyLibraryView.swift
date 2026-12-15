@@ -33,7 +33,7 @@ struct EmbyLibraryView: View {
                 EmbyLoginView(store: store)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(title)
         .task { await store.restore() }
     }
@@ -100,9 +100,9 @@ private struct EmbyLoginView: View {
             }.disabled(store.isLoading).nastartListSection()
             if store.isLoading { ProgressView() }
             if let key = store.errorKey {
-                Text(LocalizedStringKey(key)).foregroundStyle(.secondary)
+                Text(LocalizedStringKey(key)).foregroundStyle(DeviceInformationStyle.note)
             }
-        }.nastartReadableWidth()
+        }.nastartPageList().nastartStackedRoot()
     }
 }
 
@@ -150,7 +150,7 @@ private struct EmbyCatalogView: View {
                         if store.isSearching {
                             ProgressView()
                         } else if store.searchResults.isEmpty {
-                            Text("emby.empty").foregroundStyle(.secondary)
+                            Text("emby.empty").foregroundStyle(DeviceInformationStyle.note)
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(alignment: .top, spacing: 12) {
@@ -163,11 +163,22 @@ private struct EmbyCatalogView: View {
                     }
                 }
 
+                NavigationLink {
+                    EmbyCollectionView(store: store, parent: nil)
+                } label: {
+                    Label("category.favorites", systemImage: "heart")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .nastartSurface()
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("emby.favorites")
+
                 VStack(alignment: .leading, spacing: 12) {
                     Text("emby.libraries")
                         .font(.title3.weight(.bold))
                     if store.libraries.isEmpty {
-                        Text("emby.empty").foregroundStyle(.secondary)
+                        Text("emby.empty").foregroundStyle(DeviceInformationStyle.note)
                     } else {
                         LazyVGrid(columns: libraryColumns, spacing: 14) {
                             ForEach(store.libraries) { item in
@@ -223,7 +234,7 @@ private struct EmbyCatalogView: View {
                 }
 
                 if let key = store.errorKey {
-                    Text(LocalizedStringKey(key)).foregroundStyle(.secondary)
+                    Text(LocalizedStringKey(key)).foregroundStyle(DeviceInformationStyle.note)
                 }
             }
             .frame(maxWidth: 820, alignment: .leading)
@@ -237,14 +248,22 @@ private struct EmbyCatalogView: View {
 
 private struct EmbyCollectionView: View {
     @ObservedObject var store: EmbyLibraryStore
-    let parent: EmbyMediaEntry
+    let parent: EmbyMediaEntry?
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var items: [EmbyMediaEntry] = []
     @State private var nextOffset = 0
     @State private var hasMore = true
-    @State private var isLoading = false
+    @State private var requestID: UUID?
+    @State private var loadedRevision: Int?
     @State private var errorKey: String?
+    @State private var seriesDetail: EmbyMediaEntry?
+
+    private var favorites: Bool { parent == nil }
+    private var revision: Int { favorites ? store.favoritesRevision : 0 }
+    private var visibleItems: [EmbyMediaEntry] {
+        favorites ? items.filter { store.presentedItem($0).UserData?.IsFavorite != false } : items
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -253,18 +272,18 @@ private struct EmbyCollectionView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     MediaPosterGrid(layout: layout) {
-                        ForEach(items) { EmbyItemLink(store: store, item: $0) }
+                        ForEach(visibleItems) { EmbyItemLink(store: store, item: $0) }
                     }
-                    if isLoading {
+                    if requestID != nil {
                         ProgressView()
                     } else if let errorKey {
-                        Text(LocalizedStringKey(errorKey)).foregroundStyle(.secondary)
+                        Text(LocalizedStringKey(errorKey)).foregroundStyle(DeviceInformationStyle.note)
                         Button("action.refresh") { Task { await loadPage() } }
                     } else if hasMore {
                         Button("emby.load_more") { Task { await loadPage() } }
                             .accessibilityIdentifier("emby.collection.loadMore")
-                    } else if items.isEmpty {
-                        Text("emby.empty").foregroundStyle(.secondary)
+                    } else if visibleItems.isEmpty {
+                        Text("emby.empty").foregroundStyle(DeviceInformationStyle.note)
                     }
                 }
                 .frame(width: layout.contentWidth)
@@ -272,25 +291,52 @@ private struct EmbyCollectionView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .nastartPageTheme()
-        .navigationTitle(parent.Name)
-        .task { if nextOffset == 0, hasMore { await loadPage() } }
+        .nastartPageTheme(continuousCanvas: true)
+        .refreshable { await reloadPages() }
+        .navigationTitle(parent.map { Text($0.Name) } ?? Text("category.favorites"))
+        .toolbar {
+            if let seriesDetail {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    EmbyItemActions(store: store, item: seriesDetail, includesWatched: false)
+                }
+            }
+        }
+        .task(id: revision) {
+            if loadedRevision != revision || (nextOffset == 0 && hasMore && errorKey == nil) { await reloadPages() }
+        }
+        .task(id: parent?.id) {
+            if let parent, parent.Type == .series { seriesDetail = try? await store.detail(parent) }
+        }
+    }
+
+    private func reloadPages() async {
+        requestID = nil
+        loadedRevision = revision
+        nextOffset = 0
+        items = []
+        hasMore = true
+        await loadPage()
     }
 
     private func loadPage() async {
-        guard !isLoading, hasMore else { return }
-        isLoading = true
+        guard requestID == nil, hasMore else { return }
+        let id = UUID()
+        let requestedRevision = revision
+        requestID = id
         errorKey = nil
-        defer { isLoading = false }
+        defer { if requestID == id { requestID = nil } }
         do {
-            let page = try await store.items(in: parent.id, start: nextOffset)
+            let page = try await store.items(in: parent?.id, start: nextOffset)
             try Task.checkCancellation()
+            guard requestID == id, requestedRevision == revision else { return }
             var seen = Set(items.map(\.id))
             items += page.Items.filter { ($0.isFolder || $0.isVideo) && seen.insert($0.id).inserted }
             nextOffset += page.Items.count
             hasMore = !page.Items.isEmpty && (page.TotalRecordCount.map { nextOffset < $0 } ?? (page.Items.count >= 48))
         } catch {
-            if !Task.isCancelled { errorKey = EmbyLibraryStore.message(for: error) }
+            if requestID == id, !Task.isCancelled, !(error is CancellationError) {
+                errorKey = EmbyLibraryStore.message(for: error)
+            }
         }
     }
 }
@@ -336,6 +382,60 @@ private struct EmbyArtwork: View {
     }
 }
 
+private struct EmbyItemActions: View {
+    @ObservedObject var store: EmbyLibraryStore
+    let item: EmbyMediaEntry
+    let includesWatched: Bool
+    @State private var showsError = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        let data = store.presentedItem(item).UserData
+        let favorite = data?.IsFavorite == true
+        let played = data?.Played == true
+        Menu {
+            Button {
+                update(.favorite(!favorite))
+            } label: {
+                Label(favorite ? "emby.remove_favorite" : "emby.add_favorite",
+                      systemImage: favorite ? "heart.slash" : "heart")
+                    .accessibilityIdentifier("emby.item.favorite")
+            }
+            if includesWatched {
+                Button {
+                    update(.played(!played))
+                } label: {
+                    Label(played ? "emby.mark_unplayed" : "emby.mark_played",
+                          systemImage: played ? "minus.circle" : "checkmark.circle")
+                        .accessibilityIdentifier("emby.item.played")
+                }
+            }
+        } label: {
+            Image(systemName: favorite ? "heart.fill" : "ellipsis.circle")
+                .font(.title3)
+        }
+        .disabled(store.pendingItemActions.contains(item.id))
+        .accessibilityLabel(Text("emby.item_actions"))
+        .accessibilityIdentifier("emby.item.actions")
+        .alert("emby.item_update_failed", isPresented: $showsError) {
+            Button("action.done", role: .cancel) {}
+        } message: {
+            if let errorMessage { Text(LocalizedStringKey(errorMessage)) }
+        }
+    }
+
+    private func update(_ action: EmbyClient.ItemAction) {
+        Task {
+            do { try await store.updateItem(item, action: action) }
+            catch is CancellationError {}
+            catch {
+                errorMessage = EmbyLibraryStore.message(for: error)
+                showsError = true
+            }
+        }
+    }
+}
+
 private struct EmbyDetailView: View {
     @ObservedObject var store: EmbyLibraryStore
     @ObservedObject private var resume = LocalPlaybackResumeStore.shared
@@ -351,7 +451,7 @@ private struct EmbyDetailView: View {
     @State private var errorKey: String?
     @StateObject private var preparation = PlaybackPreparation()
 
-    private var current: EmbyMediaEntry { detail ?? item }
+    private var current: EmbyMediaEntry { store.presentedItem(detail ?? item) }
 
     private var specPills: [String] {
         var pills: [String] = []
@@ -380,15 +480,7 @@ private struct EmbyDetailView: View {
                         }
                     }
                 } logo: {
-                    MediaEditorialTitleBlock(
-                        title: current.Name,
-                        centered: true,
-                        hasLogo: logoImage != nil
-                    ) {
-                        if let logoImage {
-                            Image(uiImage: logoImage).resizable().scaledToFit()
-                        }
-                    }
+                    MediaEditorialImageTitle(title: current.Name, image: logoImage.map { Image(uiImage: $0) })
                 } content: {
                     MediaEditorialSpecStrip(
                         yearOrDate: current.ProductionYear.map(String.init),
@@ -404,25 +496,16 @@ private struct EmbyDetailView: View {
                     previewSource = await store.livePreviewSource(current, allowClip: allowClip)
                 }
                 .task(id: "\(current.id)-\(current.ImageTags?["Logo"] ?? "")") {
-                    logoImage = await store.logo(current)
+                    logoImage = nil
+                    let image = await store.logo(current)
+                    if !Task.isCancelled { logoImage = image }
                 }
 
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 10) {
                         Button { play(fromBeginning: false) } label: {
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    Circle().fill(Color.white).frame(width: 34, height: 34)
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(.black)
-                                }
-                                Text(LocalizedStringKey(hasResume ? "emby.continue" : "emby.play"))
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
+                            MediaCinemaPlayLabel(Text(LocalizedStringKey(hasResume ? "emby.continue" : "emby.play")),
+                                isPreparing: preparation.isPreparing)
                         }
                         .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: AppTheme.accent))
                         .accessibilityIdentifier("emby.detail.play")
@@ -438,16 +521,16 @@ private struct EmbyDetailView: View {
                             }
                             .buttonStyle(MediaCinemaAuxButtonStyle())
                         }
-                    }
-                    .disabled(preparation.isPreparing)
-
-                    if preparation.isPreparing { ProgressView().tint(.white) }
-                    if let errorKey { Text(LocalizedStringKey(errorKey)).foregroundStyle(.secondary) }
-                    if let overview = MediaDetailSummary.normalized(current.Overview) {
-                        MediaDetailSection(title: Text("影片简介")) {
-                            MediaDetailSummary(overview)
+                        if let detail {
+                            EmbyItemActions(store: store, item: detail, includesWatched: true)
+                                .buttonStyle(.bordered)
                         }
                     }
+                    .disabled(preparation.isPreparing || store.pendingItemActions.contains(item.id))
+
+                    if preparation.isPreparing { ProgressView().tint(.white) }
+                    if let errorKey { Text(LocalizedStringKey(errorKey)).foregroundStyle(DeviceInformationStyle.note) }
+                    MediaEditorialOverview(current.Overview)
                 }
                 .frame(maxWidth: 820, alignment: .leading)
                 .padding(.horizontal, 18)

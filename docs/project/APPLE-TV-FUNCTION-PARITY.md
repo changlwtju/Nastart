@@ -1,5 +1,37 @@
 # Apple TV 与 iPhone/iPad 功能对照
 
+2026-12-14 **Apple TV 免费栈列实播补验通过，tvOS 正式权益与 Sandbox 窗口单列**。`Apple TV 4K`（`1f19c8df…`，软件遥控）在免费「栈列」下已完成真实 NAS 文件浏览、Jellyfin 详情与起播出画，与 `iPhone 13` / `iPad A16` 同批闭环（不重测、不改门控）；实体 Siri Remote 与 HDMI 继续单窗口验收。iOS 两台设备即将整理独立 Sandbox 与 CloudKit 同步前置条件，`tvOS`（`com.changliwen.nastart.tv`）正式 StoreKit 权益与同步接入单列保留、不混入该轮 iOS 验收。 [收口与前置清单](../archive/handoffs/2026-12/GEMINI-2026-12-14-PLUS-BATCH1-CLOSEOUT-AND-SANDBOX-PREFLIGHT.md)
+
+2026-12-14 **Plus 第一批三端真机基础门控通过并统一端间「流光」引导口径**。`Apple TV 4K`（`1f19c8df…`、软件遥控）与 `iPhone 13` / `iPad A16`（`3e78f506…`）均已真机验证免费「栈列」与「流光」门控：`TV` 无权益点按「流光」弹「需要 Nastart Plus」，关闭 Plus 回退清流且保留 `glassDeck` 键值、重开自动恢复流光；`iPhone` / `iPad` 走主题预览加 Plus 引导而非弹窗，维持现有交互不强改。免费栈列下文件与影音库至起播首帧、真实订阅到期／恢复购买／跨端同步及实体遥控仍待 Muse 独立验收，`TVCloudSyncStore` 纳入 Plus 与多 NAS 槽位待确认。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-14-PLUS-BATCH1-DEVICE.md) · [整改交接](../archive/handoffs/2026-12/GEMINI-2026-12-14-PLUS-BATCH1-STACKED-FREE-AND-EXPIRY.md)
+
+2026-12-14 **双端 Plus 权益第一批对齐（栈列跨端免费、流光非破坏到期回退）**。Apple TV 与 iPhone/iPad 已对齐将「栈列（`commandCenter`）」纳入免费外观，并修正 `TVActiveStackedTheme`、`TVInformationCard` 的 Release 分支及 `TVDisconnectedLaunchpad` 渲染解析，确保不依赖 Debug 开关在 Release 下亦可启用栈列；同时移除 `TVAppearanceSettings` 与 `TVPlusView` 对已存 `glassDeck` 偏好的破坏性覆盖，未付费或到期时仅渲染回退为 `cleanGrid`。iOS 与 tvOS 定向单测/UI 回归及通用 Debug/Release 构建全部通过；Apple TV `TVCloudSyncStore` 的 StoreKit / Plus 权益门控留待第 2 批单独决策。 [第一批整改交接](../archive/handoffs/2026-12/GEMINI-2026-12-14-PLUS-BATCH1-STACKED-FREE-AND-EXPIRY.md)
+
+2026-12-14 **电视「设备」页入口分工盘点与双主题全路径回归**。对比清流/流光 3 列与栈列 1 列遥控步数后保留 7 格分工：不合并「资源概览」（硬件摘要）、「服务资源」（跨类筛选与搜索）、「容器」（含栈列双栏）与「套件」，避免步数拉长或隐藏功能；补全清流深色与栈列顶栏首下落「文件」及 5 项常用入口 Back 回原卡离线验证（`NastartTVTests` `142/142`、`TVLaunchTests` `13/13`、通用 Debug/Release 通过）。实体 Siri Remote 下的栈列设备、「我的」双主题回焦/两级 Back/取消断开及真实待办回焦继续交 Muse。 [盘点交接](../archive/handoffs/2026-12/GEMINI-2026-12-14-TV-DEVICES-ENTRY-DIVISION-AUDIT.md)
+
+2026-12-14 **电视设置采用影音优先信息架构**。「我的」首组为播放器、外观和启动台设置，其次是连接与同步、账户与支持。播放器设置跳转到共用连接管理，独立影音授权与 NAS 断开确认都从该页管理。设备和事项的实体遥控、真实续播和待办详情继续现场验收。 [功能区审核与交接](../archive/handoffs/2026-12/CODEX-2026-12-14-TV-SETTINGS-AND-IPHONE-DUO-REVIEW.md)
+
+2026-12-14 **电视启动台返回焦点随内容变化恢复**。续播和影视／音乐各自沿用原卡身份。条目消失时优先选择同组仍可用的相邻卡，模拟器已验证列表刷新后避开新插入的首卡并回到原邻居。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-14-TV-LAUNCHPAD-FOCUS-FALLBACK.md)
+
+2026-12-14 **电视启动台影音优先**。首屏按影视和音乐分列，优先提供 Jellyfin 继续观看及已保存授权的影音库。电视的显示偏好在「我的 → 启动台设置」，资源与连接诊断从「设备」进入。保留原服务库详情和播放路径。真实媒体与实体遥控交 Muse 复核。 [源码与真机清单](../archive/handoffs/2026-12/CODEX-2026-12-14-TV-MEDIA-FIRST-LAUNCHPAD.md)
+
+2026-12-14 **电视「设备」首步下移与三张卡片回焦真机通过（软件遥控）**。Apple TV 4K（tvOS 27.2）保数据覆装签名 Debug ZIP `4648ebfb…`。清流深色下，设备七格正常，顶栏「设备」一次 Down 到「文件」，文件／网络／容器 Back 各回原卡。播放器、连接管理与事项切签沿用 `3e274765…` 软件遥控预验。实体 Siri Remote、真实待办详情回焦仍待 Muse，待办为空时保留待验。AirPlay 另开窗口。 [本包真机回执](../archive/handoffs/2026-12/MUSE-2026-12-14-TV-DEVICES-FIRST-DOWN-DEVICE.md) · [上一包预验](../archive/handoffs/2026-12/MUSE-2026-12-14-TV-DEOPS-FOCUS-DEVICE.md) · [修复与离线回归](../archive/handoffs/2026-12/GEMINI-2026-12-14-TV-DEVICES-TAB-FIRST-DOWN-FIX.md)
+
+2026-12-14 **电视去运维精简与设置／连接／设备／事项遥控回焦**。收敛 `TVPlayerSettingsView` 空白外置播放器提示、`TVDevicesView` 重复发现／Agent 入口并将「媒体与网络」提至首排、改 `TVTasksView`「关注」为组合无障碍只读监测且移除文本新建；设置／连接／设备／事项全数补齐 `.focusSection()` 与 `@FocusState` 返回原入口焦点，`NastartTVTests` `138/138`、`TVLaunchTests` `12/12` 及通用 Debug/Release 构建均过，实体 Siri Remote 真机待 Muse 复核。 [本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-14-TV-DEOPS-FOCUS-OPTIMIZATION.md)
+
+2026-12-14 **电视栈列单集焦点框真机通过**。Apple TV 4K（tvOS 27.2）签名 Debug `09bad7d9…`，真实 36 集季的第 2／3 集橙框完整包含标题及封面。Mac 软件遥控验证 Back 回原集、再回原海报。实体 Siri Remote 单独待验。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-14-TV-STACKED-EPISODE-FOCUS-ROW-DEVICE.md)
+
+2026-12-14 **电视栈列剧集**。真实授权 SMB 库用软件遥控完成选季、进单集与两级回焦。第 2／3 集标题上缘仍裁切，本轮仅针对栈列的集行和外层面板调整裁剪方式，留真机复验。实体遥控待现场。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-14-SERIES-DYNAMIC-TYPE-AND-TV-CLIPPING-DEVICE.md) · [候选交接](../archive/handoffs/2026-12/CODEX-2026-12-14-FINGERPRINT-TV-SERIES-PLUS-REVIEW.md)
+
+2026-12-13 **电视栈列分类与 Docker 容器**。深色真机证收藏、计数 1 和勾选同行，两位数沿用模拟器。软件遥控完成容器左右切栏、返回原容器和设备入口。实体遥控待复验。 [真机回执](../archive/handoffs/2026-12/MUSE-2026-12-13-STACKED-CONTAINERS-AND-TV-CATEGORY-DEVICE.md)
+
+2026-12-13 **栈列四根页及首批子页**。设备文件信息、音乐专辑和外观内联表单适配横向切栏。模拟器验证文件回原行及共享、专辑回原卡、外观回原显示项及根页入口。实体 Siri Remote 待验。 [首批交接](../archive/handoffs/2026-12/CODEX-2026-12-13-STACKED-APP-LAYOUT-BATCH-1.md)
+
+2026-12-13 **启动台状态与栈列**。NAS 与在线状态同行，当前运行时长降为二级。栈列连接页显示连续资源条与类别／服务分栏，需关注筛选保留原类别。实体遥控切换、焦点和实际读数待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-13-TV-STACKED-LAUNCHPAD-PARITY.md)
+
+2026-12-13 **Audio Station 大库分页**。Apple TV 的专辑、歌曲、艺术家及歌单支持按服务端实际页长继续浏览，目录、筛选及会话各自核对。后页选曲沿用原队列。真实授权库及实体遥控待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-13-TV-AUDIO-STATION-CATALOG-PAGING.md)
+
+2026-12-13 **Emby 收藏与观看状态**。Apple TV 接入 iOS 已有的账号收藏分页、电影与单集已看／未看及继续观看刷新。独立夹具通过，实体遥控和真实 Emby 状态回读待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-13-TV-EMBY-FAVORITES-AND-WATCHED.md)
+
 2026-11-01 [设置补验后续](../archive/handoffs/2026-11/2026-11-01-OFFLINE-SETTINGS-RECOVERY-AND-PRIVACY-PREVIEW-THEME.md)：移动共用外观/凭据/导出行及目录反馈已补有限交互，Pad大字同步竖横屏已看；TV服务摘要仅编译及隔离启动，CUA两次超时、0图，不算三端UI验收。Pad英文服务四行可见但页脚被Debug标记遮挡；真实宿主/遥控/读屏仍待。
 
 2026-11-01 [播放器服务清单共用行](../archive/handoffs/2026-11/2026-11-01-SHARED-PLAYER-SERVICE-INVENTORY-ROWS.md)：四服务顺序/图标/状态及未接原生说明共用，清单与授权分开，模型/发现/播放不改。446输入/5既有源资源/其余441同，两语言各加10键、原值保持。初始措辞六配置过后改为清单显示在线，最终仅TV模拟器过；移动模拟器触2GiB保留线主动终止，余配置未重建，无新候选。旧签名包明确不匹配当前源；空间约3.55GiB已阻止采图，0模拟器/图/真机/NAS/播放，UI未验，114格无新P。

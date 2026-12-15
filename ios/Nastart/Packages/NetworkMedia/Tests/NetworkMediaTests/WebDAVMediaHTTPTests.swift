@@ -17,7 +17,7 @@ final class WebDAVMediaHTTPTests: XCTestCase {
     private func startPeer(useTLS: Bool) async throws {
         process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-u", "-c", #"""
-import http.server,pathlib,sys,json,time,re,hashlib,ssl
+import http.server,pathlib,sys,json,time,re,hashlib,ssl,urllib.parse
 root=pathlib.Path(sys.argv[1])
 class Handler(http.server.BaseHTTPRequestHandler):
  protocol_version='HTTP/1.1'
@@ -26,15 +26,61 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.send_response(status)
   for k,v in headers.items():self.send_header(k,v)
   self.send_header('Content-Length','0');self.send_header('Connection','close');self.end_headers();self.close_connection=True
+ def do_POST(self):
+  action=urllib.parse.parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+  method=action.get('method',[None])[0]
+  mode=self.path.split('/')[1]
+  if not mode.startswith('dsm-'):return self.empty(405)
+  if method=='query':
+   data={action['query'][0]:{'path':'entry.cgi','minVersion':1,'maxVersion':2}}
+  elif method=='getinfo' and action.get('_sid')==['fixture+sid&private']:
+   paths=json.loads(action['path'][0])
+   if paths!=['/video','/video/片名 + 01.mp4']:return self.empty(400)
+   changed=(root/'file-station-changed').exists()
+   physical='/outside' if mode=='dsm-outside' else '/volume1/video'
+   data={'files':[{'path':paths[0],'isdir':True,'additional':{'real_path':'/volume1/video'}},
+                  {'path':paths[1],'isdir':False,'additional':{'real_path':physical+'/片名 + 01.mp4',
+                    'size':65536,'time':{'mtime':1235 if changed else 1234}}}]}
+  else:return self.empty(403)
+  body=json.dumps({'success':True,'data':data}).encode()
+  self.send_response(200);self.send_header('Content-Type','application/json')
+  self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def do_PROPFIND(self):
   self.rfile.read(int(self.headers.get('Content-Length','0')))
+  with (root/'propfind').open('a')as f:f.write(json.dumps({'path':self.path,'auth':self.headers.get('Authorization')is not None})+'\n')
+  if self.path.startswith('/redirectdav/'):
+   return self.empty(302,{'Location':'/unexpecteddav/'})
+  if self.path.startswith('/slowdav/'):time.sleep(6)
+  if self.path.startswith('/retry503/'):
+   cnt=len((root/'propfind').read_text().splitlines())
+   if cnt==1:return self.empty(503)
+  if self.path.startswith('/scoped-dav/'):
+   if self.path not in ['/scoped-dav/movies/','/scoped-dav/shows/']:return self.empty(403)
+   if self.headers.get('Authorization')!='Basic dGVzdDp0ZXN0':
+    return self.empty(401,{'WWW-Authenticate':'Basic realm="fixture"'})
+   if self.path.endswith('/shows/') and (root/'deny-shows').exists():return self.empty(403)
+   body=f'''<d:multistatus xmlns:d="DAV:">
+    <d:response><d:href>{self.path}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+    <d:response><d:href>{self.path}updated.mkv</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>65536</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+    </d:multistatus>'''.encode()
+   self.send_response(207);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+  if self.path.startswith('/authdav/'):
+   if self.headers.get('Authorization')!='Basic dGVzdDp0ZXN0':
+    return self.empty(401,{'WWW-Authenticate':'Basic realm="fixture"'})
+   body=b'''<d:multistatus xmlns:d="DAV:">
+    <d:response><d:href>/authdav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+    </d:multistatus>'''
+   self.send_response(207);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
   body=b'''<d:multistatus xmlns:d="DAV:">
    <d:response><d:href>/ok/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
    <d:response><d:href>/ok/video.mp4</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>65536</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
    </d:multistatus>'''
+  if self.path in ['/retry503/','/slowdav/']:
+   body=body.replace(b'/ok/',self.path.encode())
   self.send_response(207);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def do_GET(self):
   mode=self.path.split('/')[1]
+  if mode.startswith('dsm-'):return self.file_station_download(mode)
   with (root/'requests').open('a')as f:f.write(json.dumps({'path':self.path,'range':self.headers.get('Range'),'version':self.headers.get('If-Match'),'date':self.headers.get('If-Unmodified-Since'),'encoding':self.headers.get('Accept-Encoding'),'auth':self.headers.get('Authorization')is not None,'cookie':self.headers.get('Cookie')is not None})+'\n')
   sidecar={'/ok/video.nfo':b'<movie><title>Fixture</title></movie>', '/ok/poster.jpg':b'fixture-artwork'}.get(self.path)
   if sidecar is not None:
@@ -74,6 +120,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
    if mode=='chunked':self.wfile.write(f'{len(body):x}\r\n'.encode()+body+b'\r\n0\r\n\r\n')
    else:self.wfile.write(body)
   except(BrokenPipeError,ConnectionResetError):pass
+ def file_station_download(self,mode):
+  fields=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+  try:
+   if json.loads(fields.pop('path')[0])!=['/video/片名 + 01.mp4']:return self.empty(403)
+  except (KeyError,ValueError):return self.empty(403)
+  if fields!={'api':['SYNO.FileStation.Download'],'version':['2'],'method':['download'],
+       'mode':['"open"'],'_sid':['fixture+sid&private']}:return self.empty(403)
+  header=self.headers.get('Range','')
+  with (root/'requests').open('a') as f:f.write(json.dumps({'path':mode,'range':header})+'\n')
+  if mode=='dsm-redirect':return self.empty(302,{'Location':'/forbidden/video.mp4'})
+  if mode=='dsm-ignored':return self.empty(200)
+  m=re.fullmatch(r'bytes=(\d+)-(\d+)',header)
+  if not m or self.headers.get('Accept-Encoding')!='identity':return self.empty(416)
+  start,end=map(int,m.groups())
+  if not 0<=start<=end<65536:return self.empty(416)
+  if mode=='dsm-change' and start>0:(root/'file-station-changed').touch()
+  body=bytes((i%251 for i in range(start,end+1)))
+  self.send_response(206)
+  self.send_header('Content-Type','application/octet-stream')
+  self.send_header('Content-Range',f'bytes {start}-{end}/{65537 if mode=="dsm-wrong-size" else 65536}')
+  self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_threads=True
 if sys.argv[2]=='tls':
  context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -103,6 +170,90 @@ if sys.argv[2]=='tls':
     private func requests() throws -> [[String: Any]] {
         guard let data = try? String(contentsOf: directory.appendingPathComponent("requests")) else { return [] }
         return try data.split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+    }
+
+    private func projection(_ mode: String, validate: @escaping @Sendable () async throws -> Void = {}) throws
+        -> (FileStationSource, NetworkLibrary, RemoteMediaEntry) {
+        let address = "http://127.0.0.1:\(port)/dsm-\(mode)"
+        let source = try FileStationSource(address: address, sid: "fixture+sid&private", validate: validate)
+        var library = NetworkLibrary(name: "DSM fixture", scope: try WebDAVScope(address: address),
+                                     root: try DAVPath("video"), fileStationAccount: "fixture")
+        let item = RemoteMediaEntry(path: try DAVPath("video/片名 + 01.mp4"), isDirectory: false, size: 65536, modified: "1234.0")
+        library.files = [item]
+        return (source, library, item)
+    }
+
+    func testFileStationProjectionPlaysThroughScopedLoopbackAndSeeks() async throws {
+        let (source, library, item) = try projection("valid")
+        let reader = try await source.playbackReader(library: library, file: item)
+        let bridge = WebDAVPlaybackSession(reader: reader)
+        defer { bridge.stop() }
+        let url = try await bridge.start()
+        let playback = try NetworkMediaPlaybackSource(library: library, file: item, playbackURL: url,
+                                                      title: "Fixture", validatedReader: reader)
+        XCTAssertEqual(playback.originURL.absoluteString, library.address)
+        XCTAssertEqual(url.host, "127.0.0.1")
+        XCTAssertNil(url.query)
+        XCTAssertNil(url.user)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url)
+        request.setValue("bytes=32768-32771", forHTTPHeaderField: "Range")
+        let (bytes, response) = try await session.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(bytes, Data((32768...32771).map { UInt8($0 % 251) }))
+        XCTAssertEqual(try requests().compactMap { $0["range"] as? String }, ["bytes=0-1", "bytes=32768-32771"])
+    }
+
+    func testFileStationProjectionRejectsStaleOrOutsideFileBeforeReading() async throws {
+        let (source, library, item) = try projection("outside")
+        do {
+            _ = try await source.playbackReader(library: library, file: item)
+            XCTFail("Outside real path was accepted")
+        } catch { XCTAssertEqual(error as? NetworkMediaError, .outsideRoot) }
+        var reindexed = library
+        reindexed.files = []
+        do {
+            _ = try await source.playbackReader(library: reindexed, file: item)
+            XCTFail("Missing index entry was accepted")
+        } catch { XCTAssertEqual(error as? NetworkMediaPlaybackError, .staleFile) }
+        XCTAssertTrue(try requests().isEmpty)
+    }
+
+    func testFileStationProjectionRejectsUnsupportedRangeAndRedirect() async throws {
+        for mode in ["ignored", "wrong-size", "redirect"] {
+            let (source, library, item) = try projection(mode)
+            do {
+                _ = try await source.playbackReader(library: library, file: item)
+                XCTFail("Invalid byte response was accepted: \(mode)")
+            } catch {
+                if mode == "redirect" { XCTAssertEqual(error as? NetworkMediaError, .redirect) }
+                else { XCTAssertEqual(error as? NetworkMediaPlaybackError, .invalidRangeResponse) }
+            }
+        }
+        XCTAssertFalse(try requests().contains { ($0["path"] as? String)?.contains("forbidden") == true })
+    }
+
+    func testFileStationProjectionDropsBytesIfVersionChangesOrSessionIsRevoked() async throws {
+        actor Session {
+            var active = true
+            func revoke() { active = false }
+            func validate() throws { if !active { throw NetworkMediaError.fileStationUnavailable } }
+        }
+        let state = Session()
+        let (source, library, item) = try projection("change", validate: { try await state.validate() })
+        let reader = try await source.playbackReader(library: library, file: item)
+        do {
+            try await reader.stream(offset: 4, count: 5) { _ in XCTFail("Changed file delivered bytes") }
+            XCTFail("Changed file was accepted")
+        } catch { XCTAssertEqual(error as? NetworkMediaPlaybackError, .staleFile) }
+        await state.revoke()
+        let count = try requests().count
+        do {
+            try await reader.stream(offset: 9, count: 5) { _ in XCTFail("Revoked session delivered bytes") }
+            XCTFail("Revoked session was accepted")
+        } catch { XCTAssertEqual(error as? NetworkMediaError, .fileStationUnavailable) }
+        XCTAssertEqual(try requests().count, count)
     }
 
     func testApprovedHTTPSAnchorIsUsedForListingMetadataArtworkAndRanges() async throws {
@@ -348,6 +499,159 @@ if sys.argv[2]=='tls':
         let rows = try requests().compactMap { $0["range"] as? String }
         XCTAssertTrue(rows.contains("bytes=1048576-2097168"))
         XCTAssertEqual(Set(rows), ["bytes=0-1048575", "bytes=1048576-2097168"])
+    }
+
+    func testPooledAuthenticationIsDirectoryScopedAndRedirectsAreNotFollowed() async throws {
+        let client = WebDAVClient(scope: try WebDAVScope(address: "http://127.0.0.1:\(port)/"),
+                                  credential: WebDAVCredential(username: "test", password: "test"))
+        _ = try await client.list(DAVPath("authdav"))
+        _ = try await client.list(DAVPath("ok"))
+        do { _ = try await client.list(DAVPath("redirectdav")); XCTFail("redirect followed") }
+        catch { XCTAssertEqual(error as? NetworkMediaError, .redirect) }
+        let contents = try String(contentsOf: directory.appendingPathComponent("propfind"))
+        let rows = try contents.split(separator: "\n").map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }
+        XCTAssertEqual(rows.compactMap { $0["path"] as? String }, ["/authdav/", "/authdav/", "/ok/", "/redirectdav/"])
+        XCTAssertEqual(rows.compactMap { $0["auth"] as? Bool }, [false, true, false, false])
+    }
+
+    func testCancelledPooledListingSettlesWithoutRetryingOrStoppingAnotherListing() async throws {
+        let client = WebDAVClient(scope: try WebDAVScope(address: "http://127.0.0.1:\(port)/"))
+        let cancelled = expectation(description: "pooled listing cancelled")
+        let slow = Task {
+            do { _ = try await client.list(DAVPath("slowdav")); XCTFail("cancelled read returned") }
+            catch { XCTAssertTrue(error is CancellationError) }
+            cancelled.fulfill()
+        }
+        let trace = directory.appendingPathComponent("propfind")
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: trace.path) {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: trace.path))
+        let good = try await client.list(DAVPath("ok"))
+        slow.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        XCTAssertEqual(good.map(\.path.displayPath), ["ok/video.mp4"])
+        let contents = try String(contentsOf: trace)
+        XCTAssertEqual(contents.split(separator: "\n").filter { $0.contains("/slowdav/") }.count, 1)
+    }
+
+    func testLateInvalidationCannotEvictReplacementTransport() throws {
+        let pool = DAVSessionPool()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:1/"))
+        let first = try XCTUnwrap(pool.transport(for: url, credential: nil))
+        pool.invalidate(first)
+        let replacement = try XCTUnwrap(pool.transport(for: url, credential: nil))
+        XCTAssertFalse(first === replacement)
+        pool.invalidate(first)
+        XCTAssertTrue(replacement === pool.transport(for: url, credential: nil))
+    }
+
+    func testPooledWebDAVClientReusesBasicAuthUpFrontAndRetriesTransient503() async throws {
+        let authClient = WebDAVClient(
+            scope: try WebDAVScope(address: "http://127.0.0.1:\(port)/"),
+            credential: WebDAVCredential(username: "test", password: "test")
+        )
+        _ = try await authClient.list(DAVPath("authdav"))
+        _ = try await authClient.list(DAVPath("authdav"))
+        let propfindRaw = try String(contentsOf: directory.appendingPathComponent("propfind"))
+        let propfindRows = try propfindRaw.split(separator: "\n").map {
+            try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any]
+        }
+        // First call: unauth (401) + auth (207); second call: upfront auth (207) -> 3 total requests, not 4.
+        XCTAssertEqual(propfindRows.count, 3)
+        XCTAssertEqual(propfindRows.last?["auth"] as? Bool, true)
+
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("propfind"))
+        let retryClient = WebDAVClient(scope: try WebDAVScope(address: "http://127.0.0.1:\(port)/"))
+        let listed = try await retryClient.list(DAVPath("retry503"))
+        XCTAssertEqual(listed.map(\.path.displayPath), ["retry503/video.mp4"])
+    }
+
+    private static let scopedClient: @Sendable (NetworkLibrary) throws -> any ReadOnlyDirectorySource = { library in
+        WebDAVClient(scope: try WebDAVScope(address: library.address),
+                     credential: WebDAVCredential(username: "test", password: "test"))
+    }
+
+    private func listingPaths() throws -> [String] {
+        let trace = try String(contentsOf: directory.appendingPathComponent("propfind"))
+        return try trace.split(separator: "\n").map {
+            let row = try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+            return try XCTUnwrap(row?["path"] as? String)
+        }
+    }
+
+    func testWebDAVCredentialReplacementUsesLinkedFoldersAndCommitsOnlyAfterBothSucceed() async throws {
+        let scope = try WebDAVScope(address: "http://127.0.0.1:\(port)/scoped-dav/")
+        let store = NetworkLibraryStore(directory: directory)
+        let original = NetworkStorageConnection(name: "Existing WebDAV", scope: scope)
+        try await store.addConnection(original)
+        for name in ["movies", "shows"] {
+            let root = try DAVPath(name)
+            var library = NetworkLibrary(name: name, scope: scope, root: root, connectionID: original.id)
+            library.files = [RemoteMediaEntry(path: try root.appendingLiteralName("existing.mkv"), isDirectory: false, size: 42)]
+            library.lastCompletedScan = Date()
+            try await store.add(library)
+        }
+        let oldLibraries = try await store.libraries()
+        let index = directory.appendingPathComponent("libraries-v1.json")
+        let oldIndex = try Data(contentsOf: index)
+        let replacement = NetworkStorageConnection(name: original.name, scope: scope)
+        let folders = try oldLibraries.map { (original: $0, replacement: try replacement.replacement(for: $0)) }
+
+        let changedScope = try WebDAVScope(address: "http://127.0.0.1:\(port)/scoped-dav/other/")
+        let changedAddress = NetworkStorageConnection(name: original.name, scope: changedScope)
+        let changedFolders = try oldLibraries.map { (original: $0, replacement: try changedAddress.replacement(for: $0)) }
+        do {
+            try await store.replaceConnection(original, replacement: changedAddress, folders: changedFolders,
+                                              preservingCorrections: true, source: Self.scopedClient)
+            XCTFail("A changed address needs a readable starting directory")
+        } catch { XCTAssertEqual(error as? NetworkMediaError, .http(403)) }
+        XCTAssertEqual(try listingPaths(), ["/scoped-dav/other/"])
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("propfind"))
+
+        let deny = directory.appendingPathComponent("deny-shows")
+        try Data().write(to: deny)
+        do {
+            try await store.replaceConnection(original, replacement: replacement, folders: folders,
+                                              preservingCorrections: true, source: Self.scopedClient)
+            XCTFail("A rejected linked folder must stop the replacement")
+        } catch { XCTAssertEqual(error as? NetworkMediaError, .http(403)) }
+        XCTAssertEqual(try Data(contentsOf: index), oldIndex)
+        let failedLibraries = try await store.libraries()
+        let failedConnections = try await store.connections()
+        XCTAssertEqual(failedLibraries, oldLibraries)
+        XCTAssertEqual(failedConnections, [original])
+        XCTAssertEqual(Set(try listingPaths()), ["/scoped-dav/movies/", "/scoped-dav/shows/"])
+
+        try FileManager.default.removeItem(at: deny)
+        try await store.replaceConnection(original, replacement: replacement, folders: folders,
+                                          preservingCorrections: true, source: Self.scopedClient)
+        let reopened = NetworkLibraryStore(directory: directory)
+        let savedLibraries = try await reopened.libraries()
+        let savedConnections = try await reopened.connections()
+        XCTAssertEqual(savedConnections, [replacement])
+        XCTAssertEqual(savedLibraries.map(\.connectionID), [replacement.id, replacement.id])
+        XCTAssertEqual(savedLibraries.map(\.root), oldLibraries.map(\.root))
+        XCTAssertEqual(savedLibraries.map { $0.files.map(\.path.displayPath) }, [["movies/updated.mkv"], ["shows/updated.mkv"]])
+        XCTAssertEqual(Set(try listingPaths()), ["/scoped-dav/movies/", "/scoped-dav/shows/"])
+    }
+
+    func testWebDAVCredentialReplacementWithoutFoldersStillChecksStartingDirectory() async throws {
+        let scope = try WebDAVScope(address: "http://127.0.0.1:\(port)/scoped-dav/")
+        let store = NetworkLibraryStore(directory: directory)
+        let original = NetworkStorageConnection(name: "Existing WebDAV", scope: scope)
+        try await store.addConnection(original)
+        let replacement = NetworkStorageConnection(name: original.name, scope: scope)
+        do {
+            try await store.replaceConnection(original, replacement: replacement, folders: [],
+                                              preservingCorrections: true, source: Self.scopedClient)
+            XCTFail("A connection without folders needs a readable starting directory")
+        } catch { XCTAssertEqual(error as? NetworkMediaError, .http(403)) }
+        let savedConnections = try await store.connections()
+        XCTAssertEqual(savedConnections, [original])
+        XCTAssertEqual(try listingPaths(), ["/scoped-dav/"])
     }
 }
 #endif

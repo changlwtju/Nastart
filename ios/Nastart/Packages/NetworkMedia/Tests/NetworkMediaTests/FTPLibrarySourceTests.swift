@@ -94,10 +94,60 @@ final class FTPLibrarySourceTests: XCTestCase {
         XCTAssertEqual(try commands().filter { $0 == "PASS" }.count, 1)
         XCTAssertFalse(try commands().contains("STOR"))
     }
+    func testInterruptedPassiveTransferRebuildsTheExistingSessionOnce() async throws {
+        let source = try networkStorageSource(scope: scope, credential: credential)
+        let root = try DAVPath()
+        _ = try await source.list(root)
+        try Data().write(to: directory.appendingPathComponent("abort-next-listing"))
+        let entries = try await source.list(root)
+        XCTAssertEqual(entries.map(\.path.name), ["电影 100%"])
+        XCTAssertEqual(try commands().filter { $0 == "PASS" }.count, 2)
+        _ = try await source.list(root)
+        XCTAssertEqual(try commands().filter { $0 == "PASS" }.count, 2)
+    }
+
+    func testCancellingQueuedListingDoesNotWaitForActiveTransferOrReplaceSession() async throws {
+        let source = try networkStorageSource(scope: scope, credential: credential)
+        let root = try DAVPath()
+        let hold = directory.appendingPathComponent("hold-listing")
+        let held = directory.appendingPathComponent("listing-held")
+        try Data().write(to: hold)
+        defer { try? FileManager.default.removeItem(at: hold) }
+        let active = Task { try await source.list(root) }
+        defer { active.cancel() }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: held.path) {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
+
+        let cancelled = expectation(description: "cancelled without waiting for FTP")
+        let pending = Task {
+            do { _ = try await source.list(root); XCTFail("Queued read should be cancelled") }
+            catch { XCTAssertTrue(error is CancellationError) }
+            cancelled.fulfill()
+        }
+        // Give the second operation time to enter the serialized queue.
+        try await Task.sleep(for: .milliseconds(100))
+        pending.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        try FileManager.default.removeItem(at: hold)
+        _ = try await active.value
+        _ = try await source.list(root)
+        XCTAssertEqual(try commands().filter { $0 == "PASS" }.count, 1)
+        XCTAssertEqual(try commands().filter { $0 == "MLSD" }.count, 2)
+    }
+
     func testWrongPasswordIsNotRetried() async throws {
         let source = try networkStorageSource(scope: try scope, credential: WebDAVCredential(username: "fixture", password: "wrong"))
-        do { _ = try await source.list(try DAVPath()); XCTFail("Expected refusal") }
-        catch { XCTAssertEqual(error as? FTPReadError, .unexpected(530)) }
+        let root = try DAVPath()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<3 {
+                group.addTask {
+                    do { _ = try await source.list(root); XCTFail("Expected refusal") }
+                    catch { XCTAssertEqual(error as? FTPReadError, .unexpected(530)) }
+                }
+            }
+        }
         XCTAssertEqual(try commands().filter { $0 == "PASS" }.count, 1)
     }
     func testRangeDeliversExactBytesFromOffset() async throws {
@@ -110,6 +160,53 @@ final class FTPLibrarySourceTests: XCTestCase {
         try await reader.stream(offset: Int64(video.count) - 100, count: 100) { tail.append($0) }
         XCTAssertEqual(tail, Data(video.suffix(100)))
     }
+    func testUniqueRotationWithSameSizeAndTimestampRevalidatesOncePerPlayback() async throws {
+        let (library, file) = try await indexed()
+        let marker = directory.appendingPathComponent("rotate-unique")
+        try Data().write(to: marker)
+        let resource = try FTPMediaResource(library: library, file: file, credential: credential)
+        let scanListings = try commands().filter { $0 == "MLSD" }.count
+        try await resource.prepareForPlayback()
+        XCTAssertEqual(try commands().filter { $0 == "MLSD" }.count, scanListings + 1)
+        var received = Data()
+        try await resource.stream(offset: 32, count: 12) { received.append($0) }
+        XCTAssertEqual(received, Data(video[32..<44]))
+        XCTAssertEqual(try commands().filter { $0 == "MLSD" }.count, scanListings + 1)
+
+        try FileManager.default.removeItem(at: marker)
+        do {
+            try await resource.stream(offset: 64, count: 12) { _ in XCTFail("A second version must never deliver bytes") }
+            XCTFail("Expected stale file")
+        } catch {
+            XCTAssertEqual(error as? NetworkMediaPlaybackError, .staleFile)
+            XCTAssertEqual(resource.playbackFailure, .staleFile)
+        }
+        let message = try XCTUnwrap(resource.playbackFailure?.errorDescription)
+        XCTAssertTrue(message.contains("刷新") || message.contains("Refresh"))
+    }
+
+    func testUniqueRevalidationRejectsDisagreeingListingsBeforeRETR() async throws {
+        let (library, file) = try await indexed()
+        try Data().write(to: directory.appendingPathComponent("rotate-unique"))
+        try Data().write(to: directory.appendingPathComponent("conflicting-unique"))
+        let resource = try FTPMediaResource(library: library, file: file, credential: credential)
+        do { try await resource.prepareForPlayback(); XCTFail("Conflicting versions must fail") }
+        catch { XCTAssertEqual(error as? NetworkMediaPlaybackError, .staleFile) }
+        // The scan reads an NFO. Playback must never reach REST or the video transfer.
+        XCTAssertFalse(try commands().contains("REST"))
+    }
+
+    func testRefreshRecoversFromUnsupportedFactSelectionAndReportsBlockedPassivePort() async throws {
+        let source = try networkStorageSource(scope: scope, credential: credential)
+        try Data().write(to: directory.appendingPathComponent("refuse-fact-selection"))
+        let files = try await ReadOnlyLibraryScanner.scan(source: source, root: DAVPath())
+        XCTAssertEqual(files.first?.metadata?.title, "盗梦空间")
+        XCTAssertTrue(try commands().filter { $0 == "OPTS" }.count >= 2)
+        try Data().write(to: directory.appendingPathComponent("blocked-passive-port"))
+        do { _ = try await source.list(DAVPath()); XCTFail("Expected the passive channel to fail") }
+        catch { XCTAssertEqual(error as? FTPReadError, .dataConnectionUnavailable) }
+    }
+
     func testChangedFileStopsPlayback() async throws {
         let (library, file) = try await indexed()
         let path = directory.appendingPathComponent("root/电影 100%/盗梦空间/Inception.mkv")

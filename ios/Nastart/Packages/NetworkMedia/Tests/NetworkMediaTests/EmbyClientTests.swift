@@ -16,6 +16,10 @@ final class EmbyClientTests: XCTestCase {
             responses = bodies.map { .init(statusCode: 200, data: Data($0.utf8)) }
         }
 
+        init(responses: [PublicMediaServiceResponse]) {
+            self.responses = responses
+        }
+
         func send(_ request: URLRequest) throws -> PublicMediaServiceResponse {
             requests.append(request)
             guard !responses.isEmpty else { throw URLError(.badServerResponse) }
@@ -33,6 +37,159 @@ final class EmbyClientTests: XCTestCase {
         Dictionary(uniqueKeysWithValues: (url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? [])
             .compactMap { item in item.value.map { (item.name, $0) } })
     }
+
+    func testEpisodesFollowServerPageLengthAcrossSeasons() async throws {
+        let first = #"{"Items":[{"Id":"107","Name":"First","Type":"Episode","ParentIndexNumber":1,"IndexNumber":7},{"Id":"108","Name":"Finale","Type":"Episode","ParentIndexNumber":1,"IndexNumber":8}],"TotalRecordCount":4}"#
+        let second = #"{"Items":[{"Id":"201","Name":"Premiere","Type":"Episode","ParentIndexNumber":2,"IndexNumber":1,"UserData":{"PlaybackPositionTicks":430000000}}]}"#
+        let third = #"{"Items":[{"Id":"202","Name":"Second","Type":"Episode","ParentIndexNumber":2,"IndexNumber":2}],"TotalRecordCount":4}"#
+        let transport = Transport([publicInfo, login, first, second, third])
+        let client = try client(transport)
+        let session = try await client.signIn(username: "Viewer", password: "password")
+        let episodes = try await client.episodes(session, seriesID: "show-1")
+
+        XCTAssertEqual(episodes.map(\.id), ["107", "108", "201", "202"])
+        XCTAssertEqual(episodes.first { $0.id == "201" }?.UserData?.PlaybackPositionTicks, 430000000)
+        let requests = Array(await transport.requests.dropFirst(2))
+        XCTAssertEqual(requests.compactMap { query($0.url)["StartIndex"] }, ["0", "2", "3"])
+        for request in requests {
+            XCTAssertEqual(request.url?.path, "/proxy/emby/Shows/show-1/Episodes")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Emby-Token"), "session-token")
+            let params = query(request.url)
+            XCTAssertEqual(params["UserId"], "user-a")
+            XCTAssertEqual(params["Limit"], "100")
+            XCTAssertEqual(params["EnableUserData"], "true")
+            XCTAssertEqual(params["Fields"], "Overview,Chapters")
+        }
+    }
+
+    func testEpisodesWithoutTotalReadToEmptyAndDeduplicateOverlaps() async throws {
+        let first = #"{"Items":[{"Id":"1","Name":"One"},{"Id":"2","Name":"Two"}]}"#
+        let second = #"{"Items":[{"Id":"2","Name":"Two"},{"Id":"3","Name":"Three"}]}"#
+        let transport = Transport([publicInfo, login, first, second, #"{"Items":[]}"#])
+        let client = try client(transport)
+        let session = try await client.signIn(username: "Viewer", password: "password")
+        let episodes = try await client.episodes(session, seriesID: "show-1")
+
+        XCTAssertEqual(episodes.map(\.id), ["1", "2", "3"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests.dropFirst(2).compactMap { query($0.url)["StartIndex"] }, ["0", "2", "4"])
+    }
+
+    func testEpisodesRejectRepeatedOrMissingPagesBeforeReportedTotal() async throws {
+        let first = #"{"Items":[{"Id":"1","Name":"One"}],"TotalRecordCount":2}"#
+        for second in [first, #"{"Items":[]}"#] {
+            let transport = Transport([publicInfo, login, first, second])
+            let client = try client(transport)
+            let session = try await client.signIn(username: "Viewer", password: "password")
+            do {
+                _ = try await client.episodes(session, seriesID: "show-1")
+                XCTFail("An incomplete response cannot produce a successful episode list")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .badServerResponse)
+            }
+            let requests = await transport.requests
+            XCTAssertEqual(requests.count, 4)
+        }
+    }
+
+    func testEpisodesCancellationDoesNotPublishOrRequestNextPage() async throws {
+        let first = #"{"Items":[{"Id":"1","Name":"One"}],"TotalRecordCount":2}"#
+        let transport = Transport([publicInfo, login, first])
+        let client = try EmbyClient(endpoint: endpoint, deviceID: "device-123", version: "0.1.0") { request, _ in
+            let response = try await transport.send(request)
+            if request.url?.path.hasSuffix("/Episodes") == true {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return response
+        }
+        let session = try await client.signIn(username: "Viewer", password: "password")
+        let load = Task { try await client.episodes(session, seriesID: "show-1") }
+        do {
+            _ = try await load.value
+            XCTFail("A cancelled page request cannot publish episodes")
+        } catch is CancellationError {
+            let requests = await transport.requests
+            XCTAssertEqual(requests.count, 3)
+        }
+    }
+
+    func testFavoritesAndPlayedMutationsAreScopedToActiveUser() async throws {
+        let initial = #"{"Id":"100","Name":"Film","Type":"Movie","UserData":{"PlaybackPositionTicks":770000000,"Played":false,"IsFavorite":false}}"#
+        let transport = Transport([publicInfo, login, initial, #"{"IsFavorite":true}"#,
+            #"{"Played":true,"PlaybackPositionTicks":0}"#, #"{"IsFavorite":false}"#, #"{"Played":false}"#])
+        let client = try client(transport)
+        let session = try await client.signIn(username: "Viewer", password: "password")
+        let original = try await client.detail(session, itemID: "100")
+        let data = try XCTUnwrap(original.UserData)
+        let favorite = try await client.updateItem(session, itemID: "100", action: .favorite(true))
+        let favorited = data.applying(favorite, action: .favorite(true))
+        XCTAssertEqual(favorited.PlaybackPositionTicks, 770000000, "A partial favorite reply preserves the bookmark")
+        XCTAssertEqual(favorited.IsFavorite, true)
+        let played = try await client.updateItem(session, itemID: "100", action: .played(true))
+        let watched = favorited.applying(played, action: .played(true))
+        XCTAssertEqual(watched.IsFavorite, true, "A partial played reply preserves the favorite")
+        XCTAssertEqual(watched.PlaybackPositionTicks, 0)
+        XCTAssertEqual(watched.Played, true)
+        let removed = try await client.updateItem(session, itemID: "100", action: .favorite(false))
+        let unplayed = try await client.updateItem(session, itemID: "100", action: .played(false))
+        XCTAssertEqual(removed.IsFavorite, false)
+        XCTAssertEqual(unplayed.Played, false)
+        let requests = await transport.requests
+        XCTAssertEqual(requests.suffix(4).compactMap(\.httpMethod), ["POST", "POST", "DELETE", "DELETE"])
+        XCTAssertEqual(requests.suffix(4).compactMap { $0.url?.path }, [
+            "/proxy/emby/Users/user-a/FavoriteItems/100", "/proxy/emby/Users/user-a/PlayedItems/100",
+            "/proxy/emby/Users/user-a/FavoriteItems/100", "/proxy/emby/Users/user-a/PlayedItems/100"
+        ])
+        for request in requests.suffix(4) {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Emby-Token"), "session-token")
+            XCTAssertNil(request.url?.query)
+        }
+    }
+
+    func testFavoritePaginationAndMutationConfirmation() async throws {
+        let updatedDetail = #"{"Id":"100","Name":"Film","Type":"Movie","UserData":{"IsFavorite":true}}"#
+        let bodies = [publicInfo, login, emptyPage, "", updatedDetail, "", initialUnplayed]
+        let transport = Transport(bodies)
+        let client = try client(transport)
+        let session = try await client.signIn(username: "Viewer", password: "password")
+        _ = try await client.items(session, start: 48, favoritesOnly: true)
+        let favorite = try await client.updateItem(session, itemID: "100", action: .favorite(true))
+        XCTAssertEqual(favorite.IsFavorite, true, "Empty success is confirmed by reading the same item")
+        do {
+            _ = try await client.updateItem(session, itemID: "100", action: .played(true))
+            XCTFail("An unconfirmed result cannot update the UI")
+        } catch let error as URLError { XCTAssertEqual(error.code, .badServerResponse) }
+        let requests = await transport.requests
+        let params = query(requests[2].url)
+        XCTAssertEqual(params["Recursive"], "true")
+        XCTAssertEqual(params["IsFavorite"], "true")
+        XCTAssertEqual(params["StartIndex"], "48")
+        XCTAssertEqual(requests[4].httpMethod, "GET")
+        XCTAssertEqual(requests[4].url?.path, "/proxy/emby/Users/user-a/Items/100")
+    }
+
+    func testItemMutationFailureIsNotRetriedAndInvalidIDNeverSent() async throws {
+        let transport = Transport(responses: [
+            .init(statusCode: 200, data: Data(publicInfo.utf8)),
+            .init(statusCode: 200, data: Data(login.utf8)),
+            .init(statusCode: 403, data: Data())
+        ])
+        let client = try client(transport)
+        let session = try await client.signIn(username: "Viewer", password: "password")
+        do {
+            _ = try await client.updateItem(session, itemID: "../100", action: .favorite(true))
+            XCTFail("A path is not an item ID")
+        } catch NetworkMediaError.invalidAddress {}
+        do {
+            _ = try await client.updateItem(session, itemID: "100", action: .favorite(true))
+            XCTFail("Forbidden mutations must fail")
+        } catch EmbyClient.Failure.http(403) {}
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests.last?.url?.path, "/proxy/emby/Users/user-a/FavoriteItems/100")
+    }
+
+    private let initialUnplayed = #"{"Id":"100","Name":"Film","Type":"Movie","UserData":{"Played":false}}"#
 
     func testPasswordUsesVerifiedEndpointAndSeparateSession() async throws {
         let transport = Transport([publicInfo, login, publicInfo, emptyPage])

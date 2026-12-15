@@ -4,14 +4,28 @@ import UIKit
 
 private struct TVEmbyPlaybackSheet: Identifiable {
     let id = UUID()
-    let adapter: TVPlaybackSourceAdapter
+    let items: [TVVideoPlaybackQueueItem]
+    let startingIndex: Int
+
+    @MainActor
+    init(adapter: TVPlaybackSourceAdapter) {
+        self.items = [TVVideoPlaybackQueueItem(stableID: adapter.title, title: adapter.title, subtitle: adapter.subtitle, adapter: adapter)]
+        self.startingIndex = 0
+    }
+
+    init(items: [TVVideoPlaybackQueueItem], startingIndex: Int) {
+        self.items = items
+        self.startingIndex = startingIndex
+    }
 }
 
 @MainActor
-private final class TVEmbyStore: ObservableObject {
+final class TVEmbyStore: ObservableObject {
     @Published private(set) var session: EmbySession?
     @Published private(set) var libraries: [EmbyMediaEntry] = []
     @Published private(set) var resumeItems: [EmbyMediaEntry] = []
+    @Published private(set) var favoritesRevision = 0
+    @Published private(set) var pendingItemActions: Set<String> = []
     @Published private(set) var apiKeyUsers: [EmbyClient.User] = []
     @Published private(set) var isLoading = false
     @Published var errorMessage: String?
@@ -20,11 +34,34 @@ private final class TVEmbyStore: ObservableObject {
     private(set) var endpoint: URL?
     private var activeClient: EmbyClient?
     private var artworkCache: [String: UIImage] = [:]
+    private let resumeStore: LocalPlaybackResumeStore
+    private var sessionGeneration = UUID()
+    private var userDataRevision = 0
+    @Published private var itemUserData: [String: EmbyMediaEntry.PlaybackUserData] = [:]
+    static let pageSize = 48
 
-    init(initialServer: URL? = nil) {
+    init(initialServer: URL? = nil, resumeStore: LocalPlaybackResumeStore = .shared) {
         self.initialServer = initialServer
         self.endpoint = initialServer
+        self.resumeStore = resumeStore
     }
+
+    #if DEBUG
+    private var isOfflineMediaFixture = false
+
+    convenience init(offlineMediaFixture: Void) {
+        self.init()
+        isOfflineMediaFixture = true
+        session = try! JSONDecoder().decode(EmbySession.self, from: Data("""
+            {"endpoint":"https://emby.invalid","serverID":"fixture","userID":"fixture",
+             "username":"示例账号","token":"","authorization":"password"}
+            """.utf8))
+        resumeItems = try! JSONDecoder().decode([EmbyMediaEntry].self, from: Data("""
+            [{"Id":"sample","Name":"示例影片","Type":"Movie","Overview":"离线合成影片",
+              "UserData":{"IsFavorite":true,"Played":true}}]
+            """.utf8))
+    }
+    #endif
 
     func restoreIfAvailable() async {
         guard session == nil else { return }
@@ -108,6 +145,9 @@ private final class TVEmbyStore: ObservableObject {
     }
 
     func disconnect() async {
+        #if DEBUG
+        guard !isOfflineMediaFixture else { return }
+        #endif
         let currentSession = session
         let currentClient = activeClient
         if let target = currentSession?.endpoint ?? endpoint ?? initialServer {
@@ -116,9 +156,8 @@ private final class TVEmbyStore: ObservableObject {
         session = nil
         activeClient = nil
         libraries = []
-        resumeItems = []
         apiKeyUsers = []
-        artworkCache.removeAll()
+        resetCatalogState()
         errorMessage = nil
         if let currentSession, let currentClient {
             try? await currentClient.logout(currentSession)
@@ -127,32 +166,98 @@ private final class TVEmbyStore: ObservableObject {
 
     func refresh() async {
         guard let session, let activeClient else { return }
+        let generation = sessionGeneration
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
             let views = try await activeClient.restore(session)
+            try checkCurrent(generation)
             libraries = Self.filterVideoLibraries(views)
             await loadResume(client: activeClient, session: session)
+        } catch is CancellationError {
         } catch {
+            guard sessionGeneration == generation else { return }
             errorMessage = describe(error)
         }
     }
 
-    func items(parentID: String, start: Int = 0) async throws -> EmbyClient.Page {
+    func items(parentID: String?, start: Int = 0) async throws -> EmbyClient.Page {
         guard let session, let activeClient else { throw EmbyClient.Failure.invalidCredentials }
-        return try await activeClient.items(session, parentID: parentID, start: start)
+        let generation = sessionGeneration
+        let revision = userDataRevision
+        let page = try await activeClient.items(session, parentID: parentID, start: start,
+                                                limit: Self.pageSize, favoritesOnly: parentID == nil)
+        try checkCurrent(generation)
+        refreshCachedUserData(from: page.Items, revision: revision)
+        return page
     }
 
     func detail(itemID: String) async throws -> EmbyMediaEntry {
         guard let session, let activeClient else { throw EmbyClient.Failure.invalidCredentials }
-        return try await activeClient.detail(session, itemID: itemID)
+        let generation = sessionGeneration
+        let revision = userDataRevision
+        let item = try await activeClient.detail(session, itemID: itemID)
+        try checkCurrent(generation)
+        refreshCachedUserData(from: [item], revision: revision)
+        return presentedItem(item)
+    }
+
+    func presentedItem(_ item: EmbyMediaEntry) -> EmbyMediaEntry {
+        itemUserData[item.id].map { item.applyingUserData($0) } ?? item
+    }
+
+    func updateItem(_ item: EmbyMediaEntry, action: EmbyClient.ItemAction) async throws {
+        guard let session, let activeClient else { throw EmbyClient.Failure.invalidCredentials }
+        guard pendingItemActions.insert(item.id).inserted else { return }
+        let generation = sessionGeneration
+        userDataRevision += 1
+        defer {
+            if sessionGeneration == generation { pendingItemActions.remove(item.id) }
+        }
+
+        let confirmed = try await activeClient.updateItem(session, itemID: item.id, action: action)
+        try checkCurrent(generation)
+        userDataRevision += 1
+        itemUserData[item.id] = presentedItem(item).UserData?.applying(confirmed, action: action) ?? confirmed
+
+        switch action {
+        case .favorite:
+            favoritesRevision += 1
+        case .played:
+            let key = TVPlaybackSourceAdapter.embyResumeKey(session: session, itemID: item.id)
+            if let saved = resumeStore.entry(for: key) {
+                let seconds = Double(max(0, confirmed.PlaybackPositionTicks ?? 0)) / 10_000_000
+                resumeStore.save(key: key, position: seconds, duration: saved.durationSeconds,
+                    audioTrackID: saved.audioTrackID, subtitleTrackID: saved.subtitleTrackID,
+                    subtitlesDisabled: saved.subtitlesDisabled)
+            }
+            if resumeTicks(for: item) == 0 { resumeItems.removeAll { $0.id == item.id } }
+            await loadResume(client: activeClient, session: session)
+        }
+    }
+
+    private func refreshCachedUserData(from items: [EmbyMediaEntry], revision: Int) {
+        guard revision == userDataRevision, !itemUserData.isEmpty else { return }
+        for item in items {
+            if !pendingItemActions.contains(item.id), let cached = itemUserData[item.id],
+               let fresh = item.UserData, fresh != cached {
+                itemUserData[item.id] = fresh
+            }
+        }
+    }
+
+    private func checkCurrent(_ generation: UUID) throws {
+        try Task.checkCancellation()
+        guard sessionGeneration == generation else { throw CancellationError() }
     }
 
     func artwork(for item: EmbyMediaEntry) async -> UIImage? {
         guard let session, let activeClient, item.ImageTags?["Primary"] != nil else { return nil }
         if let cached = artworkCache[item.id] { return cached }
+        let generation = sessionGeneration
         guard let data = try? await activeClient.artwork(session, item: item),
+              generation == sessionGeneration, !Task.isCancelled,
               let image = UIImage(data: data) else {
             return nil
         }
@@ -163,7 +268,13 @@ private final class TVEmbyStore: ObservableObject {
     func resumeEntry(for item: EmbyMediaEntry) -> LocalPlaybackResumeStore.Entry? {
         guard let session else { return nil }
         let key = TVPlaybackSourceAdapter.embyResumeKey(session: session, itemID: item.id)
-        return LocalPlaybackResumeStore.shared.entry(for: key)
+        return resumeStore.entry(for: key)
+    }
+
+    func resumeTicks(for item: EmbyMediaEntry) -> Int {
+        let saved = resumeEntry(for: item)
+        return EmbyResumePosition.ticks(for: presentedItem(item), localPosition: saved?.positionSeconds,
+                                        localUpdatedAt: saved?.updatedAt)
     }
 
     func adapter(for item: EmbyMediaEntry, resume: Bool, transcodeOnly: Bool = false) -> TVPlaybackSourceAdapter? {
@@ -175,6 +286,35 @@ private final class TVEmbyStore: ObservableObject {
             resume: resume,
             transcodeOnly: transcodeOnly
         )
+    }
+
+    fileprivate func makePlaybackSheet(
+        item: EmbyMediaEntry,
+        siblings: [EmbyMediaEntry],
+        resume: Bool,
+        transcodeOnly: Bool = false
+    ) -> TVEmbyPlaybackSheet? {
+        let videos = siblings.filter(\.isVideo)
+        guard videos.count > 1, let startIndex = videos.firstIndex(where: { $0.id == item.id }) else {
+            guard let adapter = adapter(for: item, resume: resume, transcodeOnly: transcodeOnly) else { return nil }
+            return TVEmbyPlaybackSheet(adapter: adapter)
+        }
+        let queue = videos.compactMap { entry -> TVVideoPlaybackQueueItem? in
+            let shouldResume = entry.id == item.id ? resume : true
+            guard let adapter = adapter(for: entry, resume: shouldResume, transcodeOnly: transcodeOnly) else { return nil }
+            let code = [entry.ParentIndexNumber.map { "S\($0)" }, entry.IndexNumber.map { "E\($0)" }]
+                .compactMap { $0 }.joined()
+            return TVVideoPlaybackQueueItem(
+                stableID: entry.id,
+                title: entry.Name,
+                subtitle: code.isEmpty ? nil : code,
+                seasonNumber: entry.ParentIndexNumber,
+                episodeNumber: entry.IndexNumber,
+                adapter: adapter
+            )
+        }
+        guard !queue.isEmpty else { return nil }
+        return TVEmbyPlaybackSheet(items: queue, startingIndex: min(startIndex, queue.count - 1))
     }
 
     func livePreviewSource(for item: EmbyMediaEntry, allowClip: Bool) async -> MediaLivePreviewSource? {
@@ -201,18 +341,31 @@ private final class TVEmbyStore: ObservableObject {
         throw lastError ?? NetworkMediaError.invalidAddress
     }
 
-    private func activate(_ signedIn: EmbySession, client: EmbyClient, views: [EmbyMediaEntry]) {
+    func activate(_ signedIn: EmbySession, client: EmbyClient, views: [EmbyMediaEntry]) {
+        resetCatalogState()
         session = signedIn
         activeClient = client
         libraries = Self.filterVideoLibraries(views)
         apiKeyUsers = []
     }
 
+    private func resetCatalogState() {
+        sessionGeneration = UUID()
+        userDataRevision += 1
+        favoritesRevision += 1
+        itemUserData.removeAll()
+        pendingItemActions.removeAll()
+        resumeItems = []
+        artworkCache.removeAll()
+    }
+
     private func loadResume(client: EmbyClient, session: EmbySession) async {
-        do {
-            resumeItems = try await client.items(session, parentID: nil, start: 0, limit: 12, resuming: true).Items
-        } catch {
-            resumeItems = []
+        let generation = sessionGeneration
+        let revision = userDataRevision
+        if let page = try? await client.items(session, start: 0, limit: 12, resuming: true),
+           sessionGeneration == generation, userDataRevision == revision, !Task.isCancelled {
+            refreshCachedUserData(from: page.Items, revision: revision)
+            resumeItems = page.Items.filter { $0.isVideo && resumeTicks(for: $0) > 0 }
         }
     }
 
@@ -223,7 +376,7 @@ private final class TVEmbyStore: ObservableObject {
         }
     }
 
-    private func describe(_ error: Error) -> String {
+    fileprivate func describe(_ error: Error) -> String {
         switch error {
         case EmbyClient.Failure.wrongServer:
             return "该地址不是有效的 Emby 服务器，或服务器标识不一致。"
@@ -249,11 +402,19 @@ struct TVEmbyEntry: View {
     @State private var useAPIKey = false
     @State private var playbackSheet: TVEmbyPlaybackSheet?
     @State private var confirmingDisconnect = false
+    @FocusState private var catalogFocus: String?
 
     init(initialServer: URL? = nil) {
         self.initialServer = initialServer
         _store = StateObject(wrappedValue: TVEmbyStore(initialServer: initialServer))
     }
+
+    #if DEBUG
+    init(offlineMediaFixture: Void) {
+        initialServer = nil
+        _store = StateObject(wrappedValue: TVEmbyStore(offlineMediaFixture: ()))
+    }
+    #endif
 
     var body: some View {
         ScrollView {
@@ -266,7 +427,7 @@ struct TVEmbyEntry: View {
             }
             .tvPageInsets()
         }
-        .tvPageTheme()
+        .tvPageTheme(continuousCanvas: true)
         .tvNavigationBack()
         .task {
             if serverInput.isEmpty, let initialServer {
@@ -275,9 +436,12 @@ struct TVEmbyEntry: View {
             await store.restoreIfAvailable()
         }
         .fullScreenCover(item: $playbackSheet) { sheet in
-            TVUnifiedPlaybackView(source: sheet.adapter) {
+            TVUnifiedPlaybackView(items: sheet.items, startingIndex: sheet.startingIndex) {
                 playbackSheet = nil
             }
+        }
+        .onChange(of: confirmingDisconnect) { showing in
+            if !showing, store.session != nil { catalogFocus = "disconnect" }
         }
         .confirmationDialog("断开 Emby 连接", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
             Button("断开并清除本机 Emby 登录", role: .destructive) {
@@ -306,17 +470,19 @@ struct TVEmbyEntry: View {
                         Label("账号密码登录", systemImage: useAPIKey ? "circle" : "checkmark.circle.fill")
                     }
                     .buttonStyle(TVTileStyle())
+                    .accessibilityAddTraits(useAPIKey ? [] : .isSelected)
+                    .accessibilityIdentifier("tv.emby.login.password")
                     Button {
                         useAPIKey = true
                     } label: {
                         Label("API Key 登录", systemImage: useAPIKey ? "checkmark.circle.fill" : "circle")
                     }
                     .buttonStyle(TVTileStyle())
+                    .accessibilityAddTraits(useAPIKey ? .isSelected : [])
+                    .accessibilityIdentifier("tv.emby.login.api-key")
                 }
             }
-            .padding(28)
-            .tvCardSurface(radius: TVLayout.radius)
-            .focusSection()
+            .tvMediaGroup(card: true, inset: 28)
 
             if useAPIKey {
                 VStack(alignment: .leading, spacing: 18) {
@@ -328,7 +494,7 @@ struct TVEmbyEntry: View {
                     .disabled(store.isLoading || serverInput.isEmpty || apiKeyInput.isEmpty)
 
                     if !store.apiKeyUsers.isEmpty {
-                        Text("选择要以 API Key 访问的账号").font(TVType.caption).foregroundStyle(.secondary)
+                        Text("选择要以 API Key 访问的账号").font(TVType.caption).foregroundStyle(TVTheme.note)
                         ForEach(store.apiKeyUsers) { user in
                             Button {
                                 Task {
@@ -345,9 +511,7 @@ struct TVEmbyEntry: View {
                         }
                     }
                 }
-                .padding(28)
-                .tvCardSurface(radius: TVLayout.radius)
-                .focusSection()
+                .tvMediaGroup(card: true, inset: 28)
             } else {
                 VStack(alignment: .leading, spacing: 18) {
                     TextField("用户名", text: $usernameInput)
@@ -366,9 +530,7 @@ struct TVEmbyEntry: View {
                     .buttonStyle(TVTileStyle())
                     .disabled(store.isLoading || serverInput.isEmpty || usernameInput.isEmpty)
                 }
-                .padding(28)
-                .tvCardSurface(radius: TVLayout.radius)
-                .focusSection()
+                .tvMediaGroup(card: true, inset: 28)
             }
         }
     }
@@ -383,13 +545,27 @@ struct TVEmbyEntry: View {
                         .joined(separator: " · ")
                 )
                 Spacer()
+                NavigationLink {
+                    TVEmbyFolderView(store: store, parentID: nil, title: "收藏")
+                } label: {
+                    Label("收藏", systemImage: "heart")
+                        .font(TVType.body.weight(.medium))
+                        .padding(.horizontal, 24)
+                        .frame(height: 56)
+                }
+                .buttonStyle(TVCapsuleButtonStyle())
+                .accessibilityIdentifier("tv.emby.favorites")
+                .focused($catalogFocus, equals: "favorites")
                 TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                     Task { await store.refresh() }
                 }
                 .disabled(store.isLoading)
+                .focused($catalogFocus, equals: "refresh")
                 TVHeaderActionButton(title: "断开", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                     confirmingDisconnect = true
                 }
+                .focused($catalogFocus, equals: "disconnect")
+                .accessibilityIdentifier("tv.emby.disconnect")
             }
             .focusSection()
 
@@ -401,44 +577,51 @@ struct TVEmbyEntry: View {
             }
 
             if !store.resumeItems.isEmpty {
-                Text("继续观看").font(TVType.section)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 24) {
-                        ForEach(store.resumeItems) { item in
-                            NavigationLink {
-                                TVEmbyDetailView(store: store, initialItem: item)
-                            } label: {
-                                TVEmbyItemCard(store: store, item: item)
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("继续观看").font(TVType.section)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 24) {
+                            ForEach(store.resumeItems) { item in
+                                NavigationLink {
+                                    TVEmbyDetailView(store: store, initialItem: item)
+                                } label: {
+                                    TVEmbyItemCard(store: store, item: item)
+                                }
+                                .buttonStyle(TVPosterStyle())
+                                .focused($catalogFocus, equals: "resume." + item.id)
+                                .accessibilityIdentifier("tv.emby.resume." + item.id)
                             }
-                            .buttonStyle(TVPosterStyle())
                         }
+                        .padding(.vertical, 8)
                     }
-                    .padding(.vertical, 8)
                 }
-                .focusSection()
+                .tvMediaGroup()
             }
 
-            Text("媒体分区").font(TVType.section)
-            if store.libraries.isEmpty && !store.isLoading {
-                TVInformationCard(rows: [("媒体分区", "当前 Emby 账号没有可见的影视分区")])
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 26)], spacing: 26) {
-                    ForEach(store.libraries) { section in
-                        NavigationLink {
-                            TVEmbyFolderView(store: store, parentID: section.id, title: section.Name)
-                        } label: {
-                            TVFeatureTile(
-                                title: section.Name,
-                                subtitle: section.CollectionType ?? "媒体分区",
-                                symbol: "film.stack"
-                            )
+            VStack(alignment: .leading, spacing: 18) {
+                Text("媒体分区").font(TVType.section)
+                if store.libraries.isEmpty && !store.isLoading {
+                    TVInformationCard(rows: [("媒体分区", "当前 Emby 账号没有可见的影视分区")])
+                } else {
+                    TVRootFeatureGroup(columns: 4) {
+                        ForEach(store.libraries) { section in
+                            NavigationLink {
+                                TVEmbyFolderView(store: store, parentID: section.id, title: section.Name)
+                            } label: {
+                                TVFeatureTile(
+                                    title: section.Name,
+                                    subtitle: section.CollectionType ?? "媒体分区",
+                                    symbol: "film.stack"
+                                )
+                            }
+                            .focused($catalogFocus, equals: "library." + section.id)
                         }
-                        .buttonStyle(TVTileStyle())
                     }
+                    .tvInformationLayout()
                 }
-                .focusSection()
             }
         }
+        .tvReturnFocus($catalogFocus)
     }
 }
 
@@ -467,7 +650,7 @@ private struct TVEmbyItemCard: View {
                 .lineLimit(2)
             Text(item.ProductionYear.map(String.init) ?? (item.isFolder ? "剧集 / 目录" : "影片"))
                 .font(TVType.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(TVTheme.note)
         }
         .frame(width: 240, alignment: .leading)
         .task(id: item.id) {
@@ -478,81 +661,177 @@ private struct TVEmbyItemCard: View {
 
 private struct TVEmbyFolderView: View {
     @ObservedObject var store: TVEmbyStore
-    let parentID: String
+    let parentID: String?
     let title: String
+    var parentItem: EmbyMediaEntry?
     @State private var items: [EmbyMediaEntry] = []
     @State private var loading = true
     @State private var loadingMore = false
     @State private var totalCount: Int?
+    @State private var nextOffset: Int?
+    @State private var requestGeneration = UUID()
     @State private var errorMessage: String?
+    @FocusState private var focusedItem: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                TVPageHeading(
-                    title: title,
-                    subtitle: totalCount.map { "共 \($0) 项 · 已加载 \(items.count) 项" } ?? "Emby 目录"
-                )
+                HStack(alignment: .bottom) {
+                    TVPageHeading(
+                        title: title,
+                        subtitle: totalCount.map { "共 \($0) 项 · 已加载 \(items.count) 项" } ?? "Emby 目录"
+                    )
+                    if let parentItem, parentItem.Type == .series {
+                        Spacer()
+                        TVEmbyItemActions(store: store, item: parentItem)
+                    }
+                }
                 if let errorMessage {
                     TVInformationCard(rows: [("错误", errorMessage)])
                 }
                 if loading && items.isEmpty {
                     ProgressView("正在加载内容…")
+                } else if parentID == nil, items.isEmpty, errorMessage == nil {
+                    Text("当前 Emby 账号暂无收藏").foregroundStyle(TVTheme.note)
                 }
+                let siblingVideos = parentID == nil ? [] : items.filter(\.isVideo)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 26)], spacing: 28) {
                     ForEach(items) { item in
                         NavigationLink {
                             if item.isFolder {
-                                TVEmbyFolderView(store: store, parentID: item.id, title: item.Name)
+                                TVEmbyFolderView(store: store, parentID: item.id, title: item.Name, parentItem: item)
                             } else {
-                                TVEmbyDetailView(store: store, initialItem: item)
+                                TVEmbyDetailView(store: store, initialItem: item, siblingItems: siblingVideos)
                             }
                         } label: {
                             TVEmbyItemCard(store: store, item: item)
                         }
                         .buttonStyle(TVPosterStyle())
+                        .focused($focusedItem, equals: item.id)
+                        .accessibilityIdentifier("tv.emby.item." + item.id)
                     }
                 }
-                if let total = totalCount, items.count < total {
+                .tvMediaGroup()
+                if nextOffset != nil {
                     Button(loadingMore ? "正在加载…" : "加载更多") {
                         Task { await loadMore() }
                     }
                     .buttonStyle(TVTileStyle())
                     .disabled(loadingMore)
+                    .accessibilityIdentifier("tv.emby.load-more")
+                } else if items.isEmpty && errorMessage != nil {
+                    Button("重试") { Task { await loadInitial() } }
+                        .buttonStyle(TVTileStyle())
                 }
             }
             .tvPageInsets()
         }
-        .tvPageTheme()
+        .tvPageTheme(continuousCanvas: true)
         .tvNavigationBack()
-        .task {
+        .tvReturnFocus($focusedItem)
+        .task(id: parentID == nil ? store.favoritesRevision : 0) {
             await loadInitial()
         }
     }
 
     private func loadInitial() async {
+        let generation = UUID()
+        requestGeneration = generation
         loading = true
+        loadingMore = false
+        nextOffset = nil
         errorMessage = nil
-        defer { loading = false }
+        defer {
+            if requestGeneration == generation { loading = false }
+        }
         do {
             let page = try await store.items(parentID: parentID, start: 0)
+            guard requestGeneration == generation, !Task.isCancelled else { return }
             items = page.Items
             totalCount = page.TotalRecordCount
+            nextOffset = offset(after: page.Items.count, received: page.Items.count)
+        } catch is CancellationError {
         } catch {
+            guard requestGeneration == generation, !Task.isCancelled else { return }
+            items = []
+            totalCount = nil
             errorMessage = error.localizedDescription
         }
     }
 
     private func loadMore() async {
-        guard !loadingMore else { return }
+        guard let start = nextOffset, !loading, !loadingMore else { return }
+        let generation = requestGeneration
         loadingMore = true
-        defer { loadingMore = false }
+        errorMessage = nil
+        defer {
+            if requestGeneration == generation { loadingMore = false }
+        }
         do {
-            let page = try await store.items(parentID: parentID, start: items.count)
-            items.append(contentsOf: page.Items)
+            let page = try await store.items(parentID: parentID, start: start)
+            guard requestGeneration == generation, !Task.isCancelled else { return }
+            var seen = Set(items.map(\.id))
+            let added = page.Items.filter { seen.insert($0.id).inserted }
+            items.append(contentsOf: added)
             totalCount = page.TotalRecordCount ?? totalCount
+            nextOffset = added.isEmpty ? nil : offset(after: start + page.Items.count, received: page.Items.count)
+        } catch is CancellationError {
         } catch {
+            guard requestGeneration == generation, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func offset(after next: Int, received: Int) -> Int? {
+        guard received > 0 else { return nil }
+        let hasMore = totalCount.map { next < $0 } ?? (received >= TVEmbyStore.pageSize)
+        return hasMore ? next : nil
+    }
+}
+
+private struct TVEmbyItemActions: View {
+    @ObservedObject var store: TVEmbyStore
+    let item: EmbyMediaEntry
+    @State private var actionError: String?
+
+    var body: some View {
+        let data = store.presentedItem(item).UserData
+        let favorite = data?.IsFavorite == true
+        let watched = data?.Played == true
+        HStack(spacing: 16) {
+            TVHeaderActionButton(title: favorite ? "取消收藏" : "收藏",
+                                 systemImage: favorite ? "heart.fill" : "heart") {
+                update(.favorite(!favorite))
+            }
+            .accessibilityAddTraits(favorite ? .isSelected : [])
+            .accessibilityValue(favorite ? "已收藏" : "未收藏")
+            .accessibilityIdentifier("tv.emby.item.favorite")
+
+            if item.isVideo {
+                TVHeaderActionButton(title: watched ? "标为未看" : "标为已看",
+                                     systemImage: watched ? "checkmark.circle.fill" : "checkmark.circle") {
+                    update(.played(!watched))
+                }
+                .accessibilityAddTraits(watched ? .isSelected : [])
+                .accessibilityValue(watched ? "已看" : "未看")
+                .accessibilityIdentifier("tv.emby.item.played")
+            }
+        }
+        .disabled(store.pendingItemActions.contains(item.id))
+        .alert("无法更新 Emby 条目", isPresented: Binding(
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+        )) {
+            Button("好", role: .cancel) { actionError = nil }
+        } message: {
+            if let actionError { Text(actionError) }
+        }
+    }
+
+    private func update(_ action: EmbyClient.ItemAction) {
+        Task {
+            do { try await store.updateItem(item, action: action) }
+            catch is CancellationError {}
+            catch { actionError = store.describe(error) }
         }
     }
 }
@@ -560,6 +839,7 @@ private struct TVEmbyFolderView: View {
 private struct TVEmbyDetailView: View {
     @ObservedObject var store: TVEmbyStore
     let initialItem: EmbyMediaEntry
+    var siblingItems: [EmbyMediaEntry] = []
     @ObservedObject private var resumeStore = LocalPlaybackResumeStore.shared
     @State private var detail: EmbyMediaEntry?
     @State private var poster: UIImage?
@@ -569,15 +849,10 @@ private struct TVEmbyDetailView: View {
     @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var playbackSheet: TVEmbyPlaybackSheet?
 
-    private var item: EmbyMediaEntry { detail ?? initialItem }
-    private var hasResume: Bool {
-        let saved = store.resumeEntry(for: item)
-        return Double(EmbyResumePosition.ticks(
-            for: item,
-            localPosition: saved?.positionSeconds,
-            localUpdatedAt: saved?.updatedAt
-        )) > 10_000_000
-    }
+    @FocusState private var focusedPlayback: String?
+    @State private var playbackOrigin = "tv.emby.play"
+    private var item: EmbyMediaEntry { store.presentedItem(detail ?? initialItem) }
+    private var hasResume: Bool { store.resumeTicks(for: item) > 10_000_000 }
 
     var body: some View {
         ScrollView {
@@ -592,9 +867,7 @@ private struct TVEmbyDetailView: View {
                     Color(white: 0.10)
                 }
             } logo: {
-                MediaEditorialTitleBlock(title: item.Name, centered: false, hasLogo: false) {
-                    EmptyView()
-                }
+                MediaEditorialTitleBlock(title: item.Name, centered: false)
             } content: {
                 VStack(alignment: .leading, spacing: 18) {
                     MediaEditorialSpecStrip(
@@ -603,34 +876,34 @@ private struct TVEmbyDetailView: View {
                         pills: ["Emby"],
                         centered: false
                     )
-                    if let overview = MediaDetailSummary.normalized(item.Overview) {
-                        MediaFrostedOverviewCard {
-                            MediaDetailSummary(overview, lines: 5)
-                        }
-                    }
+                    MediaEditorialOverview(item.Overview, lines: 5)
 
                     HStack(spacing: 16) {
                         Button {
-                            if let adapter = store.adapter(for: item, resume: hasResume) {
-                                playbackSheet = TVEmbyPlaybackSheet(adapter: adapter)
-                            }
+                            playbackOrigin = "tv.emby.play"
+                            playbackSheet = store.makePlaybackSheet(item: item, siblings: siblingItems, resume: hasResume)
                         } label: {
-                            Label(hasResume ? "继续播放" : "立即播放", systemImage: "play.fill")
+                            MediaCinemaPlayLabel(Text(hasResume ? "继续播放" : "立即播放"))
                         }
                         .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: TVTheme.accent))
+                        .focused($focusedPlayback, equals: "tv.emby.play")
+                        .accessibilityIdentifier("tv.emby.play")
 
                         if hasResume {
                             Button {
-                                if let adapter = store.adapter(for: item, resume: false) {
-                                    playbackSheet = TVEmbyPlaybackSheet(adapter: adapter)
-                                }
+                                playbackOrigin = "tv.emby.restart"
+                                playbackSheet = store.makePlaybackSheet(item: item, siblings: siblingItems, resume: false)
                             } label: {
                                 Image(systemName: PlaybackControlDesign.restartSymbol)
                             }
                             .buttonStyle(MediaCinemaCircleIconStyle())
                             .accessibilityLabel(Text("从头播放"))
+                            .focused($focusedPlayback, equals: "tv.emby.restart")
                         }
+
+                        TVEmbyItemActions(store: store, item: item)
                     }
+                    .tvMediaGroup()
                 }
             }
             .focusSection()
@@ -650,8 +923,10 @@ private struct TVEmbyDetailView: View {
             let allowClip = liveClipPreviewOnWiFi && networkPolicy.allowsClipPreview
             previewSource = await store.livePreviewSource(for: item, allowClip: allowClip)
         }
-        .fullScreenCover(item: $playbackSheet) { sheet in
-            TVUnifiedPlaybackView(source: sheet.adapter) {
+        .fullScreenCover(item: $playbackSheet, onDismiss: {
+            focusedPlayback = playbackOrigin == "tv.emby.restart" && !hasResume ? "tv.emby.play" : playbackOrigin
+        }) { sheet in
+            TVUnifiedPlaybackView(items: sheet.items, startingIndex: sheet.startingIndex) {
                 playbackSheet = nil
             }
         }

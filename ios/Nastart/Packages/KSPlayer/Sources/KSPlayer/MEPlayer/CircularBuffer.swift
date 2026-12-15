@@ -153,7 +153,6 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         return result
     }
 
-#if DEBUG
     /// Copy bounded value metadata under the queue lock; never consume or retain frames.
     func diagnosticSnapshot<Value>(limit: Int, transform: (Item) -> Value) -> (count: Int, values: [Value])? {
         condition.lock(); defer { condition.unlock() }
@@ -163,7 +162,6 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         }
         return (_count, values)
     }
-#endif
 
     public func flush() {
         condition.lock()

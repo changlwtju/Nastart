@@ -63,6 +63,7 @@
 
 - **目标**：把 Nastart 提交到 TestFlight 与 App Store。
 - **范围**：App Store Connect 应用创建与元数据（名称、描述、截图、分类、关键词）；TestFlight 内部测试；App Store 审核提交；审核反馈处理。
+- 当前 iOS 27.2 SDK 构建应纳入 iPhone Duo 商店截图。Apple 规定从 2027 年 4 月起，使用 iOS 27.1 或更新 SDK 的应用需提供该设备的截图。 [App Store Connect 截图规格](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/)
 - **前置**：苹果付费开发者计划（$99/年）须已开通；第 1–4 件须已验收。
 - **不做**：改 App 代码（除非审核反馈要求）；定价与商品形态以外的商业决策。
 - **验收**：TestFlight 可安装；App Store 审核通过（或反馈已处理）。

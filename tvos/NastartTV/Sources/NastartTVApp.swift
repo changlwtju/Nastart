@@ -143,7 +143,11 @@ struct NastartTVApp: App {
     var body: some Scene {
         WindowGroup {
 #if DEBUG
-            if let configuration = OfflineUIConfiguration.requested(arguments: ProcessInfo.processInfo.arguments) {
+            if ProcessInfo.processInfo.arguments.contains("--debug-webdav-directory") {
+                WebDAVDebugDiagnosticRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--offline-dsm-diagnostics") {
+                TVDSMDiagnosticsOfflineScene()
+            } else if let configuration = OfflineUIConfiguration.requested(arguments: ProcessInfo.processInfo.arguments) {
                 // `--offline-ui-bold` stands in for the system Bold Text setting (tvOS has no Larger Text).
                 Group {
                 if configuration.scenario == .accountConnections {
@@ -151,6 +155,16 @@ struct NastartTVApp: App {
                         TVDisconnectConfirmationsOfflineScene(configuration: configuration)
                     } else {
                         TVAccountConnectionsOfflineScene(configuration: configuration)
+                    }
+                } else if configuration.scenario == .tvAudioStationFocus {
+                    if ProcessInfo.processInfo.arguments.contains("--offline-navidrome-album") {
+                        TVOfflineNavidromeAlbumScene()
+                    } else if ProcessInfo.processInfo.arguments.contains("--offline-navidrome-collections") {
+                        TVOfflineNavidromeCollectionsScene()
+                    } else if ProcessInfo.processInfo.arguments.contains("--offline-navidrome-services") {
+                        TVOfflineNavidromeServicesScene()
+                    } else {
+                        TVOfflineAudioStationScene()
                     }
                 } else if [.launchpadRoot, .devicesRoot, .tasksRoot].contains(configuration.scenario) {
                     TVOfflineRootScene(configuration: configuration)
@@ -162,11 +176,35 @@ struct NastartTVApp: App {
                         TVOfflineBoldText().frame(width: 0, height: 0)
                     }
                 }
+                .modifier(TVAudioPlaybackHostModifier())
             } else { NastartTVApplicationContent() }
 #else
             NastartTVApplicationContent()
 #endif
         }
+    }
+}
+
+private struct TVAudioPlaybackHostModifier: ViewModifier {
+    @StateObject private var audioHost = TVAudioPlaybackHost()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.tvAudioPlaybackHost, audioHost)
+            .fullScreenCover(isPresented: Binding(
+                get: { audioHost.isPresented && audioHost.session != nil },
+                set: { if !$0 { audioHost.minimize() } }
+            ), onDismiss: {
+                audioHost.notifyPresentationDismissed()
+            }) {
+                if let session = audioHost.session {
+                    TVAudioPlayerView(
+                        session: session,
+                        minimize: { audioHost.minimize() },
+                        stopAndClear: { audioHost.stopAndClear() }
+                    )
+                }
+            }
     }
 }
 
@@ -184,9 +222,11 @@ private struct NastartTVApplicationContent: View {
                     TVExitProbeRoot(mode: probe)
                 } else {
                     applicationRoot
+                        .modifier(TVAudioPlaybackHostModifier())
                 }
                 #else
                 applicationRoot
+                    .modifier(TVAudioPlaybackHostModifier())
                 #endif
             }
             .environmentObject(state)
@@ -215,7 +255,7 @@ private struct TVExitProbeRoot: View {
     static var requestedMode: String? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--tv-exit-probe"), args.indices.contains(index + 1),
-              ["button", "slider", "player-av", "player-ks", "player-ks-nested", "button-nested", "player-ks-edge", "player-ks-edge-nested", "player-ks-delayed", "player-ks-delayed-nested", "player-ks-local", "player-ks-local-edge", "player-ks-local-edge-nested", "player-ks-local-lazy", "player-ks-local-lazy-edge", "player-ks-local-lazy-edge-nested", "player-ks-local-lazy-async-edge", "player-ks-local-lazy-async-edge-nested", "player-native-av", "player-native-tracks", "navigation", "detail-focus"].contains(args[index + 1]) else { return nil }
+              ["button", "slider", "player-av", "player-ks", "player-ks-nested", "button-nested", "player-ks-edge", "player-ks-edge-nested", "player-ks-delayed", "player-ks-delayed-nested", "player-ks-local", "player-ks-local-edge", "player-ks-local-edge-nested", "player-ks-local-lazy", "player-ks-local-lazy-edge", "player-ks-local-lazy-edge-nested", "player-ks-local-lazy-async-edge", "player-ks-local-lazy-async-edge-nested", "player-native-av", "player-native-tracks", "player-transport", "navigation", "detail-focus"].contains(args[index + 1]) else { return nil }
         return args[index + 1]
     }
     let mode: String
@@ -396,6 +436,15 @@ private struct TVExitProbeSurface: View {
                         .accessibilityIdentifier("tv.exit.probe.cover").allowsHitTesting(false)
                 }
                 .onExitCommand(perform: onExit)
+        } else if mode == "player-transport" {
+            TVPlaybackPresentation(title: "播放键路由测试", info: "", controls: sourceControls, finish: onExit) { _ in
+                Color.black
+            }
+            .onAppear {
+                sourceControls.attach(nativePlayer)
+                sourceControls.startPlayback()
+            }
+            .onDisappear { sourceControls.detach() }
         } else if mode == "player-native-av" || mode == "player-native-tracks" {
             ZStack(alignment: .top) {
                 TVNativePlayer(player: nativePlayer, title: "无媒体原生播放器", info: "无网络媒体", controls: sourceControls, finish: onExit)

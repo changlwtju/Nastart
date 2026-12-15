@@ -28,15 +28,34 @@ struct MetricPill: View {
                 .minimumScaleFactor(0.78)
 
             if let progress {
-                ProgressView(value: min(max(progress, 0), 1))
-                    .tint(AppTheme.accent)
-                    .scaleEffect(x: 1, y: 0.72)
+                MetricProgressBar(value: progress)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .nastartSurface()
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+struct MetricProgressBar: View {
+    let value: Double
+
+    private var clamped: Double { min(max(value, 0), 1) }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let fillWidth = max(clamped > 0 ? 6 : 0, proxy.size.width * clamped)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(AppTheme.pillFill)
+                Capsule()
+                    .fill(AppTheme.accent)
+                    .frame(width: min(proxy.size.width, fillWidth))
+            }
+        }
+        .frame(height: 6)
+        .frame(maxWidth: .infinity)
     }
 }
 

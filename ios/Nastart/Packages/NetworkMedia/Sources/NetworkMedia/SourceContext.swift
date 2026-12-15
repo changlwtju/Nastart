@@ -64,10 +64,20 @@ import SwiftUI
                 makeSource: @escaping @MainActor () throws -> any ReadOnlyDirectorySource) {
         self.name = name; self.address = address; self.account = account; self.makeSource = makeSource
     }
+    func matches(_ library: NetworkLibrary) -> Bool {
+        library.fileStationAccount == account
+            && (try? WebDAVScope(address: address).baseURL.absoluteString) == library.address
+    }
     func source(for library: NetworkLibrary) throws -> any ReadOnlyDirectorySource {
-        guard library.fileStationAccount == account,
-              try WebDAVScope(address: address).baseURL.absoluteString == library.address else { throw NetworkMediaError.fileStationUnavailable }
+        guard matches(library) else { throw NetworkMediaError.fileStationUnavailable }
         return try makeSource()
+    }
+
+    func playbackReader(for library: NetworkLibrary, file: RemoteMediaEntry) async throws -> any NetworkMediaByteReader {
+        guard let source = try source(for: library) as? FileStationSource else {
+            throw NetworkMediaError.fileStationUnavailable
+        }
+        return try await source.playbackReader(library: library, file: file)
     }
 }
 
@@ -77,18 +87,33 @@ public struct NetworkMediaAppearance {
     let background: AnyView
     let surface: AnyView
     let commandStyle: Bool
-    public init(accent: Color, background: AnyView, surface: AnyView, commandStyle: Bool = false) {
-        self.accent = accent; self.background = background; self.surface = surface; self.commandStyle = commandStyle
+    let offlineDynamicTypeSize: DynamicTypeSize?
+    public init(
+        accent: Color,
+        background: AnyView,
+        surface: AnyView,
+        commandStyle: Bool = false,
+        offlineDynamicTypeSize: DynamicTypeSize? = nil
+    ) {
+        self.accent = accent; self.background = background; self.surface = surface
+        self.commandStyle = commandStyle; self.offlineDynamicTypeSize = offlineDynamicTypeSize
     }
     static var standard: Self { Self(accent: .accentColor, background: AnyView(Color.clear), surface: AnyView(Color.clear)) }
 }
-private struct NetworkAppearanceKey: EnvironmentKey {
+struct NetworkAppearanceKey: EnvironmentKey {
     static var defaultValue: NetworkMediaAppearance { .standard }
 }
 extension EnvironmentValues {
     var networkAppearance: NetworkMediaAppearance {
         get { self[NetworkAppearanceKey.self] }
         set { self[NetworkAppearanceKey.self] = newValue }
+    }
+}
+struct OfflineDynamicTypeModifier: ViewModifier {
+    let size: DynamicTypeSize?
+    @Environment(\.dynamicTypeSize) private var currentTypeSize
+    func body(content: Content) -> some View {
+        content.environment(\.dynamicTypeSize, size ?? currentTypeSize)
     }
 }
 struct NetworkPageStyle: ViewModifier {
@@ -115,9 +140,77 @@ private struct NetworkIconLabelStyle: LabelStyle {
 struct NetworkSectionStyle: ViewModifier {
     @Environment(\.networkAppearance) private var appearance
     func body(content: Content) -> some View {
-        content.listRowBackground(appearance.surface.overlay(alignment: .leading) {
-            if appearance.commandStyle { Rectangle().fill(appearance.accent.opacity(0.4)).frame(width: 2) }
-        })
+        #if os(iOS)
+        content.listRowInsets(EdgeInsets(top: 6, leading: MediaInformationPageLayout.rowInset,
+                                        bottom: 6, trailing: MediaInformationPageLayout.rowInset))
+            .listRowBackground(appearance.surface.mediaInformationRowMeasurement())
+        #else
+        content.listRowBackground(appearance.surface)
+        #endif
+    }
+}
+
+public struct MediaNavigationActionButton: View {
+    private let title: Text
+    private let systemImage: String
+    private let accent: Color?
+    private let action: () -> Void
+
+    public init(_ title: Text, systemImage: String = "xmark", accent: Color? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.systemImage = systemImage
+        self.accent = accent
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                #if os(tvOS)
+                .font(.system(size: 23, weight: .semibold))
+                .frame(width: 56, height: 56)
+                #else
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                #endif
+                .foregroundStyle(.primary)
+        }
+        #if os(tvOS)
+        .buttonStyle(MediaNavigationIconStyle(accent: accent))
+        #endif
+        .accessibilityLabel(title)
+    }
+}
+
+#if os(tvOS)
+private struct MediaNavigationIconStyle: ButtonStyle {
+    let accent: Color?
+    @Environment(\.networkAppearance) private var appearance
+    @Environment(\.isFocused) private var focused
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background { Circle().fill(Color.primary.opacity(focused ? 0.17 : 0.08)) }
+            .overlay { Circle().strokeBorder(focused ? (accent ?? appearance.accent) : Color.primary.opacity(0.14),
+                                             lineWidth: focused ? 2 : 1) }
+            .contentShape(Circle())
+            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.4)
+    }
+}
+#endif
+
+struct NetworkPageDismissal {
+    var title: LocalizedStringKey = "取消"
+    let identifier: String
+    var enabled = true
+    let action: () -> Void
+
+    var button: some View {
+        MediaNavigationActionButton(Text(title), action: action)
+            .disabled(!enabled)
+            .accessibilityIdentifier(identifier)
     }
 }
 
@@ -131,13 +224,20 @@ struct NetworkContentPage<Content: View>: View {
     var headerAction: (() -> Void)? = nil
     var backAction: (() -> Void)? = nil
     var usesNativeBack = false
+    var headerBackTitle: String? = nil
+    var dismissal: NetworkPageDismissal? = nil
     @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         #if os(tvOS)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 32) {
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 20) {
+                    if let headerBackTitle, let backAction {
+                        MediaNavigationActionButton(Text(networkText(headerBackTitle)), systemImage: "chevron.backward", action: backAction)
+                            .disabled(dismissal?.enabled == false)
+                            .accessibilityIdentifier("network.folder.back")
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         Text(networkText(title)).font(.system(size: 40, weight: .semibold)).accessibilityAddTraits(.isHeader)
                         if let subtitle { Text(networkText(subtitle)).font(NetworkType.caption).foregroundStyle(.secondary) }
@@ -147,48 +247,158 @@ struct NetworkContentPage<Content: View>: View {
                         Button(action: headerAction) { Label(networkText(headerActionTitle), systemImage: "plus") }
                             .buttonStyle(NetworkTVCompactStyle()).accessibilityIdentifier(headerActionIdentifier)
                     }
+                    if let dismissal { dismissal.button }
                 }
+                .focusSection()
                 content
             }.frame(maxWidth: 1500, alignment: .leading)
                 .padding(.horizontal, 70).padding(.top, 24).padding(.bottom, 60)
                 .frame(maxWidth: .infinity)
         }.font(.system(size: 28)).buttonStyle(NetworkTVActionStyle())
             .modifier(NetworkPageStyle()).navigationTitle("")
-            .onExitCommand(perform: usesNativeBack ? nil : (backAction ?? { dismiss() }))
+            .onExitCommand(perform: usesNativeBack ? nil : exitPage)
         #else
-        List { content }.modifier(NetworkReadableWidth()).modifier(NetworkPageStyle()).navigationTitle(networkText(title))
+        List { content }
+            .listStyle(.insetGrouped)
+            .modifier(MediaInformationListMargins())
+            .modifier(NetworkPageStyle())
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(networkText(title))
+            .toolbar {
+                if let dismissal {
+                    ToolbarItem(placement: usesNativeBack || headerBackTitle != nil ? .confirmationAction : .cancellationAction) {
+                        dismissal.button
+                    }
+                }
+            }
         #endif
     }
+    #if os(tvOS)
+    private func exitPage() {
+        if let backAction { backAction() }
+        else if let dismissal {
+            if dismissal.enabled { dismissal.action() }
+        }
+        else { dismiss() }
+    }
+    #endif
 }
 
 #if os(iOS)
-/// Matches the app's iPad readable column (about 720pt, centred) so package
-/// list pages line up with host pages; compact width and iOS 16 are unchanged.
-private struct NetworkReadableWidth: ViewModifier {
-    static let maxWidth: CGFloat = 720
-    @Environment(\.horizontalSizeClass) private var widthClass
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 17.0, *), widthClass == .regular {
-            GeometryReader { proxy in
-                content.contentMargins(.horizontal, max(0, (proxy.size.width - Self.maxWidth) / 2), for: .scrollContent)
+/// The exterior of App-owned information cards. Posters, articles and
+/// system presentations choose their own column widths.
+public enum MediaInformationPageLayout {
+    public static let edge: CGFloat = 16
+    public static let maximumContentWidth: CGFloat = 1080
+    public static let rowInset: CGFloat = 16
+    public static let stackedColumnSpacing: CGFloat = 24
+
+    public static func usesStackedColumns(width: CGFloat, accessibilitySize: Bool) -> Bool {
+        width >= 900 && !accessibilitySize
+    }
+
+    public static func stackedLeadingWidth(for width: CGFloat) -> CGFloat {
+        min(320, max(248, contentWidth(for: width) * 0.31))
+    }
+    static let legacyGroupedInset: CGFloat = 20
+
+    public static func margin(for width: CGFloat) -> CGFloat {
+        max(edge, (width - maximumContentWidth) / 2)
+    }
+
+    public static func contentWidth(for width: CGFloat) -> CGFloat {
+        max(0, width - 2 * margin(for: width))
+    }
+
+    static func legacyListWidth(for width: CGFloat, nativeInset: CGFloat) -> CGFloat {
+        contentWidth(for: width) + 2 * nativeInset
+    }
+}
+
+/// Use the native grouped list and leave its navigation links, swipe actions
+/// and edit controls in place. Before iOS 17 the list supplies its own
+/// horizontal inset, so compensate in the layout width of the scroll view.
+public struct MediaInformationListMargins: ViewModifier {
+    private struct LegacyGutter {
+        let viewport: CGFloat
+        let inset: CGFloat
+    }
+
+    @State private var legacyGutter: LegacyGutter?
+
+    public init() {}
+
+    public func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            let margin = MediaInformationPageLayout.margin(for: proxy.size.width)
+            if #available(iOS 17.0, *) {
+                content.contentMargins(.horizontal, margin, for: .scrollContent)
+            } else {
+                let viewport = proxy.size.width
+                let inset = legacyGutter?.viewport == viewport ? legacyGutter?.inset : nil
+                let proposed = MediaInformationPageLayout.legacyListWidth(
+                    for: viewport, nativeInset: inset ?? MediaInformationPageLayout.legacyGroupedInset
+                )
+                content.frame(width: proposed)
+                    .environment(\.mediaInformationRowWidth) { width in
+                        // The native card background reports the actual row, even
+                        // when the system's grouped margin varies with its viewport.
+                        let measured = (proposed - width) / 2
+                        guard legacyGutter?.viewport != viewport, width > 0,
+                              (0...80).contains(measured) else { return }
+                        legacyGutter = LegacyGutter(viewport: viewport, inset: measured)
+                    }
+                    .frame(width: viewport)
+                    .clipped()
             }
-            // A large title would stay at the screen edge, away from the centred column.
-            .navigationBarTitleDisplayMode(.inline)
-        } else { content }
+        }
+    }
+}
+
+private enum MediaInformationRowWidthKey: EnvironmentKey {
+    static let defaultValue: ((CGFloat) -> Void)? = nil
+}
+
+private extension EnvironmentValues {
+    var mediaInformationRowWidth: ((CGFloat) -> Void)? {
+        get { self[MediaInformationRowWidthKey.self] }
+        set { self[MediaInformationRowWidthKey.self] = newValue }
+    }
+}
+
+private struct MediaInformationRowMeasurement: ViewModifier {
+    @Environment(\.mediaInformationRowWidth) private var record
+
+    func body(content: Content) -> some View {
+        content.background {
+            if let record {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { record(proxy.size.width) }
+                        .onChange(of: proxy.size.width, perform: record)
+                }
+            }
+        }
+    }
+}
+
+public extension View {
+    /// Attach to the surface of a full-width native list row.
+    func mediaInformationRowMeasurement() -> some View {
+        modifier(MediaInformationRowMeasurement())
     }
 }
 #endif
 
 struct NetworkContentSection<Content: View>: View {
     var title: String? = nil
+    var eagerlyLoadsControls = false
     @ViewBuilder let content: Content
     var body: some View {
         #if os(tvOS)
-        LazyVStack(alignment: .leading, spacing: 16) {
-            if let title {
-                Text(networkText(title)).font(.system(size: 32, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            }
-            content
+        Group {
+            if eagerlyLoadsControls { VStack(alignment: .leading, spacing: 16) { televisionContent } }
+            else { LazyVStack(alignment: .leading, spacing: 16) { televisionContent } }
         }.frame(maxWidth: .infinity, alignment: .leading).focusSection()
         #else
         Group {
@@ -197,6 +407,14 @@ struct NetworkContentSection<Content: View>: View {
         }.modifier(NetworkSectionStyle())
         #endif
     }
+    #if os(tvOS)
+    @ViewBuilder private var televisionContent: some View {
+        if let title {
+            Text(networkText(title)).font(.system(size: 32, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        }
+        content
+    }
+    #endif
 }
 
 enum NetworkType {
@@ -240,28 +458,35 @@ struct NetworkInputStyle: ViewModifier {
 #if os(tvOS)
 struct NetworkTVActionStyle: ButtonStyle {
     var inset = false
+    var clipsLabel = true
     @Environment(\.networkAppearance) private var appearance
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let label = configuration.label
             .foregroundStyle(Color.primary.opacity(enabled ? 1 : 0.4))
             .padding(24).frame(maxWidth: .infinity, minHeight: appearance.commandStyle ? 90 : 106, alignment: .leading)
             .background {
                 if !inset { appearance.surface }
-                if focused { appearance.accent.opacity(0.18) }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(alignment: .leading) {
-                if appearance.commandStyle && !inset {
-                    RoundedRectangle(cornerRadius: 2).fill(appearance.accent.opacity(focused ? 1 : 0.4))
-                        .frame(width: 3).padding(.vertical, 20)
+                if focused {
+                    if clipsLabel { appearance.accent.opacity(0.18) }
+                    else { shape.fill(appearance.accent.opacity(0.18)) }
                 }
             }
+        return Group {
+            if clipsLabel { label.clipShape(shape) }
+            else {
+                // The padded label is also the focus highlight and the hit region.
+                label.contentShape(shape)
+                    #if DEBUG
+                    .stackedEpisodeLayoutProbe("focusFrame")
+                    #endif
+            }
+        }
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(focused ? appearance.accent : (inset ? Color.clear : Color.primary.opacity(0.08)), lineWidth: focused ? 3 : 1)
+                shape.stroke(focused ? appearance.accent : (inset || appearance.commandStyle ? Color.clear : Color.primary.opacity(0.08)), lineWidth: focused ? 3 : 1)
             }
             .scaleEffect(focused && !reduceMotion && !inset ? 1.03 : 1)
             .shadow(color: .black.opacity(focused && !inset ? 0.3 : 0), radius: 18, y: 10)

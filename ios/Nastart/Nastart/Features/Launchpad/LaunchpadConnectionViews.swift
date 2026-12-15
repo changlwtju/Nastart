@@ -1,4 +1,5 @@
 import SwiftUI
+import NetworkMedia
 import UIKit
 
 /// A saved connection being restored is not a first-time NAS setup.
@@ -28,27 +29,39 @@ struct NASConnectionRecoveryView: View {
                 }
             }
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DeviceInformationStyle.note)
                 .fixedSize(horizontal: false, vertical: true)
             if let cachedAt {
                 Text(LaunchpadCachedTime.text(cachedAt))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .accessibilityIdentifier("nas.connection.cachedAt")
             }
             if state == .failed {
-                HStack(spacing: 24) {
-                    if rejection?.allowsRetryWithSameCredential ?? true {
-                        Button("action.retry", action: retry)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 24) {
+                        recoveryButtons
                     }
-                    Button("connect.restore.settings", action: settings)
+                    VStack(alignment: .leading, spacing: 10) {
+                        recoveryButtons
+                    }
                 }
             }
         }
         .padding(compact ? 16 : 24)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { NastartThemeBackground() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("nas.connection.recovery")
+    }
+
+    @ViewBuilder private var recoveryButtons: some View {
+        if rejection?.allowsRetryWithSameCredential ?? true {
+            Button("connect.status.retry", action: retry)
+                .accessibilityIdentifier("nas.connection.retry")
+        }
+        Button("connect.restore.settings", action: settings)
+            .accessibilityIdentifier("nas.connection.settings")
     }
 }
 
@@ -74,20 +87,23 @@ struct NASConnectionWelcomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 22) {
                 Image(systemName: "server.rack")
                     .font(.system(size: 30, weight: .medium))
                     .foregroundStyle(AppTheme.invertedForeground)
-                    .frame(width: 58, height: 58)
+                    .frame(width: 52, height: 52)
                     .background(AppTheme.invertedBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("connect.welcome.title")
-                        .font(.title2.weight(.bold))
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("connect.welcome.subtitle")
                         .font(.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -95,15 +111,17 @@ struct NASConnectionWelcomeView: View {
                     Label("connect.welcome.action", systemImage: "plus")
                 }
                 .buttonStyle(NastartPrimaryButtonStyle())
+                .accessibilityIdentifier("connect.welcome.addNAS")
 
                 Label("connect.welcome.security", systemImage: "lock.shield")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: 460, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)
-            .padding(.top, 34)
+            .padding(.vertical, 34)
         }
         .background { NastartThemeBackground() }
     }
@@ -127,7 +145,7 @@ struct ManualServiceEditorView: View {
             Section {
                 Text("manual.service.intro")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .fixedSize(horizontal: false, vertical: true)
             }.nastartListSection()
 
@@ -149,17 +167,17 @@ struct ManualServiceEditorView: View {
                 Text("manual.service.footer")
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartStackedPageList()
         .navigationTitle("manual.service.add")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
-                Button("action.cancel") {
+                MediaNavigationActionButton(Text("action.cancel")) {
                     dismiss()
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("action.save") {
+                MediaNavigationActionButton(Text("action.save"), systemImage: "checkmark") {
                     guard let endpoint = normalizedURL, !normalizedName.isEmpty else {
                         showsValidationError = true
                         return
@@ -272,10 +290,13 @@ struct DSMRememberedLoginDraft {
 }
 
 struct DSMConnectionFlowView: View {
+    var isRecovery = false
+    var showsCancelButton = true
     let onConnected: () -> Void
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("connect.remember.nas") private var savedRememberNAS = true
     @AppStorage("connect.remember.account") private var savedRememberAccount = true
     @AppStorage("connect.remember.password") private var savedRememberPassword = true
@@ -301,26 +322,28 @@ struct DSMConnectionFlowView: View {
     @State private var isConnecting = false
     @State private var connectionStatusKey = "connect.review.authenticating"
     @State private var errorMessage = ""
-    @State private var showError = false
     @State private var connectionTask: Task<Void, Never>?
     @State private var connectionAttemptID: UUID?
     @State private var didLoadRememberedLogin = false
     @State private var showsAdvancedOptions = false
+    @State private var hasEditedHost = false
+    @State private var hasEditedPort = false
+    @FocusState private var focusedField: ConnectionField?
+
+    private enum ConnectionField: Hashable {
+        case host, port, account, password, basePath, oneTimeCode
+    }
 
     var body: some View {
         List {
+
             Section {
                 NavigationLink {
                     LANDiscoveryView(selectedHost: $host)
                 } label: {
                     Label("connect.scan.title", systemImage: "dot.radiowaves.left.and.right")
                 }
-
-                NavigationLink {
-                    AgentSetupGuideView()
-                } label: {
-                    Label("agent.scan.action", systemImage: "qrcode.viewfinder")
-                }
+                .accessibilityIdentifier("connect.lan.discovery")
             } header: {
                 Text("connect.section.quick_import")
             } footer: {
@@ -331,7 +354,7 @@ struct DSMConnectionFlowView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("connect.location")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                     Picker("connect.location", selection: $accessLocation) {
                         ForEach(DSMConnectionLocation.allCases) { location in
                             Text(LocalizedStringKey(location.titleKey)).tag(location)
@@ -352,7 +375,7 @@ struct DSMConnectionFlowView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("connect.protocol")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                     Picker("connect.protocol", selection: $connectionProtocol) {
                         ForEach(DSMConnectionProtocol.allCases) { item in
                             Text(item.title).tag(item)
@@ -372,10 +395,19 @@ struct DSMConnectionFlowView: View {
                     titleKey: "connect.host",
                     placeholderKey: "connect.input.host",
                     text: $host,
-                    keyboardType: .URL
+                    keyboardType: .URL,
+                    identifier: "connect.field.host",
+                    field: .host,
+                    submitLabel: .next,
+                    onSubmit: { focusedField = .account }
                 )
                 .onChange(of: host) { value in
+                    if !value.isEmpty { hasEditedHost = true }
                     adoptAddressInput(from: value)
+                }
+
+                if let hostValidationKey {
+                    fieldValidationMessage(hostValidationKey, identifier: "connect.validation.host")
                 }
 
                 formTextField(
@@ -386,16 +418,24 @@ struct DSMConnectionFlowView: View {
                         set: { value in
                             port = value
                             portWasEdited = true
+                            hasEditedPort = true
                         }
                     ),
-                    keyboardType: .numberPad
+                    keyboardType: .numberPad,
+                    field: .port,
+                    submitLabel: .next,
+                    onSubmit: { focusedField = .account }
                 )
+
+                if let portValidationKey {
+                    fieldValidationMessage(portValidationKey, identifier: "connect.validation.port")
+                }
 
                 if !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     LabeledContent("connect.preview.address") {
                         Text(composedAddress)
                             .font(.footnote.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                             .multilineTextAlignment(.trailing)
                             .textSelection(.enabled)
                     }
@@ -412,53 +452,85 @@ struct DSMConnectionFlowView: View {
                     titleKey: "connect.account",
                     placeholderKey: "connect.input.account",
                     text: $account,
-                    keyboardType: .asciiCapable
+                    keyboardType: .asciiCapable,
+                    identifier: "connect.field.account",
+                    field: .account,
+                    submitLabel: .next,
+                    onSubmit: { focusedField = .password }
                 )
                 .textContentType(.username)
 
-                HStack(spacing: 12) {
-                    Text("connect.password")
-                        .frame(width: 84, alignment: .leading)
-                        .foregroundStyle(.primary)
-                    Group {
-                        if showsPassword {
-                            TextField("connect.input.password", text: $password)
-                        } else {
-                            SecureField("connect.input.password", text: $password)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("connect.password")
+                            .foregroundStyle(.primary)
+                        HStack(spacing: 12) {
+                            passwordInputField
+                            passwordToggleButton
                         }
                     }
-                    .textContentType(.password)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .multilineTextAlignment(.leading)
-
-                    Button {
-                        showsPassword.toggle()
-                    } label: {
-                        Image(systemName: showsPassword ? "eye.slash" : "eye")
-                            .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+                } else {
+                    HStack(spacing: 12) {
+                        Text("connect.password")
+                            .frame(minWidth: 76, alignment: .leading)
+                            .foregroundStyle(.primary)
+                        passwordInputField
+                        passwordToggleButton
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(showsPassword ? "connect.password.hide" : "connect.password.show"))
                 }
             } header: {
                 Text("connect.section.account")
             }.nastartListSection()
 
             Section {
-                DisclosureGroup("connect.section.advanced", isExpanded: $showsAdvancedOptions) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showsAdvancedOptions.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Text("connect.section.advanced")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: showsAdvancedOptions ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("connect.section.advanced.toggle")
+
+                if !showsAdvancedOptions && allowsSelfSignedCertificates {
+                    Text(accessLocation == .remote
+                         ? "connect.trust_self_signed.public_warning"
+                         : "connect.trust_self_signed.inline_hint")
+                        .font(.caption)
+                        .foregroundStyle(accessLocation == .remote ? AppTheme.accentDeep : DeviceInformationStyle.note)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("connect.security.collapsed_notice")
+                }
+
+                if showsAdvancedOptions {
                     formTextField(
                         titleKey: "connect.path",
                         placeholderKey: "connect.input.path",
                         text: $basePath,
-                        keyboardType: .URL
+                        keyboardType: .URL,
+                        field: .basePath,
+                        submitLabel: .next,
+                        onSubmit: { focusedField = .oneTimeCode }
                     )
 
                     formTextField(
                         titleKey: "connect.input.otp_label",
                         placeholderKey: "connect.input.otp",
                         text: $oneTimeCode,
-                        keyboardType: .numberPad
+                        keyboardType: .numberPad,
+                        field: .oneTimeCode,
+                        submitLabel: .done,
+                        onSubmit: { focusedField = nil }
                     )
                     .textContentType(.oneTimeCode)
 
@@ -470,7 +542,7 @@ struct DSMConnectionFlowView: View {
                                 Text("connect.local_https_auto_trust")
                                 Text("connect.local_https_auto_trust.inline_hint")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
                         } icon: {
                             Image(systemName: "lock.shield")
@@ -488,7 +560,7 @@ struct DSMConnectionFlowView: View {
                                 } else {
                                     Text("connect.trust_self_signed.inline_hint")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(DeviceInformationStyle.note)
                                 }
                             }
                         }
@@ -498,6 +570,19 @@ struct DSMConnectionFlowView: View {
                     Toggle("connect.remember.filled", isOn: $rememberedLogin.rememberFilledDetails)
                     Toggle("connect.remember.password", isOn: $rememberedLogin.rememberPassword)
                         .disabled(!rememberedLogin.rememberFilledDetails)
+
+                    NavigationLink {
+                        AgentSetupGuideView()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("connect.agent.optional_entry", systemImage: "antenna.radiowaves.left.and.right")
+                            Text("connect.agent.optional_hint")
+                                .font(.caption)
+                                .foregroundStyle(DeviceInformationStyle.note)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityIdentifier("connect.agent.separate_entry")
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -506,31 +591,40 @@ struct DSMConnectionFlowView: View {
                 }
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
         .disabled(isConnecting)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            connectButton
-                .padding(.horizontal, 18)
+            VStack(spacing: 0) {
+                Divider()
+                VStack(spacing: 8) {
+                    if !errorMessage.isEmpty {
+                        inlineBottomErrorBanner
+                    }
+                    connectButton
+                }
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 8)
-                .background(.regularMaterial)
+            }
+            .frame(maxWidth: .infinity)
+            .background(AppTheme.groupedBackground)
         }
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("connect.nav")
+        .nastartStackedPageList()
+        .navigationTitle(isRecovery ? "connect.repair.nav" : "connect.nav")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button("action.cancel") {
-                    cancelConnectionAttempt()
-                    dismiss()
+            if showsCancelButton {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    MediaNavigationActionButton(Text("action.cancel")) {
+                        cancelConnectionAttempt()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("connect.form.cancel")
                 }
             }
-        }
-        .alert("connect.error.title", isPresented: $showError) {
-            Button("action.ok", role: .cancel) {}
-        } message: {
-            Text(errorMessage)
         }
         .onAppear {
             loadRememberedLoginIfNeeded()
@@ -538,21 +632,184 @@ struct DSMConnectionFlowView: View {
         .onDisappear(perform: cancelConnectionAttempt)
     }
 
+    private var hostValidationKey: LocalizedStringKey? {
+        if usesLocalOnlyHostInRemoteMode {
+            return "connect.validation.host_local_remote"
+        }
+        if hasEditedHost && host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "connect.validation.host_required"
+        }
+        return nil
+    }
+
+    private var portValidationKey: LocalizedStringKey? {
+        if hasEditedPort && !isPortValid {
+            return "connect.validation.port_range"
+        }
+        return !isPortValid ? "connect.validation.port_range" : nil
+    }
+
+    private func fieldValidationMessage(_ key: LocalizedStringKey, identifier: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(AppTheme.statusWarning)
+                .accessibilityHidden(true)
+            Text(key)
+                .font(.caption)
+                .foregroundStyle(DeviceInformationStyle.note)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var inlineBottomErrorBanner: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    ScrollView(.vertical) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(AppTheme.statusWarning)
+                                .padding(.top, 2)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(errorMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("connect.inline.preserved_hint")
+                                    .font(.caption2)
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .frame(maxHeight: 132)
+                    if canConnect {
+                        Button("connect.status.retry") {
+                            focusedField = nil
+                            connectDSM()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentDeep)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("connect.inline.retry")
+                    }
+                }
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(AppTheme.statusWarning)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("connect.inline.preserved_hint")
+                            .font(.caption2)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    if canConnect {
+                        Button("connect.status.retry") {
+                            focusedField = nil
+                            connectDSM()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentDeep)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("connect.inline.retry")
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("connect.inline.error")
+    }
+
+    private var passwordInputField: some View {
+        Group {
+            if showsPassword {
+                TextField("connect.input.password", text: $password)
+            } else {
+                SecureField("connect.input.password", text: $password)
+            }
+        }
+        .textContentType(.password)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .multilineTextAlignment(.leading)
+        .focused($focusedField, equals: .password)
+        .submitLabel(.go)
+        .onSubmit {
+            if canConnect { connectDSM() }
+        }
+        .accessibilityIdentifier("connect.field.password")
+    }
+
+    private var passwordToggleButton: some View {
+        Button {
+            showsPassword.toggle()
+        } label: {
+            Image(systemName: showsPassword ? "eye.slash" : "eye")
+                .foregroundStyle(DeviceInformationStyle.note)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(showsPassword ? "connect.password.hide" : "connect.password.show"))
+    }
+
+    @ViewBuilder
     private func formTextField(
         titleKey: String,
         placeholderKey: String,
         text: Binding<String>,
-        keyboardType: UIKeyboardType
+        keyboardType: UIKeyboardType,
+        identifier: String? = nil,
+        field focusTarget: ConnectionField? = nil,
+        submitLabel: SubmitLabel = .next,
+        onSubmit: (() -> Void)? = nil
     ) -> some View {
-        HStack(spacing: 12) {
-            Text(LocalizedStringKey(titleKey))
-                .frame(width: 84, alignment: .leading)
-                .foregroundStyle(.primary)
-            TextField(LocalizedStringKey(placeholderKey), text: text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(keyboardType)
-                .multilineTextAlignment(.leading)
+        let baseField = TextField(LocalizedStringKey(placeholderKey), text: text)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(keyboardType)
+            .multilineTextAlignment(.leading)
+            .submitLabel(submitLabel)
+            .onSubmit { onSubmit?() }
+            .accessibilityIdentifier(identifier ?? "")
+
+        let field = Group {
+            if let focusTarget {
+                baseField.focused($focusedField, equals: focusTarget)
+            } else {
+                baseField
+            }
+        }
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(LocalizedStringKey(titleKey))
+                    .foregroundStyle(.primary)
+                field
+            }
+            .padding(.vertical, 2)
+        } else {
+            HStack(spacing: 12) {
+                Text(LocalizedStringKey(titleKey))
+                    .frame(minWidth: 76, alignment: .leading)
+                    .foregroundStyle(.primary)
+                field
+            }
         }
     }
 
@@ -565,12 +822,17 @@ struct DSMConnectionFlowView: View {
                     ProgressView()
                         .tint(.white)
                 }
-                Text(LocalizedStringKey(isConnecting ? connectionStatusKey : "connect.action"))
+                Text(LocalizedStringKey(
+                    isConnecting
+                        ? connectionStatusKey
+                        : (isRecovery ? "connect.repair.action" : "connect.action")
+                ))
                     .font(.headline.weight(.semibold))
             }
         }
         .buttonStyle(NastartPrimaryButtonStyle())
         .disabled(!canConnect)
+        .accessibilityIdentifier("connect.form.submit")
     }
 
     private var canConnect: Bool {
@@ -667,6 +929,11 @@ struct DSMConnectionFlowView: View {
                 guard !usesLocalOnlyHostInRemoteMode else {
                     throw DSMConnectionInputError.remoteLocalOnlyHost
                 }
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--offline-ui-connection-fail") {
+                    throw URLError(.cannotConnectToHost)
+                }
+                #endif
                 let baseURL = try DSMClient.normalizedBaseURL(
                     from: composedAddress,
                     defaultScheme: defaultSchemeForCurrentLocation
@@ -724,7 +991,6 @@ struct DSMConnectionFlowView: View {
                 }
                 guard !Task.isCancelled, connectionStore.ownsDSMConnectionAttempt(operationID) else { return }
                 errorMessage = connectionErrorMessage(for: error)
-                showError = true
             }
         }
     }
@@ -745,7 +1011,12 @@ struct DSMConnectionFlowView: View {
         if let rememberedProtocol = DSMConnectionProtocol(rawValue: rememberedProtocolRaw) {
             connectionProtocol = rememberedProtocol
         }
+        #if DEBUG
+        // Offline roots use a separate preferences suite. Skip the shared Keychain too.
+        let credential = connectionStore.isOfflineFixture ? nil : KeychainStore.shared.loadNASCredential()
+        #else
         let credential = KeychainStore.shared.loadNASCredential()
+        #endif
         usesOnlyConfiguredAddress = credential?.usesOnlyConfiguredAddress ?? rememberedUsesOnlyConfiguredAddress
         allowsSelfSignedCertificates = DSMCertificateTrustPolicy.initialToggle(
             savedTrust: credential?.allowsSelfSignedCertificates ?? rememberedAllowsSelfSignedCertificates,
@@ -973,7 +1244,7 @@ struct DSMConnectionFlowView: View {
             if optional {
                 Text("connect.optional")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
         }
         .padding(.bottom, -8)
@@ -990,7 +1261,7 @@ private struct LANDiscoveryView: View {
             Section {
                 Text("connect.scan.description")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .padding(.vertical, 6)
             }.nastartListSection()
 
@@ -1012,7 +1283,7 @@ private struct LANDiscoveryView: View {
                         }
                     }
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 22)
                 } else {
@@ -1027,7 +1298,7 @@ private struct LANDiscoveryView: View {
                                     .font(.body.weight(.medium))
                                 Text(device.host)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
                             Spacer()
                             Button("connect.scan.use") {
@@ -1044,8 +1315,7 @@ private struct LANDiscoveryView: View {
                 Text("connect.scan.results")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartStackedPageList()
         .navigationTitle("connect.scan.title")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -1388,10 +1658,8 @@ struct AgentSetupGuideView: View {
                 .nastartListSection()
             }
         }
-        .listStyle(.insetGrouped)
         .nastartCompactListSpacing()
-        .nastartReadableWidth()
-        .nastartPageTheme()
+        .nastartStackedPageList()
         .navigationTitle("connect.agent.guide")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -1419,16 +1687,9 @@ struct AgentSetupGuideView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button {
+                        MediaNavigationActionButton(Text("action.cancel")) {
                             showInstallWizard = false
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(AppTheme.primaryInk)
-                                .frame(width: AppTheme.closeButtonSize, height: AppTheme.closeButtonSize)
-                                .background(AppTheme.pillFill, in: Circle())
                         }
-                        .accessibilityLabel("action.cancel")
                     }
                 }
             }
@@ -1459,7 +1720,7 @@ struct AgentSetupGuideView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("action.cancel") { showAgentScanner = false }
+                        MediaNavigationActionButton(Text("action.cancel")) { showAgentScanner = false }
                     }
                 }
             }
@@ -1682,7 +1943,7 @@ struct MobileSSHAgentInstallerView: View {
                 Text("agent.ssh.install.footer")
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartStackedPageList()
         .navigationTitle("agent.mobile_ssh.title")
         .navigationBarTitleDisplayMode(.inline)
         .task {

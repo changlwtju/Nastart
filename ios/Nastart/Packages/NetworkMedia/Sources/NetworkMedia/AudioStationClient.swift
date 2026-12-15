@@ -109,6 +109,42 @@ public struct AudioStationSession: Codable, Equatable, Sendable {
     }
 }
 
+/// Candidate fields exposed by a server. Their presence alone does not establish edition semantics.
+public struct AudioStationCatalogIdentifiers: Hashable, Sendable {
+    fileprivate var catalogRowID: String?
+    fileprivate var albumID: String?
+    fileprivate var versionID: String?
+    fileprivate var editionID: String?
+    fileprivate var releaseID: String?
+
+    public init() {}
+
+    public func hasConflictingCandidates(tracks: [AudioStationSong]) -> Bool {
+        let fields: [KeyPath<Self, String?>] = [\.albumID, \.versionID, \.editionID, \.releaseID]
+        return fields.contains { field in
+            var values = Set(tracks.compactMap { $0.albumIdentifierCandidates[keyPath: field] })
+            if let catalog = self[keyPath: field] { values.insert(catalog) }
+            return values.count > 1
+        }
+    }
+
+    public func diagnostic(tracks: [AudioStationSong]) -> String {
+        let evidence = tracks.map(\.albumIdentifierCandidates)
+        func report(_ field: String, catalog: String?, memberKey: KeyPath<Self, String?>) -> String {
+            let values = evidence.compactMap { $0[keyPath: memberKey] }
+            let matching = catalog.map { expected in values.filter { $0 == expected }.count } ?? 0
+            return "\(field)=\(catalog != nil)/\(values.count)/\(matching)/\(Set(values).count)"
+        }
+        return [
+            report("row-id-to-album-id", catalog: catalogRowID, memberKey: \.albumID),
+            report("album-id", catalog: albumID, memberKey: \.albumID),
+            report("version-id", catalog: versionID, memberKey: \.versionID),
+            report("edition-id", catalog: editionID, memberKey: \.editionID),
+            report("release-id", catalog: releaseID, memberKey: \.releaseID)
+        ].joined(separator: " ")
+    }
+}
+
 public struct AudioStationSong: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
     public let title: String
@@ -117,6 +153,7 @@ public struct AudioStationSong: Identifiable, Equatable, Hashable, Sendable {
     public let artist: String?
     public let album: String?
     public let albumArtist: String?
+    public let genre: String?
     public let trackNumber: Int?
     public let discNumber: Int?
     public let year: Int?
@@ -124,6 +161,42 @@ public struct AudioStationSong: Identifiable, Equatable, Hashable, Sendable {
     public let bitrateKbps: Int?
     public let sampleRateHz: Int?
     public let filesize: Int64?
+    public fileprivate(set) var artworkLookupUsesAlbumScope = false
+    public fileprivate(set) var albumIdentifierCandidates = AudioStationCatalogIdentifiers()
+
+    public init(
+        id: String,
+        title: String,
+        path: String,
+        codec: String = "",
+        artist: String? = nil,
+        album: String? = nil,
+        albumArtist: String? = nil,
+        genre: String? = nil,
+        trackNumber: Int? = nil,
+        discNumber: Int? = nil,
+        year: Int? = nil,
+        durationSeconds: Double? = nil,
+        bitrateKbps: Int? = nil,
+        sampleRateHz: Int? = nil,
+        filesize: Int64? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.path = path
+        self.codec = codec
+        self.artist = artist
+        self.album = album
+        self.albumArtist = albumArtist
+        self.genre = genre
+        self.trackNumber = trackNumber
+        self.discNumber = discNumber
+        self.year = year
+        self.durationSeconds = durationSeconds
+        self.bitrateKbps = bitrateKbps
+        self.sampleRateHz = sampleRateHz
+        self.filesize = filesize
+    }
 
     public var displaySubtitle: String {
         let parts = [artist, album].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -144,6 +217,23 @@ public struct AudioStationSong: Identifiable, Equatable, Hashable, Sendable {
         }
         return tokens.isEmpty ? "AUDIO" : tokens.joined(separator: " · ")
     }
+
+    /// A reusable album cover needs the album identity, not the performer's name alone.
+    public var coverAlbum: AudioStationAlbum? {
+        guard let album, let albumArtist else { return nil }
+        return AudioStationAlbum(name: album, albumArtist: albumArtist, year: year)
+    }
+
+    fileprivate func withAlbumScope(name: String, artist: String) -> Self {
+        guard (album == nil || album == name), (albumArtist == nil || albumArtist == artist) else { return self }
+        var scoped = Self(id: id, title: title, path: path, codec: codec, artist: self.artist, album: album ?? name,
+                          albumArtist: albumArtist ?? artist, genre: genre, trackNumber: trackNumber, discNumber: discNumber,
+                          year: year, durationSeconds: durationSeconds, bitrateKbps: bitrateKbps,
+                          sampleRateHz: sampleRateHz, filesize: filesize)
+        scoped.artworkLookupUsesAlbumScope = album == nil || albumArtist == nil
+        scoped.albumIdentifierCandidates = albumIdentifierCandidates
+        return scoped
+    }
 }
 
 public struct AudioStationAlbum: Identifiable, Equatable, Hashable, Sendable {
@@ -153,6 +243,7 @@ public struct AudioStationAlbum: Identifiable, Equatable, Hashable, Sendable {
     public let displayArtist: String?
     public let year: Int?
     public let songCount: Int?
+    public fileprivate(set) var identifierCandidates = AudioStationCatalogIdentifiers()
 
     public init(
         name: String,
@@ -174,19 +265,476 @@ public struct AudioStationArtist: Identifiable, Equatable, Hashable, Sendable {
     public let name: String
 }
 
+/// DSM sends reserved names as keys. Resolve them only for presentation.
+private func audioStationDisplayName(_ name: String) -> String {
+    switch name {
+    case "__SYNO_AUDIO_SHARED_SONGS__": return networkL("共享歌曲")
+    case "__SYNO_AUDIO_PERSONAL_SONGS__": return networkL("个人歌曲")
+    default: return name
+    }
+}
+
 public struct AudioStationFolderEntry: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
     public let name: String
+    public var displayName: String { audioStationDisplayName(name) }
     public let path: String
     public let isFolder: Bool
     public let song: AudioStationSong?
+
+    public init(id: String, name: String, path: String, isFolder: Bool, song: AudioStationSong? = nil) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.isFolder = isFolder
+        self.song = song
+    }
+}
+
+/// Guards Audio Station folder traversal against self-loops, ancestor cycles,
+/// same-parent duplicate IDs, rapid double taps, and out-of-order responses while
+/// keeping legitimate same-name subfolders with distinct server IDs.
+public struct AudioStationFolderNavigationState: Sendable {
+    public struct PendingNavigation: Equatable, Sendable {
+        public let generation: UInt64
+        public let targetBreadcrumbs: [AudioStationFolderEntry]
+        public var parentID: String? { targetBreadcrumbs.last?.id }
+    }
+
+    public struct SanitizedPage: Equatable, Sendable {
+        public let entries: [AudioStationFolderEntry]
+        public let droppedSelfLoopCount: Int
+        public let droppedAncestorCycleCount: Int
+        public let droppedDuplicateIDCount: Int
+    }
+
+    public private(set) var breadcrumbs: [AudioStationFolderEntry] = []
+    public private(set) var entries: [AudioStationFolderEntry] = []
+    public private(set) var activeGeneration: UInt64 = 0
+    public private(set) var inFlightTargetID: String?
+    public private(set) var inFlightIsNavigating = false
+
+    public var currentFolderID: String? { breadcrumbs.last?.id }
+
+    public init() {}
+
+    public static func sanitize(
+        _ entries: [AudioStationFolderEntry],
+        parentID: String?,
+        ancestorIDs: Set<String>,
+        existingIDs: Set<String> = []
+    ) -> SanitizedPage {
+        let trimmedParent = parentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentParentID = (trimmedParent?.isEmpty == false) ? trimmedParent : nil
+        var blockedFolderIDs = ancestorIDs
+        if let currentParentID {
+            blockedFolderIDs.insert(currentParentID)
+        }
+        var seenIDs = existingIDs
+        var kept: [AudioStationFolderEntry] = []
+        var droppedSelf = 0
+        var droppedAncestor = 0
+        var droppedDuplicate = 0
+
+        for entry in entries {
+            if entry.isFolder, blockedFolderIDs.contains(entry.id) {
+                if entry.id == currentParentID {
+                    droppedSelf += 1
+                } else {
+                    droppedAncestor += 1
+                }
+                continue
+            }
+            guard seenIDs.insert(entry.id).inserted else {
+                droppedDuplicate += 1
+                continue
+            }
+            kept.append(entry)
+        }
+        return SanitizedPage(
+            entries: kept,
+            droppedSelfLoopCount: droppedSelf,
+            droppedAncestorCycleCount: droppedAncestor,
+            droppedDuplicateIDCount: droppedDuplicate
+        )
+    }
+
+    public mutating func reset() {
+        breadcrumbs = []
+        entries = []
+        activeGeneration &+= 1
+        inFlightTargetID = nil
+        inFlightIsNavigating = false
+    }
+
+    public mutating func beginOpen(_ folder: AudioStationFolderEntry) -> PendingNavigation? {
+        guard folder.isFolder else { return nil }
+        let ancestorIDs = Set(breadcrumbs.map(\.id))
+        guard !ancestorIDs.contains(folder.id) else { return nil }
+        if inFlightIsNavigating && inFlightTargetID == folder.id { return nil }
+        activeGeneration &+= 1
+        inFlightTargetID = folder.id
+        inFlightIsNavigating = true
+        return PendingNavigation(generation: activeGeneration, targetBreadcrumbs: breadcrumbs + [folder])
+    }
+
+    public mutating func beginBreadcrumb(to index: Int?) -> PendingNavigation {
+        let targetBreadcrumbs: [AudioStationFolderEntry]
+        if let index, breadcrumbs.indices.contains(index) {
+            targetBreadcrumbs = Array(breadcrumbs.prefix(index + 1))
+        } else {
+            targetBreadcrumbs = []
+        }
+        activeGeneration &+= 1
+        inFlightTargetID = targetBreadcrumbs.last?.id
+        inFlightIsNavigating = true
+        return PendingNavigation(generation: activeGeneration, targetBreadcrumbs: targetBreadcrumbs)
+    }
+
+    public mutating func beginReloadCurrent() -> PendingNavigation {
+        activeGeneration &+= 1
+        inFlightTargetID = breadcrumbs.last?.id
+        inFlightIsNavigating = false
+        return PendingNavigation(generation: activeGeneration, targetBreadcrumbs: breadcrumbs)
+    }
+
+    @discardableResult
+    public mutating func commit(
+        page: [AudioStationFolderEntry],
+        for navigation: PendingNavigation,
+        append: Bool = false
+    ) -> SanitizedPage? {
+        guard navigation.generation == activeGeneration else { return nil }
+        inFlightIsNavigating = false
+        inFlightTargetID = nil
+        let ancestorIDs = Set(navigation.targetBreadcrumbs.map(\.id))
+        let existingIDs = append ? Set(entries.map(\.id)) : []
+        let sanitized = Self.sanitize(
+            page,
+            parentID: navigation.parentID,
+            ancestorIDs: ancestorIDs,
+            existingIDs: existingIDs
+        )
+        breadcrumbs = navigation.targetBreadcrumbs
+        if append {
+            entries.append(contentsOf: sanitized.entries)
+        } else {
+            entries = sanitized.entries
+        }
+        return sanitized
+    }
+
+    @discardableResult
+    public mutating func fail(for navigation: PendingNavigation) -> Bool {
+        guard navigation.generation == activeGeneration else { return false }
+        inFlightIsNavigating = false
+        inFlightTargetID = nil
+        return true
+    }
 }
 
 public struct AudioStationPlaylist: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
     public let name: String
+    public var displayName: String { audioStationDisplayName(name) }
     public let type: String?
     public let sharingStatus: String?
+    public let library: String?
+    public let isReadOnly: Bool
+
+    public init(
+        id: String,
+        name: String,
+        type: String? = nil,
+        sharingStatus: String? = nil,
+        library: String? = nil,
+        isReadOnly: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.sharingStatus = sharingStatus
+        self.library = library
+        self.isReadOnly = isReadOnly
+    }
+
+    public func isEditable(in session: AudioStationSession) -> Bool {
+        guard session.canEditPlaylists, !isReadOnly else { return false }
+        if name == "__SYNO_AUDIO_SHARED_SONGS__" || name == "__SYNO_AUDIO_PERSONAL_SONGS__" || id.hasSuffix("/__SYNO_AUDIO_SHARED_SONGS__") {
+            return false
+        }
+        if let normalizedType = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !normalizedType.isEmpty, normalizedType != "normal" {
+            return false
+        }
+        return true
+    }
+
+    public static func editablePlaylists(from playlists: [AudioStationPlaylist], in session: AudioStationSession) -> [AudioStationPlaylist] {
+        playlists.filter { $0.isEditable(in: session) }
+    }
+
+    /// Deduplicates playlist tracks by distinct album identity without dropping songs that
+    /// omit `album_artist` in `SYNO.AudioStation.Playlist` (`method=getinfo`).
+    public static func extractPlaylistArtworkCandidates(from songs: [AudioStationSong]) -> (
+        candidates: [AudioStationPlaylistArtworkCandidate],
+        filteredMissingAlbumArtistCount: Int
+    ) {
+        var seen: Set<String> = []
+        var candidates: [AudioStationPlaylistArtworkCandidate] = []
+        var missingAlbumArtistCount = 0
+
+        for song in songs {
+            let trimmedAlbum = song.album?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let artistScope = (song.albumArtist ?? song.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let albumKey: String
+            if let albumID = song.albumIdentifierCandidates.albumID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !albumID.isEmpty {
+                albumKey = "id:\(albumID.lowercased())"
+            } else if let trimmedAlbum, !trimmedAlbum.isEmpty {
+                albumKey = "album:\(trimmedAlbum.lowercased())|\(artistScope.lowercased())"
+            } else {
+                albumKey = "song:\(song.id)"
+            }
+            guard seen.insert(albumKey).inserted else { continue }
+            if song.coverAlbum == nil {
+                missingAlbumArtistCount += 1
+            }
+            candidates.append(AudioStationPlaylistArtworkCandidate(albumKey: albumKey, song: song))
+        }
+        return (candidates, missingAlbumArtistCount)
+    }
+}
+
+public struct AudioStationPlaylistArtworkCandidate: Equatable, Hashable, Sendable {
+    public let albumKey: String
+    public let song: AudioStationSong
+
+    public init(albumKey: String, song: AudioStationSong) {
+        self.albumKey = albumKey
+        self.song = song
+    }
+}
+
+public enum AudioStationPlaylistWriteOutcome: Equatable, Sendable {
+    case added(playlist: AudioStationPlaylist, refreshedSongs: [AudioStationSong])
+    case alreadyExists(playlist: AudioStationPlaylist)
+}
+
+public enum AudioStationPlaylistActionResult: Equatable, Sendable {
+    case added(playlistName: String, trackCount: Int)
+    case alreadyExists(playlistName: String)
+    case readOnly
+    case accountChanged
+    case failed(String)
+
+    public var message: String {
+        switch self {
+        case let .added(playlistName, trackCount):
+            return String(format: networkL("已加入「%@」（当前 %lld 首）"), playlistName, Int64(trackCount))
+        case let .alreadyExists(playlistName):
+            return String(format: networkL("「%@」中已包含此曲目，未重复写入"), playlistName)
+        case .readOnly:
+            return networkL("当前账号或目标歌单为只读权限，无法添加歌曲。")
+        case .accountChanged:
+            return networkL("账号或授权已切换，已取消写入原账号歌单。")
+        case let .failed(reason):
+            return reason
+        }
+    }
+}
+
+public enum AudioStationPlaylistWriteError: LocalizedError, Equatable, Sendable {
+    case readOnlyPermission
+    case accountChanged
+
+    public var errorDescription: String? {
+        switch self {
+        case .readOnlyPermission:
+            return networkL("当前账号或目标歌单为只读权限，无法添加歌曲。")
+        case .accountChanged:
+            return networkL("账号或授权已切换，已取消写入原账号歌单。")
+        }
+    }
+}
+
+public enum AudioStationCreatePlaylistResult: Equatable, Sendable {
+    case added(playlist: AudioStationPlaylist, trackCount: Int)
+    case createdNeedsAddRetry(playlist: AudioStationPlaylist, reason: String)
+    case readOnly
+    case accountChanged
+    case failed(String)
+}
+
+/// Truthful capability descriptor for Audio Station song likes: DSM `SYNO.AudioStation.*`
+/// exposes homepage pins and 1-5 star ratings, not a cross-device user like toggle.
+public enum AudioStationSongFavoriteCapability {
+    public static let supportsServerLikeSync = false
+    public static let localDisclosure = networkL("Audio Station 服务端暂不支持跨端同步「喜欢」；该收藏仅保存在本机当前账号，不会改动 NAS 评分或播放队列。")
+}
+
+public struct AudioStationLocalFavoriteRecord: Codable, Equatable, Identifiable, Sendable {
+    public let songID: String
+    public let title: String
+    public let artist: String?
+    public let album: String?
+    public let path: String?
+    public let codec: String?
+    public let durationSeconds: Double?
+    public let filesize: Int64?
+    public let savedAt: Date
+
+    public var id: String { songID }
+
+    public init(
+        songID: String,
+        title: String,
+        artist: String? = nil,
+        album: String? = nil,
+        path: String? = nil,
+        codec: String? = nil,
+        durationSeconds: Double? = nil,
+        filesize: Int64? = nil,
+        savedAt: Date = Date()
+    ) {
+        self.songID = songID
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.path = path
+        self.codec = codec
+        self.durationSeconds = durationSeconds
+        self.filesize = filesize
+        self.savedAt = savedAt
+    }
+
+    public init(song: AudioStationSong, savedAt: Date = Date()) {
+        self.init(
+            songID: song.id,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            path: song.path,
+            codec: song.codec,
+            durationSeconds: song.durationSeconds,
+            filesize: song.filesize,
+            savedAt: savedAt
+        )
+    }
+
+    public var asAudioStationSong: AudioStationSong {
+        AudioStationSong(
+            id: songID,
+            title: title,
+            path: (path?.isEmpty == false) ? path! : title,
+            codec: codec ?? "",
+            artist: artist,
+            album: album,
+            durationSeconds: durationSeconds,
+            filesize: filesize
+        )
+    }
+}
+
+/// Per-server, per-account local favorite store for Audio Station tracks when the server lacks a user like API.
+@MainActor
+public final class AudioStationLocalFavoritesStore: ObservableObject {
+    public static let shared = AudioStationLocalFavoritesStore()
+    private static let storageKey = "nastart.audiostation.localFavorites.v1"
+
+    @Published private var recordsByScope: [String: [AudioStationLocalFavoriteRecord]]
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([String: [AudioStationLocalFavoriteRecord]].self, from: data) {
+            recordsByScope = decoded
+        } else {
+            recordsByScope = [:]
+        }
+    }
+
+    public static func scopeKey(for session: AudioStationSession) -> String {
+        let scheme = session.baseURL.scheme?.lowercased() ?? ""
+        let host = session.baseURL.host?.lowercased() ?? ""
+        let port = session.baseURL.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://\(host):\(port)|\(session.username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+    }
+
+    public func isFavorite(_ songID: String, in session: AudioStationSession?) -> Bool {
+        guard let session, !songID.isEmpty else { return false }
+        let key = Self.scopeKey(for: session)
+        return recordsByScope[key]?.contains(where: { $0.songID == songID }) ?? false
+    }
+
+    public func favoriteIDs(in session: AudioStationSession?) -> Set<String> {
+        guard let session else { return [] }
+        let key = Self.scopeKey(for: session)
+        return Set((recordsByScope[key] ?? []).map(\.songID))
+    }
+
+    public func records(in session: AudioStationSession?) -> [AudioStationLocalFavoriteRecord] {
+        guard let session else { return [] }
+        return recordsByScope[Self.scopeKey(for: session)] ?? []
+    }
+
+    @discardableResult
+    public func toggle(_ song: AudioStationSong, in session: AudioStationSession?) -> Bool {
+        guard let session, !song.id.isEmpty else { return false }
+        let key = Self.scopeKey(for: session)
+        var list = recordsByScope[key] ?? []
+        let nowLiked: Bool
+        if let index = list.firstIndex(where: { $0.songID == song.id }) {
+            list.remove(at: index)
+            nowLiked = false
+        } else {
+            list.insert(
+                AudioStationLocalFavoriteRecord(song: song),
+                at: 0
+            )
+            nowLiked = true
+        }
+        recordsByScope[key] = list
+        persist()
+        return nowLiked
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(recordsByScope) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
+/// Cross-platform bridge connecting Now Playing "更多" (iPhone, iPad, Apple TV) back to the
+/// owning Audio Station authorization and local favorites store without leaking stale accounts.
+public struct AudioStationTrackActionBridge: Sendable {
+    public let song: AudioStationSong
+    public let isFavorite: @MainActor @Sendable () -> Bool
+    public let toggleFavorite: @MainActor @Sendable () -> Bool
+    public let canEditPlaylists: @MainActor @Sendable () -> Bool
+    public let loadEditablePlaylists: @MainActor @Sendable () async -> [AudioStationPlaylist]
+    public let addToPlaylist: @MainActor @Sendable (AudioStationPlaylist) async -> AudioStationPlaylistActionResult
+    public let createAndAddToPlaylist: (@MainActor @Sendable (_ name: String, _ existingCreatedPlaylist: AudioStationPlaylist?) async -> AudioStationCreatePlaylistResult)?
+
+    public init(
+        song: AudioStationSong,
+        isFavorite: @escaping @MainActor @Sendable () -> Bool,
+        toggleFavorite: @escaping @MainActor @Sendable () -> Bool,
+        canEditPlaylists: @escaping @MainActor @Sendable () -> Bool,
+        loadEditablePlaylists: @escaping @MainActor @Sendable () async -> [AudioStationPlaylist],
+        addToPlaylist: @escaping @MainActor @Sendable (AudioStationPlaylist) async -> AudioStationPlaylistActionResult,
+        createAndAddToPlaylist: (@MainActor @Sendable (_ name: String, _ existingCreatedPlaylist: AudioStationPlaylist?) async -> AudioStationCreatePlaylistResult)? = nil
+    ) {
+        self.song = song
+        self.isFavorite = isFavorite
+        self.toggleFavorite = toggleFavorite
+        self.canEditPlaylists = canEditPlaylists
+        self.loadEditablePlaylists = loadEditablePlaylists
+        self.addToPlaylist = addToPlaylist
+        self.createAndAddToPlaylist = createAndAddToPlaylist
+    }
 }
 
 public enum AudioStationError: LocalizedError, Equatable, Sendable {
@@ -226,6 +774,12 @@ public enum AudioStationError: LocalizedError, Equatable, Sendable {
 
 /// Client for Synology Audio Station REST APIs (`SYNO.AudioStation.*`), verifying explicit
 /// package availability and account privileges instead of assuming DSM sign-in grants audio access.
+public struct AudioStationCatalogPage<Item: Sendable>: Sendable {
+    public let items: [Item]
+    public let rawCount: Int?
+    public let total: Int?
+}
+
 public struct AudioStationClient: Sendable {
     public typealias Send = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
@@ -336,6 +890,11 @@ public struct AudioStationClient: Sendable {
     // MARK: - Browsing
 
     public func albums(_ session: AudioStationSession, offset: Int = 0, limit: Int = 100, keyword: String? = nil) async throws -> [AudioStationAlbum] {
+        try await albumPage(session, offset: offset, limit: limit, keyword: keyword).items
+    }
+
+    public func albumPage(_ session: AudioStationSession, offset: Int = 0, limit: Int = 100,
+                          keyword: String? = nil) async throws -> AudioStationCatalogPage<AudioStationAlbum> {
         let endpoint = session.endpoint(for: "SYNO.AudioStation.Album", fallbackPath: "AudioStation/album.cgi", preferredVersion: 3)
         var items = [
             URLQueryItem(name: "api", value: "SYNO.AudioStation.Album"),
@@ -352,23 +911,29 @@ public struct AudioStationClient: Sendable {
             items.append(URLQueryItem(name: "keyword", value: keyword))
         }
         let body = try await requestJSONData(baseURL: session.baseURL, cgiPath: endpoint.path, queryItems: items)
-        let rows = ((body["data"] as? [String: Any])?["albums"] as? [[String: Any]]) ?? []
-        return rows.compactMap { row in
+        return catalogPage(body, key: "albums") { row in
             guard let name = nonEmptyString(row["name"]) else { return nil }
             let additional = row["additional"] as? [String: Any]
             let year = intValue(row["year"]).flatMap { $0 > 0 ? $0 : nil }
             let songCount = intValue(row["song_count"] ?? additional?["song_count"]).flatMap { $0 > 0 ? $0 : nil }
-            return AudioStationAlbum(
+            var album = AudioStationAlbum(
                 name: name,
                 albumArtist: nonEmptyString(row["album_artist"]),
                 displayArtist: nonEmptyString(row["display_artist"]) ?? nonEmptyString(row["artist"]),
                 year: year,
                 songCount: songCount
             )
+            album.identifierCandidates = catalogIdentifiers(row, additional: additional ?? [:], albumRow: true)
+            return album
         }
     }
 
     public func artists(_ session: AudioStationSession, offset: Int = 0, limit: Int = 100, keyword: String? = nil) async throws -> [AudioStationArtist] {
+        try await artistPage(session, offset: offset, limit: limit, keyword: keyword).items
+    }
+
+    public func artistPage(_ session: AudioStationSession, offset: Int = 0, limit: Int = 100,
+                           keyword: String? = nil) async throws -> AudioStationCatalogPage<AudioStationArtist> {
         let endpoint = session.endpoint(for: "SYNO.AudioStation.Artist", fallbackPath: "AudioStation/artist.cgi", preferredVersion: 4)
         var items = [
             URLQueryItem(name: "api", value: "SYNO.AudioStation.Artist"),
@@ -384,8 +949,7 @@ public struct AudioStationClient: Sendable {
             items.append(URLQueryItem(name: "keyword", value: keyword))
         }
         let body = try await requestJSONData(baseURL: session.baseURL, cgiPath: endpoint.path, queryItems: items)
-        let rows = ((body["data"] as? [String: Any])?["artists"] as? [[String: Any]]) ?? []
-        return rows.compactMap { nonEmptyString($0["name"]).map { AudioStationArtist(name: $0) } }
+        return catalogPage(body, key: "artists") { nonEmptyString($0["name"]).map { AudioStationArtist(name: $0) } }
     }
 
     public func songs(
@@ -397,13 +961,139 @@ public struct AudioStationClient: Sendable {
         artist: String? = nil,
         keyword: String? = nil
     ) async throws -> [AudioStationSong] {
+        let songs = try await listedSongs(session, offset: offset, limit: limit, album: album,
+                                         albumArtist: albumArtist, artist: artist, keyword: keyword).songs
+        if let album = nonEmptyString(album), let albumArtist = nonEmptyString(albumArtist) {
+            return songs.map { $0.withAlbumScope(name: album, artist: albumArtist) }
+        }
+        return songs
+    }
+
+    public func songPage(_ session: AudioStationSession, offset: Int = 0, limit: Int = 100,
+                         keyword: String? = nil) async throws -> AudioStationCatalogPage<AudioStationSong> {
+        let listing = try await listedSongs(session, offset: offset, limit: limit, album: nil,
+                                             albumArtist: nil, artist: nil, keyword: keyword)
+        return AudioStationCatalogPage(items: listing.songs, rawCount: listing.shape == .songRows ? listing.rawCount : nil,
+                                       total: listing.reportedTotal)
+    }
+
+    public struct AlbumTrackPage {
+        public let songs: [AudioStationSong]
+        public let originalSongs: [AudioStationSong]
+        public let rawCount: Int?
+        public let total: Int?
+        public let matchesAuthorizedRequest: Bool
+    }
+
+    public func albumTracks(_ session: AudioStationSession, album: AudioStationAlbum,
+                            offset: Int, limit: Int) async throws -> AlbumTrackPage {
+        let listing = try await listedSongs(session, offset: offset, limit: limit, album: album.name,
+                                            albumArtist: album.albumArtist, artist: nil, keyword: nil)
+        let scopedSongs = album.albumArtist.map { artist in
+            listing.songs.map { $0.withAlbumScope(name: album.name, artist: artist) }
+        } ?? listing.songs
+        return AlbumTrackPage(songs: scopedSongs, originalSongs: listing.songs,
+                             rawCount: listing.shape == .songRows ? listing.rawCount : nil, total: listing.reportedTotal,
+                             matchesAuthorizedRequest: listing.matchesAuthorizedRequest)
+    }
+
+    public enum AlbumCoverIdentity: String, Sendable {
+        case verified, missingIdentity, incompleteListing, selectedSongMissing, conflictingAlbumOrEdition
+    }
+
+    /// The name-and-artist cover endpoint cannot select an edition. Verify its original song rows
+    /// match the selected track and resolve to a single identity before using that cover in playback.
+    public func verifyAlbumCoverIdentity(_ session: AudioStationSession, album: AudioStationAlbum,
+                                         selectedSongID: String) async throws -> AlbumCoverIdentity {
+        guard let artist = album.albumArtist, !artist.isEmpty, !album.name.isEmpty else { return .missingIdentity }
+        let limit = 120
+        let listing = try await listedSongs(session, offset: 0, limit: limit, album: album.name,
+                                            albumArtist: artist, artist: nil, keyword: nil)
+        guard listing.shape == .songRows, let rawCount = listing.rawCount,
+              rawCount == listing.songs.count else { return .incompleteListing }
+        guard listing.songs.contains(where: { $0.id == selectedSongID }) else { return .selectedSongMissing }
+        guard listing.songs.allSatisfy({ Self.coverCandidateMatch($0, album: album) == .exact }) else {
+            return .conflictingAlbumOrEdition
+        }
+        if let total = listing.reportedTotal { return total == rawCount ? .verified : .incompleteListing }
+        guard rawCount < limit else { return .incompleteListing }
+        let tail = try await listedSongs(session, offset: rawCount, limit: 1, album: album.name,
+                                         albumArtist: artist, artist: nil, keyword: nil)
+        return tail.shape == .songRows && tail.rawCount == 0 ? .verified : .incompleteListing
+    }
+
+    enum CoverCandidateMatch: String, CaseIterable {
+        case exact
+        case missingAlbumName, differentAlbumName
+        case missingAlbumArtist, differentAlbumArtist
+        case missingEdition, differentEdition
+    }
+
+    struct AlbumCoverCandidates {
+        var songs: [AudioStationSong] = []
+        var counts: [CoverCandidateMatch: Int] = [:]
+        fileprivate var listing: SongListing? = nil
+
+        var wasRequested: Bool { listing != nil }
+        var hasSongRows: Bool { listing?.shape == .songRows }
+
+        var diagnostic: String {
+            guard let listing else { return "requested=false reply=not-requested" }
+            let examined = counts.values.reduce(0, +)
+            let reasons = CoverCandidateMatch.allCases.compactMap { reason in
+                counts[reason].map { "\(reason.rawValue)=\($0)" }
+            }
+            return (["requested=true", "reply=\(listing.shape.rawValue)",
+                     "raw=\(listing.rawCount.map(String.init) ?? "unknown")",
+                     "parsed=\(listing.songs.count)",
+                     "unparsed=\(listing.rawCount.map { String($0 - listing.songs.count) } ?? "unknown")",
+                     "examined=\(examined)", "rejected=\(examined - songs.count)"] + reasons).joined(separator: " ")
+        }
+    }
+
+    fileprivate struct SongListing {
+        enum Shape: String {
+            case missingData, malformedData, missingSongs, malformedSongs, mixedSongRows, songRows
+        }
+        let shape: Shape
+        let rawCount: Int?
+        var songs: [AudioStationSong] = []
+        var reportedTotal: Int? = nil
+        var matchesAuthorizedRequest = false
+    }
+
+    /// Checks the original track tags before a filtered catalog can fill missing labels for display.
+    func exactAlbumCoverCandidates(_ session: AudioStationSession, album: AudioStationAlbum) async throws -> AlbumCoverCandidates {
+        guard let artist = album.albumArtist, !artist.isEmpty, !album.name.isEmpty else { return AlbumCoverCandidates() }
+        let listing = try await listedSongs(session, offset: 0, limit: 4, album: album.name,
+                                            albumArtist: artist, artist: nil, keyword: nil)
+        var report = AlbumCoverCandidates(listing: listing)
+        for song in listing.songs.prefix(4) {
+            let match = Self.coverCandidateMatch(song, album: album)
+            report.counts[match, default: 0] += 1
+            if match == .exact { report.songs.append(song) }
+        }
+        return report
+    }
+
+    private static func coverCandidateMatch(_ song: AudioStationSong, album: AudioStationAlbum) -> CoverCandidateMatch {
+        guard let name = song.album else { return .missingAlbumName }
+        guard name == album.name else { return .differentAlbumName }
+        guard let artist = song.albumArtist else { return .missingAlbumArtist }
+        guard artist == album.albumArtist else { return .differentAlbumArtist }
+        let year = song.year.flatMap { $0 > 0 ? $0 : nil }
+        if year == album.year { return .exact }
+        return year == nil || album.year == nil ? .missingEdition : .differentEdition
+    }
+
+    private func listedSongs(_ session: AudioStationSession, offset: Int, limit: Int, album: String?,
+                             albumArtist: String?, artist: String?, keyword: String?) async throws -> SongListing {
         let endpoint = session.endpoint(for: "SYNO.AudioStation.Song", fallbackPath: "AudioStation/song.cgi", preferredVersion: 3)
         let trimmedKeyword = keyword?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasFilter = (album != nil) || (artist != nil) || (trimmedKeyword?.isEmpty == false)
         var items = [
             URLQueryItem(name: "api", value: "SYNO.AudioStation.Song"),
             URLQueryItem(name: "version", value: String(endpoint.version)),
-            URLQueryItem(name: "method", value: hasFilter ? "list" : "list"),
+            URLQueryItem(name: "method", value: "list"),
             URLQueryItem(name: "offset", value: String(max(0, offset))),
             URLQueryItem(name: "limit", value: String(max(1, limit))),
             URLQueryItem(name: "additional", value: "song_tag,song_audio"),
@@ -427,9 +1117,19 @@ public struct AudioStationClient: Sendable {
         if let trimmedKeyword, !trimmedKeyword.isEmpty {
             items.append(URLQueryItem(name: "keyword", value: trimmedKeyword))
         }
-        let body = try await requestJSONData(baseURL: session.baseURL, cgiPath: endpoint.path, queryItems: items)
-        let rows = ((body["data"] as? [String: Any])?["songs"] as? [[String: Any]]) ?? []
-        return rows.compactMap(parseSong)
+        var matchesAuthorizedRequest = false
+        let body = try await requestJSONData(baseURL: session.baseURL, cgiPath: endpoint.path, queryItems: items,
+                                             observeRequestMatch: { matchesAuthorizedRequest = $0 })
+        guard let dataValue = body["data"] else { return SongListing(shape: .missingData, rawCount: nil, matchesAuthorizedRequest: matchesAuthorizedRequest) }
+        guard let data = dataValue as? [String: Any] else { return SongListing(shape: .malformedData, rawCount: nil, matchesAuthorizedRequest: matchesAuthorizedRequest) }
+        guard let songsValue = data["songs"] else { return SongListing(shape: .missingSongs, rawCount: nil, matchesAuthorizedRequest: matchesAuthorizedRequest) }
+        guard let rawRows = songsValue as? [Any] else { return SongListing(shape: .malformedSongs, rawCount: nil, matchesAuthorizedRequest: matchesAuthorizedRequest) }
+        // Preserve the usual catalog behavior: a mixed array is not a parseable list of song objects.
+        guard let rows = rawRows as? [[String: Any]] else {
+            return SongListing(shape: .mixedSongRows, rawCount: rawRows.count, matchesAuthorizedRequest: matchesAuthorizedRequest)
+        }
+        return SongListing(shape: .songRows, rawCount: rows.count, songs: rows.compactMap(parseSong),
+                           reportedTotal: data["total"] as? Int, matchesAuthorizedRequest: matchesAuthorizedRequest)
     }
 
     public func folders(_ session: AudioStationSession, id: String? = nil, offset: Int = 0, limit: Int = 100) async throws -> [AudioStationFolderEntry] {
@@ -450,7 +1150,7 @@ public struct AudioStationClient: Sendable {
         }
         let body = try await requestJSONData(baseURL: session.baseURL, cgiPath: endpoint.path, queryItems: items)
         let rows = ((body["data"] as? [String: Any])?["items"] as? [[String: Any]]) ?? []
-        return rows.compactMap { row in
+        let parsed: [AudioStationFolderEntry] = rows.compactMap { row in
             guard let id = nonEmptyString(row["id"]),
                   let title = nonEmptyString(row["title"]) else { return nil }
             let isFolder = (row["is_dir"] as? Bool) ?? ((row["type"] as? String) == "folder")
@@ -458,9 +1158,15 @@ public struct AudioStationClient: Sendable {
             let song = isFolder ? nil : parseSong(row)
             return AudioStationFolderEntry(id: id, name: title, path: path, isFolder: isFolder, song: song)
         }
+        return AudioStationFolderNavigationState.sanitize(parsed, parentID: id, ancestorIDs: []).entries
     }
 
     public func playlists(_ session: AudioStationSession, offset: Int = 0, limit: Int = 100) async throws -> [AudioStationPlaylist] {
+        try await playlistPage(session, offset: offset, limit: limit).items
+    }
+
+    public func playlistPage(_ session: AudioStationSession, offset: Int = 0,
+                             limit: Int = 100) async throws -> AudioStationCatalogPage<AudioStationPlaylist> {
         let endpoint = session.endpoint(for: "SYNO.AudioStation.Playlist", fallbackPath: "AudioStation/playlist.cgi", preferredVersion: 3)
         let body = try await requestJSONData(
             baseURL: session.baseURL,
@@ -475,17 +1181,27 @@ public struct AudioStationClient: Sendable {
                 URLQueryItem(name: "_sid", value: session.sid),
             ]
         )
-        let rows = ((body["data"] as? [String: Any])?["playlists"] as? [[String: Any]]) ?? []
-        return rows.compactMap { row in
+        return catalogPage(body, key: "playlists") { row in
             guard let id = nonEmptyString(row["id"]),
                   let name = nonEmptyString(row["name"]) else { return nil }
+            let readOnlyFlag = (row["is_readonly"] as? Bool) ?? ((row["editable"] as? Bool).map { !$0 }) ?? false
             return AudioStationPlaylist(
                 id: id,
                 name: name,
                 type: nonEmptyString(row["type"]),
-                sharingStatus: nonEmptyString(row["sharing_status"])
+                sharingStatus: nonEmptyString(row["sharing_status"]),
+                library: nonEmptyString(row["library"]),
+                isReadOnly: readOnlyFlag
             )
         }
+    }
+
+    private func catalogPage<Item: Sendable>(_ body: [String: Any], key: String,
+                                             parse: ([String: Any]) -> Item?) -> AudioStationCatalogPage<Item> {
+        let data = body["data"] as? [String: Any]
+        let rows = data?[key] as? [[String: Any]]
+        return AudioStationCatalogPage(items: rows?.compactMap(parse) ?? [], rawCount: rows?.count,
+                                       total: intValue(data?["total"]))
     }
 
     public func playlistSongs(_ session: AudioStationSession, playlistID: String) async throws -> [AudioStationSong] {
@@ -507,6 +1223,82 @@ public struct AudioStationClient: Sendable {
         let playlists = ((body["data"] as? [String: Any])?["playlists"] as? [[String: Any]]) ?? []
         let songs = ((playlists.first?["additional"] as? [String: Any])?["songs"] as? [[String: Any]]) ?? []
         return songs.compactMap(parseSong)
+    }
+
+    public func createPlaylist(_ session: AudioStationSession, name: String) async throws -> AudioStationPlaylist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw AudioStationError.invalidResponse }
+        guard session.canEditPlaylists else {
+            throw AudioStationPlaylistWriteError.readOnlyPermission
+        }
+        let endpoint = session.endpoint(for: "SYNO.AudioStation.Playlist", fallbackPath: "AudioStation/playlist.cgi", preferredVersion: 3)
+        let body: [String: Any]
+        do {
+            body = try await postFormJSONData(
+                baseURL: session.baseURL,
+                cgiPath: endpoint.path,
+                formItems: [
+                    URLQueryItem(name: "api", value: "SYNO.AudioStation.Playlist"),
+                    URLQueryItem(name: "version", value: String(endpoint.version)),
+                    URLQueryItem(name: "method", value: "create"),
+                    URLQueryItem(name: "name", value: trimmed),
+                    URLQueryItem(name: "library", value: "personal"),
+                    URLQueryItem(name: "type", value: "normal"),
+                    URLQueryItem(name: "_sid", value: session.sid),
+                ]
+            )
+        } catch AudioStationError.permissionDenied, AudioStationError.httpStatus(403) {
+            throw AudioStationPlaylistWriteError.readOnlyPermission
+        }
+        let data = body["data"] as? [String: Any]
+        if let rawID = nonEmptyString(data?["id"]) ?? (data?["id"] as? NSNumber)?.stringValue {
+            return AudioStationPlaylist(id: rawID, name: trimmed, type: "normal", sharingStatus: "private", library: "personal", isReadOnly: false)
+        }
+        let list = try await playlists(session, offset: 0, limit: 200)
+        if let created = list.first(where: { $0.name == trimmed && $0.isEditable(in: session) })
+            ?? list.first(where: { $0.name == trimmed }) {
+            return created
+        }
+        throw AudioStationError.invalidResponse
+    }
+
+    public func addSong(
+        _ songID: String,
+        to playlist: AudioStationPlaylist,
+        in session: AudioStationSession
+    ) async throws -> AudioStationPlaylistWriteOutcome {
+        let trimmedSongID = songID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSongID.isEmpty else {
+            throw AudioStationError.invalidResponse
+        }
+        guard playlist.isEditable(in: session) else {
+            throw AudioStationPlaylistWriteError.readOnlyPermission
+        }
+        let existing = try await playlistSongs(session, playlistID: playlist.id)
+        if existing.contains(where: { $0.id == trimmedSongID }) {
+            return .alreadyExists(playlist: playlist)
+        }
+        let endpoint = session.endpoint(for: "SYNO.AudioStation.Playlist", fallbackPath: "AudioStation/playlist.cgi", preferredVersion: 3)
+        do {
+            _ = try await postFormJSONData(
+                baseURL: session.baseURL,
+                cgiPath: endpoint.path,
+                formItems: [
+                    URLQueryItem(name: "api", value: "SYNO.AudioStation.Playlist"),
+                    URLQueryItem(name: "version", value: String(endpoint.version)),
+                    URLQueryItem(name: "method", value: "updatesongs"),
+                    URLQueryItem(name: "id", value: playlist.id),
+                    URLQueryItem(name: "offset", value: "-1"),
+                    URLQueryItem(name: "limit", value: "0"),
+                    URLQueryItem(name: "songs", value: trimmedSongID),
+                    URLQueryItem(name: "_sid", value: session.sid),
+                ]
+            )
+        } catch AudioStationError.permissionDenied, AudioStationError.httpStatus(403) {
+            throw AudioStationPlaylistWriteError.readOnlyPermission
+        }
+        let refreshed = try await playlistSongs(session, playlistID: playlist.id)
+        return .added(playlist: playlist, refreshedSongs: refreshed)
     }
 
     // MARK: - Media, Cover & Lyrics URLs
@@ -550,16 +1342,14 @@ public struct AudioStationClient: Sendable {
 
     public func albumCoverURL(_ session: AudioStationSession, album: AudioStationAlbum) -> URL? {
         let endpoint = session.endpoint(for: "SYNO.AudioStation.Cover", fallbackPath: "AudioStation/cover.cgi", preferredVersion: 3)
-        var items = [
+        let items = [
             URLQueryItem(name: "api", value: "SYNO.AudioStation.Cover"),
             URLQueryItem(name: "version", value: String(endpoint.version)),
             URLQueryItem(name: "method", value: "getcover"),
             URLQueryItem(name: "album_name", value: album.name),
+            URLQueryItem(name: "album_artist_name", value: album.albumArtist ?? ""),
             URLQueryItem(name: "_sid", value: session.sid),
         ]
-        if let artist = album.albumArtist ?? album.displayArtist, !artist.isEmpty {
-            items.append(URLQueryItem(name: "album_artist_name", value: artist))
-        }
         return buildURL(baseURL: session.baseURL, cgiPath: endpoint.path, queryItems: items)
     }
 
@@ -617,14 +1407,15 @@ public struct AudioStationClient: Sendable {
         try await requestJSONData(baseURL: baseURL, cgiPath: cgiPath, queryItems: queryItems)
     }
 
-    private func requestJSONData(baseURL: URL, cgiPath: String, queryItems: [URLQueryItem]) async throws -> [String: Any] {
+    private func requestJSONData(baseURL: URL, cgiPath: String, queryItems: [URLQueryItem],
+                                 observeRequestMatch: ((Bool) -> Void)? = nil) async throws -> [String: Any] {
         guard let url = buildURL(baseURL: baseURL, cgiPath: cgiPath, queryItems: queryItems) else {
             throw AudioStationError.invalidAddress
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 8
-        return try await executeJSONRequest(request)
+        return try await executeJSONRequest(request, observeRequestMatch: observeRequestMatch)
     }
 
     private func postFormJSONData(baseURL: URL, cgiPath: String, formItems: [URLQueryItem]) async throws -> [String: Any] {
@@ -640,8 +1431,10 @@ public struct AudioStationClient: Sendable {
         return try await executeJSONRequest(request)
     }
 
-    private func executeJSONRequest(_ request: URLRequest) async throws -> [String: Any] {
+    private func executeJSONRequest(_ request: URLRequest,
+                                    observeRequestMatch: ((Bool) -> Void)? = nil) async throws -> [String: Any] {
         let (data, http) = try await send(request)
+        observeRequestMatch?(http.url != nil && http.url == request.url)
         guard (200..<300).contains(http.statusCode) else {
             throw AudioStationError.httpStatus(http.statusCode)
         }
@@ -700,7 +1493,7 @@ public struct AudioStationClient: Sendable {
         let audio = (additional?["song_audio"] as? [String: Any]) ?? [:]
         let codec = (nonEmptyString(audio["codec"]) ?? nonEmptyString(row["type"]) ?? URL(fileURLWithPath: path).pathExtension).lowercased()
 
-        return AudioStationSong(
+        var song = AudioStationSong(
             id: id,
             title: title,
             path: path,
@@ -708,6 +1501,7 @@ public struct AudioStationClient: Sendable {
             artist: nonEmptyString(tag["artist"]),
             album: nonEmptyString(tag["album"]),
             albumArtist: nonEmptyString(tag["album_artist"]),
+            genre: nonEmptyString(tag["genre"]),
             trackNumber: intValue(tag["track"]),
             discNumber: intValue(tag["disc"]),
             year: intValue(tag["year"]),
@@ -716,6 +1510,25 @@ public struct AudioStationClient: Sendable {
             sampleRateHz: intValue(audio["frequency"]),
             filesize: int64Value(audio["filesize"])
         )
+        song.albumIdentifierCandidates = catalogIdentifiers(row, additional: tag, albumRow: false)
+        return song
+    }
+
+    private func catalogIdentifiers(_ row: [String: Any], additional: [String: Any],
+                                    albumRow: Bool) -> AudioStationCatalogIdentifiers {
+        func identifier(_ value: Any?) -> String? {
+            if let text = nonEmptyString(value) { return text }
+            if let number = value as? NSNumber, String(cString: number.objCType) != "c" { return number.stringValue }
+            return nil
+        }
+        func field(_ name: String) -> String? { identifier(row[name]) ?? identifier(additional[name]) }
+        var result = AudioStationCatalogIdentifiers()
+        if albumRow { result.catalogRowID = identifier(row["id"]) }
+        result.albumID = field("album_id")
+        result.versionID = field("album_version_id")
+        result.editionID = field("edition_id")
+        result.releaseID = field("release_id")
+        return result
     }
 
     private func nonEmptyString(_ raw: Any?) -> String? {

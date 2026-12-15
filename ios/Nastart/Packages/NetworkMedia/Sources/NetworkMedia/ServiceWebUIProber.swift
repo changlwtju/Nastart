@@ -116,7 +116,7 @@ public enum ServiceWebUIProber {
         "welcome to nginx!", "apache2 ubuntu default page",
     ]
 
-    /// Filters raw Docker labels to the safe presentation allowlist and extracts sanitized hints.
+    /// Filters internal service-discovery hints. These values are not shareable diagnostics.
     public static func sanitizeDockerLabels(_ raw: [String: String]) -> [String: String] {
         var sanitized: [String: String] = [:]
         for (key, value) in raw {
@@ -406,7 +406,8 @@ public enum ServiceWebUIProber {
         return .tools
     }
 
-    /// Formats a redacted service adaptation fingerprint with zero NAS hosts, LAN IPs, credentials, or query params.
+    /// Formats a shareable diagnostic using only known categories and structured values.
+    /// In particular, a display name may already contain an arbitrary Docker label value.
     public static func redactedFingerprint(
         source: String,
         serviceName: String,
@@ -420,35 +421,63 @@ public enum ServiceWebUIProber {
     ) -> String {
         var lines: [String] = [
             "Nastart Service Fingerprint (Redacted)",
-            "source: \(source)",
-            "name: \(serviceName)",
-            "target: \(redactedImageOrPackage(imageOrPackage))",
-            "category: \(category)",
-            "visibility: \(visibilityReason)",
+            "source: \(fingerprintSources.contains(source) ? source : "unknown")",
+            "category: \(NASServiceCategory(rawValue: category)?.rawValue ?? "unknown")",
+            "visibility: \(fingerprintVisibilityReasons.contains(visibilityReason) ? visibilityReason : "unknown")",
         ]
+        if let product = MediaServiceProduct.hint(name: serviceName, detail: imageOrPackage) {
+            lines.append("productHint: \(product.rawValue)")
+        }
         if let sniffedTitle, !sniffedTitle.isEmpty {
-            lines.append("webTitle: \(sniffedTitle)")
+            lines.append("webTitle: present")
         }
         let safePorts = ports
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { port in
+                port.range(of: #"^[0-9]{1,5}(?: *(?:->|→) *[0-9]{1,5})?(?:/(?:tcp|udp))?$"#, options: .regularExpression) != nil &&
+                    port.split(whereSeparator: { !$0.isASCII || !$0.isNumber }).allSatisfy { value in
+                        Int(value).map { (1...65_535).contains($0) } ?? false
+                    }
+            }
         if !safePorts.isEmpty {
             lines.append("ports: \(safePorts.joined(separator: ", "))")
         }
-        if let endpoint {
-            let scheme = endpoint.scheme?.lowercased() ?? "http"
-            let portPart = endpoint.port.map { ":\($0)" } ?? ""
-            let pathPart = endpoint.path.isEmpty ? "/" : endpoint.path
+        if let endpoint, let scheme = endpoint.scheme?.lowercased(), ["http", "https"].contains(scheme), endpoint.host != nil {
+            let portPart = endpoint.port.flatMap { (1...65_535).contains($0) ? ":\($0)" : nil } ?? ""
+            let pathPart = endpoint.path.isEmpty || endpoint.path == "/" ? "/" : "/<path>"
             lines.append("endpointShape: \(scheme)://<host>\(portPart)\(pathPart)")
         }
-        let safeLabels = sanitizeDockerLabels(labels)
-            .sorted(by: { $0.key < $1.key })
-            .map { "\($0.key)=\($0.value)" }
+        let safeLabels = labels.compactMap { key, value -> String? in
+            let key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch key {
+            case "nastart.category", "homepage.group":
+                return parseCategoryHint(value).map { "\(key)=\($0.rawValue)" }
+            case "nastart.hidden", "nastart.visible":
+                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "1", "true", "yes": return "\(key)=true"
+                case "0", "false", "no": return "\(key)=false"
+                default: return nil
+                }
+            default: return nil
+            }
+        }.sorted()
         if !safeLabels.isEmpty {
             lines.append("labels: \(safeLabels.joined(separator: "; "))")
         }
         return lines.joined(separator: "\n")
     }
+
+    private static let fingerprintSources: Set<String> = [
+        "dsm", "container", "reverseProxy", "package", "manual", "Docker", "容器", "套件",
+    ]
+
+    private static let fingerprintVisibilityReasons: Set<String> = [
+        "已停止", "后端基础设施", "自动嗅探 · Web", "已识别 Web UI", "NAS 套件", "未开放端口", "无网页或未识别",
+        "launchpad.visibility.reason.core_nas", "launchpad.visibility.reason.synology_app",
+        "launchpad.visibility.reason.web_ui", "launchpad.visibility.reason.sniffed_web_ui",
+        "launchpad.visibility.reason.no_endpoint", "launchpad.visibility.reason.manual",
+        "launchpad.visibility.reason.system_unknown",
+    ]
 
     private static func defaultTransport(timeout: TimeInterval) -> ProbeTransport {
         { request in
@@ -548,21 +577,6 @@ public enum ServiceWebUIProber {
             components.host = "redacted-host"
         }
         return components.string?.replacingOccurrences(of: "redacted-host", with: "<host>")
-    }
-
-    private static func redactedImageOrPackage(_ raw: String) -> String {
-        let withoutDigest = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "@", maxSplits: 1)
-            .first
-            .map(String.init) ?? raw
-        let parts = withoutDigest.split(separator: "/").map(String.init)
-        if let first = parts.first, first.contains(".") || first.contains(":") {
-            // Strip potentially identifying private registry domain/IP/port.
-            let remainder = parts.dropFirst()
-            return remainder.isEmpty ? first : remainder.joined(separator: "/")
-        }
-        return withoutDigest
     }
 
     private static func decodeHTMLEntities(_ text: String) -> String {

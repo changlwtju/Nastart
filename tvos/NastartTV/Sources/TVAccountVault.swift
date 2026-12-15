@@ -65,11 +65,13 @@ enum TVAccountVault {
         try clear(slot: passwordSlot(for: account))
     }
 
+    private static let subsonicPrefix = "subsonic.session."
+
     private static func subsonicSlot(for endpoint: URL) -> String {
         let canonical = ((try? MediaServiceEndpoint(endpoint))?.url ?? endpoint).absoluteString
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
-        return "subsonic.session." + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+        return subsonicPrefix + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func saveSubsonicSession(_ session: SubsonicSession) throws {
@@ -78,6 +80,7 @@ enum TVAccountVault {
 
     static func loadSubsonicSession(endpoint: URL) -> SubsonicSession? {
         guard let session = load(SubsonicSession.self, slot: subsonicSlot(for: endpoint)),
+              !session.username.isEmpty, !session.password.isEmpty,
               MediaServiceEndpoint.matches(session.endpoint, endpoint) else {
             return nil
         }
@@ -86,6 +89,30 @@ enum TVAccountVault {
 
     static func hasSubsonicSession(endpoint: URL) -> Bool {
         loadSubsonicSession(endpoint: endpoint) != nil
+    }
+
+    static func savedSubsonicEndpoints() -> [URL] {
+        savedEndpoints(prefix: subsonicPrefix) { slot in
+            guard let saved = load(SubsonicSession.self, slot: slot), slot == subsonicSlot(for: saved.endpoint),
+                  !saved.username.isEmpty, !saved.password.isEmpty else { return nil }
+            return saved.endpoint
+        }
+    }
+
+    private static func savedEndpoints(prefix: String, endpointForSlot: (String) -> URL?) -> [URL] {
+        var request = query
+        request.removeValue(forKey: kSecAttrAccount as String)
+        request[kSecReturnAttributes as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let attributes = result as? [[String: Any]] else { return [] }
+        let endpoints = attributes.compactMap { item -> MediaServiceEndpoint? in
+            guard let slot = item[kSecAttrAccount as String] as? String, slot.hasPrefix(prefix),
+                  let endpoint = endpointForSlot(slot) else { return nil }
+            return try? MediaServiceEndpoint(endpoint)
+        }
+        return Set(endpoints).map(\.url).sorted { $0.absoluteString < $1.absoluteString }
     }
 
     static func clearSubsonicSession(endpoint: URL) throws {
@@ -114,11 +141,13 @@ enum TVAccountVault {
         try clear(slot: "plex.tv.account")
     }
 
+    private static let plexServerPrefix = "plex.server."
+
     private static func plexServerSlot(for endpoint: URL) -> String {
         let canonical = ((try? MediaServiceEndpoint(endpoint))?.url ?? endpoint).absoluteString
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
-        return "plex.server." + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+        return plexServerPrefix + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func savePlexServerSession(_ session: PlexServerSession) throws {
@@ -137,6 +166,14 @@ enum TVAccountVault {
         loadPlexServerSession(endpoint: endpoint) != nil
     }
 
+    static func savedPlexEndpoints() -> [URL] {
+        savedEndpoints(prefix: plexServerPrefix) { slot in
+            guard let session = load(PlexServerSession.self, slot: slot),
+                  slot == plexServerSlot(for: session.endpoint), !session.token.isEmpty else { return nil }
+            return session.endpoint
+        }
+    }
+
     static func clearPlexServerSession(endpoint: URL) throws {
         try clear(slot: plexServerSlot(for: endpoint))
     }
@@ -151,11 +188,13 @@ enum TVAccountVault {
         return generated
     }
 
+    private static let embyPrefix = "emby.session."
+
     static func embySlot(for endpoint: URL) -> String {
         let canonical = ((try? MediaServiceEndpoint(endpoint))?.url ?? endpoint).absoluteString
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .lowercased()
-        return "emby.session." + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+        return embyPrefix + SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func saveEmbySession(_ session: EmbySession) throws {
@@ -172,6 +211,14 @@ enum TVAccountVault {
 
     static func hasEmbySession(endpoint: URL) -> Bool {
         loadEmbySession(endpoint: endpoint) != nil
+    }
+
+    static func savedEmbyEndpoints() -> [URL] {
+        savedEndpoints(prefix: embyPrefix) { slot in
+            guard let session = load(EmbySession.self, slot: slot),
+                  slot == embySlot(for: session.endpoint), !session.token.isEmpty else { return nil }
+            return session.endpoint
+        }
     }
 
     static func clearEmbySession(endpoint: URL) throws {

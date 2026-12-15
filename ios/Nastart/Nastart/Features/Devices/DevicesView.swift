@@ -18,7 +18,7 @@ struct DevicesView: View {
                     NavigationLink {
                         DeviceStatusView(device: dataStore.device)
                     } label: {
-                        Label("devices.resource.overview", systemImage: "chart.line.uptrend.xyaxis")
+                        NastartIconRowLabel("devices.resource.overview", symbol: "chart.line.uptrend.xyaxis")
                     }
                     NavigationLink {
                         ServiceResourcesView()
@@ -38,6 +38,7 @@ struct DevicesView: View {
                             count: dataStore.containers.count
                         )
                     }
+                    .accessibilityIdentifier("devices.containers.open")
                     NavigationLink {
                         PackageServicesView(services: packageServices)
                     } label: {
@@ -57,8 +58,9 @@ struct DevicesView: View {
                             folderPath: "/"
                         )
                     } label: {
-                        Label("devices.resource.files", systemImage: "folder")
+                        NastartIconRowLabel("devices.resource.files", symbol: "folder")
                     }
+                    .accessibilityIdentifier("devices.files.open")
                     NavigationLink {
                         NetworkDetailView(
                             services: dataStore.services,
@@ -67,7 +69,7 @@ struct DevicesView: View {
                             actualRoute: connectionStore.actualRoute
                         )
                     } label: {
-                        Label("devices.resource.network", systemImage: "network")
+                        NastartIconRowLabel("devices.resource.network", symbol: "network")
                     }
                 } header: {
                     NastartSectionHeader40(title: "devices.section.resources")
@@ -77,7 +79,7 @@ struct DevicesView: View {
                     NavigationLink {
                         CertificateSecurityView()
                     } label: {
-                        Label("devices.maintenance.certificate", systemImage: "lock.shield")
+                        NastartIconRowLabel("devices.maintenance.certificate", symbol: "lock.shield")
                     }
                     Button {
                         Task {
@@ -105,7 +107,7 @@ struct DevicesView: View {
                         }
                     } label: {
                         HStack {
-                            Label("devices.maintenance.discovery", systemImage: "magnifyingglass")
+                            NastartIconRowLabel("devices.maintenance.discovery", symbol: "magnifyingglass")
                             Spacer()
                             if dataStore.isRefreshing {
                                 ProgressView()
@@ -116,18 +118,18 @@ struct DevicesView: View {
                     NavigationLink {
                         AgentStatusView()
                     } label: {
-                        Label("devices.maintenance.agent", systemImage: "antenna.radiowaves.left.and.right")
+                        NastartIconRowLabel("devices.maintenance.agent", symbol: "antenna.radiowaves.left.and.right")
                     }
                 } header: {
                     NastartSectionHeader40(title: "devices.section.maintenance")
                 }.nastartListSection()
             }
-            .listStyle(.insetGrouped)
+            .nastartListTopMargin()
             .nastartCompactListSpacing()
-            .nastartReadableWidth()
-            .nastartPageTheme()
-            .navigationTitle("tab.devices")
-            .navigationBarTitleDisplayMode(.inline)
+            .nastartPageList()
+            .nastartStackedRoot()
+            .nastartPageTheme(continuousCanvas: true)
+            .nastartRootNavigationTitle("tab.devices")
             .refreshable {
                 if let session = connectionStore.dsmSession {
                     _ = await dataStore.refreshDSM(session: session, useAgent: connectionStore.usesAgent, force: true)
@@ -153,575 +155,43 @@ struct DevicesView: View {
 
     private func resourceLabel(_ key: String, systemImage: String, count: Int) -> some View {
         HStack {
-            Label(LocalizedStringKey(key), systemImage: systemImage)
+            NastartIconRowLabel(LocalizedStringKey(key), symbol: systemImage)
             Spacer()
             Text("\(count)")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(DeviceInformationStyle.note)
         }
     }
 }
 
-struct DeviceStatusView: View {
-    let device: NASDevice
-    @EnvironmentObject private var dataStore: AppDataStore
-    @EnvironmentObject private var connectionStore: NASConnectionStore
-
-    private var reachabilityValueKey: LocalizedStringKey {
-        if dataStore.isRestoringConnection {
-            return "devices.diagnosis.checking"
-        }
-        let reachable = dataStore.isDSMReachable
-            || (device.mode == .agentOnly && dataStore.agentHealth?.state == .connected)
-        return reachable ? "devices.diagnosis.good" : "devices.diagnosis.unreachable"
-    }
-
-    private var reachabilitySymbol: String {
-        if dataStore.isRestoringConnection {
-            return "arrow.triangle.2.circlepath.circle"
-        }
-        let reachable = dataStore.isDSMReachable
-            || (device.mode == .agentOnly && dataStore.agentHealth?.state == .connected)
-        return reachable ? "checkmark.circle" : "exclamationmark.triangle"
-    }
-
-    private var certificateValueKey: LocalizedStringKey {
-        guard let days = device.certificateDaysRemaining else {
-            return device.certificate == nil ? "status.unknown" : "devices.diagnosis.good"
-        }
-        return days <= 30 ? "devices.diagnosis.watch" : "devices.diagnosis.good"
-    }
-
-    private var agentValueKey: LocalizedStringKey {
-        guard connectionStore.usesAgent || device.mode == .dsmWithAgent || device.mode == .agentOnly else {
-            return "state.not_connected"
-        }
-        switch dataStore.agentHealth?.state {
-        case .connected:
-            return "devices.diagnosis.good"
-        case .stale:
-            return "devices.agent.state.stale"
-        case .failed:
-            return "devices.agent.state.failed"
-        case nil:
-            return "devices.diagnosis.watch"
-        }
-    }
-
-    var body: some View {
-        List {
-            Section {
-                LabeledContent("devices.detail.name", value: device.name)
-                if let model = device.model {
-                    LabeledContent("devices.detail.model", value: model)
-                }
-                if let dsmVersion = device.dsmVersion {
-                    LabeledContent("devices.detail.dsm_version", value: dsmVersion)
-                }
-                LabeledContent("metric.uptime", value: device.uptimeText)
-                LabeledContent("devices.detail.mode", value: deviceConnectionText(device.mode))
-                LabeledContent("devices.detail.certificate", value: certificateDaysText(device.certificateDaysRemaining))
-                if let temperature = device.temperatureText {
-                    LabeledContent("devices.status.temperature", value: temperature)
-                }
-                LabeledContent("devices.security.ssh", value: sshStatusText(device.sshStatus))
-            } header: {
-                Text("devices.detail.status")
-            }.nastartListSection()
-
-            Section {
-                LabeledContent("metric.memory_ram", value: device.memoryDisplayText)
-                LabeledContent("metric.storage_disk", value: device.storageDisplayText)
-                LabeledContent("devices.status.storage_free", value: device.storageFreeText)
-            } header: {
-                Text("devices.status.capacity")
-            }.nastartListSection()
-
-            Section {
-                DiagnosisRow(
-                    titleKey: "devices.diagnosis.reachable",
-                    valueKey: reachabilityValueKey,
-                    symbol: reachabilitySymbol
-                )
-                DiagnosisRow(
-                    titleKey: "devices.diagnosis.certificate",
-                    valueKey: certificateValueKey,
-                    symbol: "lock.shield"
-                )
-                DiagnosisRow(
-                    titleKey: "devices.diagnosis.agent",
-                    valueKey: agentValueKey,
-                    symbol: "antenna.radiowaves.left.and.right"
-                )
-            } header: {
-                Text("devices.status.diagnosis")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .padding(.top, -12)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle(device.name)
-        .navigationBarTitleDisplayMode(.inline)
-    }
+enum FileBrowserReturnResolution {
+    case exact(FileItem)
+    case adjacent(FileItem)
+    case groupRoot
 }
 
-private func devicePercentText(_ value: Double?) -> String {
-    guard let value else { return "-" }
-    return "\(Int((value * 100).rounded()))%"
-}
-
-private func containerPercentText(_ value: Double?) -> String {
-    guard let value else { return "-" }
-    let percentage = value * 100
-    if percentage > 0, percentage < 10 {
-        return String(format: "%.1f%%", percentage)
-    }
-    return "\(Int(percentage.rounded()))%"
-}
-
-private func certificateDaysText(_ days: Int?) -> String {
-    guard let days else { return "-" }
-    return String(format: NSLocalizedString("devices.cert.days_remaining %lld", comment: ""), days)
-}
-
-private func deviceConnectionText(_ mode: ConnectionMode) -> String {
-    switch mode {
-    case .dsmOnly: return "DSM"
-    case .dsmWithAgent: return "DSM + Agent"
-    case .agentOnly: return "Agent"
-    case .manualOnly: return "-"
-    }
-}
-
-private func sshStatusText(_ status: NASSSHStatus) -> String {
-    switch status {
-    case .enabled: return NSLocalizedString("state.on", comment: "")
-    case .disabled: return NSLocalizedString("state.off", comment: "")
-    case .unavailable: return NSLocalizedString("status.unknown", comment: "")
-    }
-}
-
-private func certificateTrustText(_ certificate: NASCertificateInfo?) -> String {
-    guard let certificate else { return "-" }
-    return NSLocalizedString(
-        certificate.usesCustomTrust ? "devices.cert.trust.custom" : "devices.cert.trust.system",
-        comment: ""
-    )
-}
-
-private struct DiagnosisRow: View {
-    let titleKey: LocalizedStringKey
-    let valueKey: LocalizedStringKey
-    let symbol: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.body)
-                .frame(width: 28, height: 28)
-            Text(titleKey)
-            Spacer()
-            Text(valueKey)
-                .foregroundStyle(.secondary)
+enum FileBrowserReturnResolver {
+    static func resolve(
+        targetPath: String,
+        wasFolder: Bool,
+        previousItems: [FileItem],
+        updatedItems: [FileItem]
+    ) -> FileBrowserReturnResolution {
+        if let exact = updatedItems.first(where: { $0.path == targetPath }) {
+            return .exact(exact)
         }
-    }
-}
-
-private struct DockerContainersView: View {
-    let containers: [DockerContainer]
-
-    var body: some View {
-        List {
-            Section {
-                if containers.isEmpty {
-                    NastartEmptyStateCard(
-                        symbol: "shippingbox",
-                        title: "devices.containers.empty",
-                        message: "devices.containers.empty_hint"
-                    )
-                } else {
-                    ForEach(containers) { container in
-                        NavigationLink {
-                            DockerContainerDetailView(container: container)
-                        } label: {
-                            DockerContainerRow(container: container)
-                        }
-                    }
-                }
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.resource.containers")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private enum ServiceResourceSort: String, CaseIterable, Identifiable {
-    case cpu
-    case memory
-
-    var id: String { rawValue }
-
-    var titleKey: LocalizedStringKey {
-        switch self {
-        case .cpu: return "metric.cpu"
-        case .memory: return "metric.memory"
-        }
-    }
-}
-
-private struct ServiceResourcesView: View {
-    @EnvironmentObject private var dataStore: AppDataStore
-    @EnvironmentObject private var connectionStore: NASConnectionStore
-    @State private var sort: ServiceResourceSort = .memory
-
-    var body: some View {
-        List {
-            Section {
-                MetricPillRow(metrics: [
-                    MetricPillSpec(
-                        "metric.cpu",
-                        value: devicePercentText(dataStore.device.cpu),
-                        progress: dataStore.device.cpu
-                    ),
-                    MetricPillSpec(
-                        "metric.memory",
-                        value: devicePercentText(dataStore.device.memory),
-                        progress: dataStore.device.memory
-                    )
-                ])
-
-                LabeledContent(
-                    "devices.resources.running",
-                    value: "\(runningContainers.count)"
-                )
-            } header: {
-                Text("devices.resources.system")
-            }.nastartListSection()
-
-            Section {
-                Picker("devices.resources.sort", selection: $sort) {
-                    ForEach(ServiceResourceSort.allCases) { option in
-                        Text(option.titleKey).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }.nastartListSection()
-
-            Section {
-                if sortedContainers.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "chart.bar.xaxis")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        Text("devices.resources.empty")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                } else {
-                    ForEach(sortedContainers) { container in
-                        ServiceResourceRow(container: container, sort: sort)
-                    }
-                }
-            } header: {
-                Text("devices.resources.services")
-            } footer: {
-                Text("devices.resources.footer")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.resource.services")
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable {
-            guard let session = connectionStore.dsmSession else { return }
-            await dataStore.refreshDSM(
-                session: session,
-                useAgent: connectionStore.usesAgent
-            )
-        }
-    }
-
-    private var runningContainers: [DockerContainer] {
-        dataStore.containers.filter { $0.status == .online }
-    }
-
-    private var sortedContainers: [DockerContainer] {
-        runningContainers.sorted { lhs, rhs in
-            switch sort {
-            case .cpu:
-                if lhs.cpu != rhs.cpu {
-                    return (lhs.cpu ?? -1) > (rhs.cpu ?? -1)
-                }
-            case .memory:
-                if lhs.memoryPercent != rhs.memoryPercent {
-                    return (lhs.memoryPercent ?? -1) > (rhs.memoryPercent ?? -1)
-                }
-            }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-        }
-    }
-}
-
-private struct ServiceResourceRow: View {
-    let container: DockerContainer
-    let sort: ServiceResourceSort
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ContainerServiceIcon(name: container.name, size: 36)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 7) {
-                    Text(container.name)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    StatusDot(status: container.status)
-                }
-                Text(secondaryMetricText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .layoutPriority(1)
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(primaryMetricText)
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                Text(primaryMetricLabel)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-        }
-        .padding(.vertical, 3)
-    }
-
-    private var primaryMetricText: String {
-        switch sort {
-        case .cpu:
-            return containerPercentText(container.cpu)
-        case .memory:
-            return containerPercentText(container.memoryPercent)
-        }
-    }
-
-    private var primaryMetricLabel: String {
-        switch sort {
-        case .cpu:
-            return NSLocalizedString("metric.cpu", comment: "")
-        case .memory:
-            return NSLocalizedString("devices.container.memory_percent", comment: "")
-        }
-    }
-
-    private var secondaryMetricText: String {
-        guard container.memoryText != "-" else {
-            return NSLocalizedString("devices.container.runtime_memory_unavailable", comment: "")
-        }
-        return String.localizedStringWithFormat(
-            NSLocalizedString("devices.container.runtime_memory_value", comment: ""),
-            container.memoryText
-        )
-    }
-
-}
-
-private struct ContainerServiceIcon: View {
-    let name: String
-    let size: CGFloat
-
-    var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Image(systemName: symbolName)
-                .font(.system(size: size * 0.44, weight: .medium))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: size, height: size)
-                .background(AppTheme.accent.opacity(0.11))
-                .clipShape(RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous)
-                        .stroke(AppTheme.hairline, lineWidth: 1)
-                }
-
-            if let badgeText {
-                Text(badgeText)
-                    .font(.system(size: max(size * 0.21, 8), weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
-                    .frame(width: size * 0.42, height: size * 0.32)
-                    .background(AppTheme.accentDeep)
-                    .clipShape(RoundedRectangle(cornerRadius: size * 0.10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: size * 0.10, style: .continuous)
-                            .stroke(Color(.systemBackground), lineWidth: 1)
-                    }
-                    .offset(x: size * 0.08, y: size * 0.08)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private var symbolName: String {
-        iconIdentity.symbolName ?? "shippingbox"
-    }
-
-    private var badgeText: String? {
-        return iconIdentity.badgeText
-    }
-
-    private var iconIdentity: ServiceIconIdentity {
-        ServiceIconRegistry.identity(name: name)
-    }
-}
-
-private struct PackageServicesView: View {
-    let services: [LaunchpadService]
-
-    private func packageStatusKey(_ status: ServiceStatus) -> LocalizedStringKey {
-        switch status {
-        case .online: return "devices.packages.running"
-        case .offline: return "devices.packages.stopped"
-        default: return status.devicesTitleKey
-        }
-    }
-
-    var body: some View {
-        List {
-            Section {
-                if services.isEmpty {
-                    Text("devices.packages.empty")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(services) { service in
-                        HStack(spacing: 12) {
-                            ServiceIconView(service: service, size: 36)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(service.name)
-                                    .font(.body.weight(.medium))
-                                Text(packageStatusKey(service.status))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            StatusDot(status: service.status)
-                        }
-                        .padding(.vertical, 3)
-                    }
-                }
-            } footer: {
-                Text("devices.packages.footer")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.resource.packages")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct DockerContainerRow: View {
-    let container: DockerContainer
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ContainerServiceIcon(name: container.name, size: 36)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(container.name)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    StatusDot(status: container.status)
-                }
-                Text(container.status.devicesTitleKey)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .layoutPriority(1)
-            Spacer()
-            Text(containerPercentText(container.memoryPercent))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .padding(.vertical, 3)
-    }
-}
-
-private extension ServiceStatus {
-    var devicesTitleKey: LocalizedStringKey {
-        switch self {
-        case .online: return "status.online"
-        case .installed: return "status.installed"
-        case .warning: return "status.warning"
-        case .offline: return "status.offline"
-        case .unknown: return "status.unknown"
-        }
-    }
-}
-
-private struct DockerContainerDetailView: View {
-    let container: DockerContainer
-
-    var body: some View {
-        List {
-            Section {
-                DockerContainerRow(container: container)
-            }.nastartListSection()
-
-            Section {
-                LabeledContent("metric.cpu", value: containerPercentText(container.cpu))
-                LabeledContent(
-                    "devices.container.memory_percent",
-                    value: containerPercentText(container.memoryPercent)
-                )
-                LabeledContent("devices.container.runtime_memory", value: container.memoryText)
-            } header: {
-                Text("devices.container.metrics")
-            }.nastartListSection()
-
-            Section {
-                if container.ports.isEmpty {
-                    Text("devices.container.ports.empty")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(container.ports, id: \.self) { port in
-                        Text(port)
-                    }
-                }
-            } header: {
-                Text("devices.container.ports")
-            }.nastartListSection()
-
-            Section {
-                Label("devices.container.agent_required", systemImage: "lock.shield")
-                    .foregroundStyle(.secondary)
-            } header: {
-                Text("devices.container.actions")
-            }.nastartListSection()
-        }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle(container.name)
+        let updatedGroup = updatedItems.filter { $0.isFolder == wasFolder }
+        guard !updatedGroup.isEmpty else { return .groupRoot }
+        let previousGroup = previousItems.filter { $0.isFolder == wasFolder }
+        let oldIndex = previousGroup.firstIndex(where: { $0.path == targetPath }) ?? 0
+        return .adjacent(updatedGroup[min(oldIndex, updatedGroup.count - 1)])
     }
 }
 
 struct FileBrowserView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let titleKey: LocalizedStringKey
     let items: [FileItem]
     let folderPath: String?
@@ -729,8 +199,20 @@ struct FileBrowserView: View {
     @AppStorage("devices.files.sort") private var sort: FileBrowserSort = .name
     @AppStorage("devices.files.sort.ascending") private var sortAscending = true
     @AppStorage("devices.files.showSystemItems") private var showsSystemItems = false
+    @AppStorage("devices.files.view_mode") private var viewMode: FileBrowserViewMode = .list
+    @State private var mediaFilter: FileBrowserMediaFilter = .all
     @StateObject private var loader = FolderBrowserLoader()
     @State private var retryRevision = 0
+    @State private var detailFile: FileItem?
+    @State private var showingCompactFile = false
+    @State private var openedFolder: FileItem?
+    @State private var showingFolderDestination = false
+    @State private var returnAnchorPath: String?
+    @State private var returnAnchorWasFolder = false
+    @State private var lastAnchorSnapshot: [FileItem] = []
+    @State private var returnNoticeKey: String?
+    @State private var scrollRequest: (path: String, id: UUID)?
+    @AccessibilityFocusState(for: .voiceOver) private var focusedFilePath: String?
 
     private struct LoadID: Equatable {
         let sourceID: UUID
@@ -752,83 +234,169 @@ struct FileBrowserView: View {
         return loader.sourceID == dataStore.folderSourceID ? loader.items : []
     }
 
-    private var visibleItems: [FileItem] {
+    private var itemsBeforeMediaFilter: [FileItem] {
         let shown = showsSystemItems ? baseItems : baseItems.filter { !FileBrowserSystemItems.isSystemItem(named: $0.name) }
         return sort.sorted(filteredItems(shown), ascending: sortAscending)
     }
 
+    private var visibleItems: [FileItem] {
+        FileBrowserMediaFilter.filtered(itemsBeforeMediaFilter, filter: mediaFilter)
+    }
+
+    private var gridFilteredItems: [FileItem] {
+        visibleItems
+    }
+
     var body: some View {
-        List {
-            Section {
-                if isLoading && visibleItems.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
+        NastartStackedPage { leadingWidth in
+            HStack(alignment: .top, spacing: 0) {
+                Group {
+                    switch viewMode {
+                    case .list: listBody(inline: leadingWidth != nil)
+                    case .grid: gridBody(inline: leadingWidth != nil)
                     }
                 }
+                .frame(width: detailFile != nil && !showingCompactFile ? leadingWidth : nil)
 
-                ForEach(visibleItems) { item in
-                    FileItemRowLink(item: item)
-                }
-
-                if let loadErrorKey, visibleItems.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.folder")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        Text(LocalizedStringKey(loadErrorKey))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Button("action.retry") {
-                            retryRevision += 1
+                if leadingWidth != nil, let detailFile, !showingCompactFile {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text("devices.files.detail").font(.headline.weight(.regular)).accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button { closeInlineDetail() } label: {
+                                Image(systemName: "xmark.circle")
+                                    .font(.title3).frame(minWidth: 44, minHeight: 44)
+                            }
+                            .accessibilityLabel(Text("action.close"))
+                            .accessibilityIdentifier("devices.files.stacked.close")
                         }
-                        .buttonStyle(.bordered)
+                        .padding(.horizontal, MediaInformationPageLayout.edge)
+                        FilePreviewView(item: detailFile, embedded: true)
+                            .id(detailFile.path)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
+                    .padding(.leading, MediaInformationPageLayout.stackedColumnSpacing / 2)
                 }
-
-                if !isLoading && loader.needsRetry && loadErrorKey == nil {
-                    Button("action.retry") { retryRevision += 1 }
-                }
-                if !isLoading && !loader.needsRetry && visibleItems.isEmpty && loadErrorKey == nil {
-                    VStack(spacing: 10) {
-                        Image(systemName: "tray")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        Text(LocalizedStringKey(
-                            query.isEmpty ? "devices.files.empty" : "devices.files.search.empty"
-                        ))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                }
-            } header: {
-                Text(folderPath == nil ? "devices.files.favorites" : "devices.resource.files")
-            } footer: {
-                if !isLoading && loader.isTruncated && folderPath != nil {
-                    Text("devices.files.truncated")
-                }
-            }.nastartListSection()
+            }
+            .onChange(of: leadingWidth != nil) { hasColumns in
+                if !hasColumns && detailFile != nil { showingCompactFile = true }
+            }
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .navigationDestination(isPresented: $showingCompactFile) {
+            if let detailFile { FilePreviewView(item: detailFile) }
+        }
+        .navigationDestination(isPresented: $showingFolderDestination) {
+            if let openedFolder {
+                FileBrowserView(titleKey: LocalizedStringKey(openedFolder.name),
+                                items: openedFolder.children, folderPath: openedFolder.path)
+            }
+        }
+        .onChange(of: showingCompactFile) { isPresented in
+            if !isPresented { closeInlineDetail() }
+        }
+        .onChange(of: showingFolderDestination) { isPresented in
+            if !isPresented {
+                openedFolder = nil
+                restoreReturnAnchor()
+            }
+        }
+        .onChange(of: viewMode) { _ in
+            if let activePath = detailFile?.path ?? returnAnchorPath {
+                scrollRequest = (activePath, UUID())
+            }
+        }
+        .onChange(of: query) { newValue in
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               returnAnchorPath != nil, !showingFolderDestination {
+                restoreReturnAnchor()
+            }
+        }
+        .onChange(of: loader.items.map(\.path)) { _ in
+            reconcileSelectionAndAnchor()
+        }
+        .onChange(of: dataStore.folderSourceID) { _ in
+            reconcileSelectionAndAnchor()
+        }
+        .nastartPageTheme()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if (loadErrorKey != nil && !visibleItems.isEmpty) || returnNoticeKey != nil {
+                VStack(spacing: 0) {
+                    VStack(spacing: 8) {
+                        if let loadErrorKey, !visibleItems.isEmpty {
+                            partialFailureBanner(errorKey: loadErrorKey)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .nastartSurface()
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        if let returnNoticeKey {
+                            returnFallbackBanner(messageKey: returnNoticeKey)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .nastartSurface()
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    Divider()
+                }
+                .background(AppTheme.groupedBackground)
+            }
+        }
         .navigationTitle(titleKey)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic),
                     prompt: Text("devices.files.search"))
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        viewMode = viewMode.toggled
+                    }
+                } label: {
+                    Image(systemName: viewMode.toggled.symbolName)
+                }
+                .accessibilityIdentifier("devices.files.view_mode.toggle")
+                .accessibilityLabel(Text(viewMode.toggled.title))
+
                 Menu {
+                    if folderPath != nil {
+                        Button {
+                            retryRevision += 1
+                        } label: {
+                            Label("action.refresh", systemImage: "arrow.clockwise")
+                        }
+                        .accessibilityIdentifier("devices.files.options.refresh")
+                        Divider()
+                    }
+                    Picker("视图模式", selection: $viewMode) {
+                        ForEach(FileBrowserViewMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.symbolName).tag(mode)
+                        }
+                    }
+                    Divider()
                     Picker("devices.files.sort", selection: $sort) {
                         ForEach(FileBrowserSort.allCases) { option in
                             Text(LocalizedStringKey(option.titleKey)).tag(option)
                         }
                     }
+                    Menu {
+                        ForEach(FileBrowserMediaFilter.allCases) { filter in
+                            Button {
+                                mediaFilter = filter
+                            } label: {
+                                if mediaFilter == filter {
+                                    Label(filter.title, systemImage: "checkmark")
+                                } else {
+                                    Text(filter.title)
+                                }
+                            }
+                            .accessibilityIdentifier("devices.files.filter.\(filter.rawValue)")
+                        }
+                    } label: {
+                        Label("devices.files.filter", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+                    .accessibilityIdentifier("devices.files.options.filter")
                     Picker("devices.files.sort.direction", selection: $sortAscending) {
                         Text("devices.files.sort.ascending").tag(true)
                         Text("devices.files.sort.descending").tag(false)
@@ -848,16 +416,446 @@ struct FileBrowserView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityIdentifier("devices.files.options")
                 .accessibilityLabel(Text("devices.files.options"))
             }
         }
-
         .task(id: LoadID(sourceID: dataStore.folderSourceID, retry: retryRevision)) {
             let needsRecoveryRetry = loader.sourceID == dataStore.folderSourceID && loader.needsRetry
             await loadFolder(forceRefresh: retryRevision > 0 || needsRecoveryRetry)
         }
         .refreshable { await loadFolder(forceRefresh: true) }
         .onDisappear { loader.invalidate() }
+    }
+
+    private func listBody(inline: Bool) -> some View {
+        ScrollViewReader { proxy in
+            List {
+                Section {
+                    if isLoading && visibleItems.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                    }
+
+                    ForEach(visibleItems) { item in
+                        Button {
+                            if item.isFolder {
+                                openFolder(item, snapshot: visibleItems)
+                            } else {
+                                openFile(item, snapshot: visibleItems, inline: inline)
+                            }
+                        } label: {
+                            HStack {
+                                FileItemRow(item: item)
+                                if inline && !item.isFolder && detailFile?.path == item.path {
+                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                                } else if !inline || item.isFolder {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(item.path)
+                        .accessibilityAddTraits(inline && !item.isFolder && detailFile?.path == item.path ? .isSelected : [])
+                        .accessibilityFocused($focusedFilePath, equals: item.path)
+                    }
+
+                    if let loadErrorKey, visibleItems.isEmpty {
+                        errorStateView(errorKey: loadErrorKey)
+                    }
+
+                    if !isLoading && loader.needsRetry && loadErrorKey == nil {
+                        Button("action.retry") { retryRevision += 1 }
+                    }
+                    if !isLoading && !loader.needsRetry && visibleItems.isEmpty && loadErrorKey == nil {
+                        emptyStateView(forGridFilter: mediaFilter != .all && !itemsBeforeMediaFilter.isEmpty)
+                    }
+                } header: {
+                    Text(folderPath == nil ? "devices.files.favorites" : "devices.resource.files")
+                } footer: {
+                    if !isLoading && loader.isTruncated && folderPath != nil {
+                        Text("devices.files.truncated")
+                    }
+                }.nastartListSection()
+            }
+            .nastartPageList()
+            .nastartStackedRoot()
+            .scrollContentBackground(.hidden)
+            .onChange(of: scrollRequest?.id) { _ in
+                guard let target = scrollRequest?.path else { return }
+                withAnimation {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func gridBody(inline: Bool) -> some View {
+        let filtered = gridFilteredItems
+        let folders = filtered.filter(\.isFolder)
+        let files = filtered.filter { !$0.isFolder }
+        let mediaCount = itemsBeforeMediaFilter.filter { $0.kind == .image || $0.kind == .video }.count
+        let imageCount = itemsBeforeMediaFilter.filter { $0.kind == .image }.count
+        let videoCount = itemsBeforeMediaFilter.filter { $0.kind == .video }.count
+        let gridColumns = Array(
+            repeating: GridItem(.flexible(), spacing: 6),
+            count: horizontalSizeClass == .compact ? 4 : 6
+        )
+        let folderColumns = Array(
+            repeating: GridItem(.flexible(), spacing: 10),
+            count: horizontalSizeClass == .compact ? 2 : 3
+        )
+
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if mediaCount > 0 || mediaFilter != .all {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(FileBrowserMediaFilter.allCases) { filter in
+                                    Button {
+                                        mediaFilter = filter
+                                    } label: {
+                                        Text(filter.title)
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background {
+                                                if mediaFilter == filter {
+                                                    AppTheme.accent
+                                                } else {
+                                                    NastartSurfaceBackground()
+                                                }
+                                            }
+                                            .clipShape(Capsule())
+                                            .foregroundStyle(mediaFilter == filter ? .white : .primary)
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(mediaFilter == filter ? .isSelected : [])
+                                }
+                            }
+                        }
+                        if mediaCount > 0 {
+                            Text("\(imageCount) 张照片 · \(videoCount) 段视频")
+                                .font(.caption)
+                                .foregroundStyle(DeviceInformationStyle.note)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("devices.files.mediaCount")
+                        }
+                    }
+
+                    if isLoading && visibleItems.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                    } else if let loadErrorKey, visibleItems.isEmpty {
+                        errorStateView(errorKey: loadErrorKey)
+                            .nastartSurface()
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else if filtered.isEmpty {
+                        emptyStateView(forGridFilter: mediaFilter != .all && !itemsBeforeMediaFilter.isEmpty)
+                            .nastartSurface()
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else {
+                        if !folders.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("目录（\(folders.count)）")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                                LazyVGrid(columns: folderColumns, spacing: 10) {
+                                    ForEach(folders) { folder in
+                                        Button {
+                                            openFolder(folder, snapshot: filtered)
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: "folder.fill")
+                                                    .font(.title3)
+                                                    .foregroundStyle(.yellow)
+                                                Text(folder.name)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .nastartSurface()
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .id(folder.path)
+                                        .accessibilityFocused($focusedFilePath, equals: folder.path)
+                                    }
+                                }
+                            }
+                        }
+
+                        if !files.isEmpty {
+                            LazyVGrid(columns: gridColumns, spacing: 6) {
+                                ForEach(files) { file in
+                                    Button {
+                                        openFile(file, snapshot: filtered, inline: inline)
+                                    } label: {
+                                        FileGridThumbnailCell(item: file)
+                                            .overlay(alignment: .topTrailing) {
+                                                if inline && detailFile?.path == file.path {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .padding(6).accessibilityHidden(true)
+                                                }
+                                            }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(file.path)
+                                    .accessibilityAddTraits(inline && detailFile?.path == file.path ? .isSelected : [])
+                                    .accessibilityFocused($focusedFilePath, equals: file.path)
+                                }
+                            }
+                        }
+                    }
+
+                    if !isLoading && loader.needsRetry && loadErrorKey == nil {
+                        Button("action.retry") { retryRevision += 1 }
+                            .buttonStyle(.bordered)
+                    }
+
+                    if !isLoading && loader.isTruncated && folderPath != nil {
+                        Text("devices.files.truncated")
+                            .font(.caption)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
+                }
+                .nastartPageContent()
+                .padding(.vertical, 12)
+            }
+            .onChange(of: scrollRequest?.id) { _ in
+                guard let target = scrollRequest?.path else { return }
+                withAnimation {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func openFile(_ item: FileItem, snapshot: [FileItem], inline: Bool) {
+        returnNoticeKey = nil
+        returnAnchorPath = item.path
+        returnAnchorWasFolder = false
+        lastAnchorSnapshot = snapshot
+        detailFile = item
+        if !inline {
+            showingCompactFile = true
+        }
+    }
+
+    private func openFolder(_ folder: FileItem, snapshot: [FileItem]) {
+        returnNoticeKey = nil
+        returnAnchorPath = folder.path
+        returnAnchorWasFolder = true
+        lastAnchorSnapshot = snapshot
+        openedFolder = folder
+        showingFolderDestination = true
+    }
+
+    private func closeInlineDetail() {
+        if let path = detailFile?.path {
+            returnAnchorPath = path
+            returnAnchorWasFolder = false
+        }
+        detailFile = nil
+        restoreReturnAnchor()
+    }
+
+    private var currentDisplayedItems: [FileItem] {
+        viewMode == .grid ? gridFilteredItems : visibleItems
+    }
+
+    private func restoreReturnAnchor() {
+        guard let targetPath = returnAnchorPath else { return }
+        switch FileBrowserReturnResolver.resolve(
+            targetPath: targetPath,
+            wasFolder: returnAnchorWasFolder,
+            previousItems: lastAnchorSnapshot,
+            updatedItems: currentDisplayedItems
+        ) {
+        case .exact(let item):
+            returnAnchorPath = item.path
+            focusedFilePath = item.path
+            scrollRequest = (item.path, UUID())
+        case .adjacent(let fallback):
+            returnAnchorPath = fallback.path
+            focusedFilePath = fallback.path
+            scrollRequest = (fallback.path, UUID())
+            returnNoticeKey = "devices.files.item_missing_fallback"
+        case .groupRoot:
+            returnAnchorPath = nil
+            focusedFilePath = nil
+            returnNoticeKey = "devices.files.item_missing_group_root"
+        }
+    }
+
+    private func reconcileSelectionAndAnchor() {
+        guard !isLoading else { return }
+        if let active = detailFile {
+            if let matched = visibleItems.first(where: { $0.path == active.path }) {
+                detailFile = matched
+                returnAnchorPath = matched.path
+                lastAnchorSnapshot = currentDisplayedItems
+                return
+            }
+            detailFile = nil
+            showingCompactFile = false
+            restoreReturnAnchor()
+            return
+        }
+        if !showingFolderDestination, returnAnchorPath != nil {
+            restoreReturnAnchor()
+        }
+    }
+
+    private func partialFailureBanner(errorKey: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    partialFailureIcon
+                    VStack(alignment: .leading, spacing: 2) {
+                        partialFailureTitle
+                        partialFailureDetail(errorKey: errorKey)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                partialFailureRetry
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    partialFailureIcon
+                    partialFailureTitle
+                }
+                partialFailureDetail(errorKey: errorKey)
+                partialFailureRetry
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("devices.files.partial_error")
+    }
+
+    private var partialFailureIcon: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+    }
+
+    private var partialFailureTitle: some View {
+        Text("devices.files.partial_error")
+            .font(.subheadline.weight(.medium))
+    }
+
+    private func partialFailureDetail(errorKey: String) -> some View {
+        Text(LocalizedStringKey(errorKey))
+            .font(.caption)
+            .foregroundStyle(DeviceInformationStyle.note)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var partialFailureRetry: some View {
+        Button("action.retry") {
+            retryRevision += 1
+        }
+        .buttonStyle(.bordered)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityIdentifier("devices.files.partial_retry")
+    }
+
+    private func returnFallbackBanner(messageKey: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "info.circle")
+                .foregroundStyle(AppTheme.accent)
+            Text(LocalizedStringKey(messageKey))
+                .font(.caption)
+                .foregroundStyle(DeviceInformationStyle.note)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                returnNoticeKey = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DeviceInformationStyle.note)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("action.dismiss"))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("devices.files.return_notice")
+    }
+
+    private func errorStateView(errorKey: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.folder")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+            Text(LocalizedStringKey(errorKey))
+                .font(.subheadline)
+                .foregroundStyle(DeviceInformationStyle.note)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("action.retry") {
+                retryRevision += 1
+            }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+    }
+
+    private func emptyStateView(forGridFilter: Bool) -> some View {
+        let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasQuery {
+            return NastartEmptyStateCard(
+                symbol: "magnifyingglass",
+                title: "devices.files.search.empty.title",
+                message: mediaFilter != .all || sort != .name
+                    ? "devices.files.search.empty.clear_keep"
+                    : "devices.files.search.empty",
+                actionTitle: "devices.files.search.clear",
+                actionIdentifier: "devices.files.search.clear"
+            ) {
+                query = ""
+            }
+        } else if forGridFilter {
+            return NastartEmptyStateCard(
+                symbol: "line.3.horizontal.decrease.circle",
+                title: "devices.files.filter.empty.title",
+                message: "devices.files.filter.empty",
+                actionTitle: "devices.files.filter.reset",
+                actionIdentifier: "devices.files.filter.reset"
+            ) {
+                mediaFilter = .all
+            }
+        } else {
+            return NastartEmptyStateCard(
+                symbol: "tray",
+                title: "devices.files.empty.title",
+                message: "devices.files.empty.subtitle",
+                actionTitle: folderPath != nil ? "action.refresh" : nil,
+                actionIdentifier: folderPath != nil ? "devices.files.empty.refresh" : nil,
+                action: folderPath != nil ? { retryRevision += 1 } : nil
+            )
+        }
     }
 
     private func filteredItems(_ items: [FileItem]) -> [FileItem] {
@@ -874,7 +872,12 @@ struct FileBrowserView: View {
         guard let folderPath else { return }
         let sourceID = dataStore.folderSourceID
         await loader.loadListing(sourceID: sourceID, forceRefresh: forceRefresh,
-                                 isConnected: { connectionStore.dsmSession != nil }) {
+                                 isConnected: {
+            #if DEBUG
+            if dataStore.suppliesOfflineFolderListings { return true }
+            #endif
+            return connectionStore.dsmSession != nil
+        }) {
             var listing = try await dataStore.loadFolderListing(
                 path: folderPath,
                 forceRefresh: forceRefresh,
@@ -903,28 +906,9 @@ struct FileBrowserView: View {
     }
 }
 
-private struct FileItemRowLink: View {
+private struct FileMediaThumbnailView<Placeholder: View>: View {
     let item: FileItem
-
-    var body: some View {
-        if item.isFolder {
-            NavigationLink {
-                FileBrowserView(titleKey: LocalizedStringKey(item.name), items: item.children, folderPath: item.path)
-            } label: {
-                FileItemRow(item: item)
-            }
-        } else {
-            NavigationLink {
-                FilePreviewView(item: item)
-            } label: {
-                FileItemRow(item: item)
-            }
-        }
-    }
-}
-
-private struct FileItemRow: View {
-    let item: FileItem
+    @ViewBuilder let placeholder: () -> Placeholder
     @EnvironmentObject private var dataStore: AppDataStore
     @State private var thumbnail: (id: ThumbnailID, image: CGImage)?
 
@@ -937,60 +921,140 @@ private struct FileItemRow: View {
 
     private var thumbnailID: ThumbnailID? {
         guard item.kind == .video || item.kind == .image else { return nil }
-        return ThumbnailID(sourceID: dataStore.folderSourceID, path: item.path,
-                           modifiedAt: item.modifiedAt, sizeBytes: item.sizeBytes)
+        return ThumbnailID(
+            sourceID: dataStore.folderSourceID,
+            path: item.path,
+            modifiedAt: item.modifiedAt,
+            sizeBytes: item.sizeBytes
+        )
     }
 
     var body: some View {
         let request = thumbnailID
-        HStack(spacing: 12) {
-            Group {
-                if let request, let thumbnail, thumbnail.id == request {
-                    Image(decorative: thumbnail.image, scale: 1)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Image(systemName: item.kind.symbolName)
-                        .font(.title3)
-                        .foregroundStyle(item.isFolder ? .yellow : .primary)
-                }
-            }
-            .frame(width: 36, height: 36)
-            .clipped()
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.name)
-                    .font(.body.weight(.medium))
-                if item.subtitle != item.path {
-                    Text(item.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                if let modifiedAt = item.modifiedAt {
-                    Text(modifiedAt, format: .dateTime.year().month().day().hour().minute())
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            if !item.isFolder, let sizeText = item.sizeText {
-                Text(sizeText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        Group {
+            if let request, let thumbnail, thumbnail.id == request {
+                Image(decorative: thumbnail.image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                placeholder()
             }
         }
-        .padding(.vertical, 3)
         .task(id: request) {
             guard let request, thumbnail?.id != request else { return }
             let image = await dataStore.loadFileThumbnail(item, sourceID: request.sourceID)
             guard !Task.isCancelled else { return }
             thumbnail = image.map { (request, $0) }
         }
+        .onDisappear { thumbnail = nil }
+    }
+}
+
+private struct FileGridThumbnailCell: View {
+    let item: FileItem
+    private static let videoBadgeHeight: CGFloat = 18
+    private static let badgeInset: CGFloat = 5
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                FileMediaThumbnailView(item: item) {
+                    ZStack {
+                        NastartSurfaceBackground()
+                        VStack(spacing: 2) {
+                            Image(systemName: item.kind.symbolName)
+                                .font(.title3.weight(.medium))
+                                .foregroundStyle(item.kind == .video ? AppTheme.accent : .secondary)
+                            if item.kind != .image {
+                                Text(item.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(DeviceInformationStyle.note)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 6)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .padding(.bottom, item.kind == .video ? Self.videoBadgeHeight + Self.badgeInset : 0)
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if item.kind == .video {
+                    HStack(spacing: 3) {
+                        Image(systemName: "play.fill")
+                        Text(item.sizeText ?? "视频")
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .lineLimit(1)
+                    .frame(height: Self.videoBadgeHeight)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .padding(Self.badgeInset)
+                    .accessibilityHidden(true)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+            )
+            .accessibilityLabel(Text(item.name))
+            .accessibilityValue(Text(item.kind == .video ? item.sizeText ?? "" : ""))
+    }
+}
+
+private struct FileItemRow: View {
+    let item: FileItem
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
+            FileMediaThumbnailView(item: item) {
+                Image(systemName: item.kind.symbolName)
+                    .font(.title3)
+                    .foregroundStyle(item.isFolder ? .yellow : .primary)
+            }
+            .frame(width: 36, height: 36)
+            .clipped()
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name)
+                    .font(.body.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                if item.subtitle != item.path {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
+                if dynamicTypeSize.isAccessibilitySize, !item.isFolder, let sizeText = item.sizeText {
+                    Text(sizeText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }
+                if let modifiedAt = item.modifiedAt {
+                    Text(modifiedAt, format: .dateTime.year().month().day().hour().minute())
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }
+            }
+            Spacer(minLength: 4)
+            if !dynamicTypeSize.isAccessibilitySize, !item.isFolder, let sizeText = item.sizeText {
+                Text(sizeText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DeviceInformationStyle.note)
+            }
+        }
+        .padding(.vertical, 3)
     }
 }
 
 private struct FilePreviewView: View {
     let item: FileItem
+    var embedded = false
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @State private var externalMessageKey = "external.open_failed"
@@ -1017,7 +1081,8 @@ private struct FilePreviewView: View {
 
     private var hasLocalResumePosition: Bool {
         guard let key = localResumeKey else { return false }
-        return (resumeStore.entry(for: key)?.positionSeconds ?? 0) > 0
+        guard let entry = resumeStore.entry(for: key), entry.positionSeconds > 0 else { return false }
+        return item.kind != .audio || AudioListResumePolicy.allowsResume(path: item.path, duration: entry.durationSeconds)
     }
 
     private var previewTitleKey: String {
@@ -1084,10 +1149,10 @@ private struct FilePreviewView: View {
                     Image(systemName: item.kind.symbolName)
                         .font(.system(size: 44, weight: .regular))
                     Text(item.name)
-                        .font(.title2.weight(.bold))
+                        .font(.title2.weight(embedded ? .regular : .bold))
                     Text(item.subtitle)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
                 .padding(.vertical, 8)
             }.nastartListSection()
@@ -1146,9 +1211,8 @@ private struct FilePreviewView: View {
                 }
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
-        .navigationTitle("devices.files.detail")
+        .nastartStackedPageList()
+        .nastartPaneNavigationTitle("devices.files.detail", embedded: embedded)
         .onAppear { warmVerifiedStreamMatch(); prepareRecordingIdentity() }
         .onDisappear {
             preparation.cancel()
@@ -1627,9 +1691,18 @@ private struct FilePreviewView: View {
                 "upstreamSource": matchingJellyfinOriginal == nil ? "dsmFileStation" : "jellyfinVerifiedOriginal"
             ]
         )
+        let audioBookmark = item.kind == .audio
+            ? playbackResumeKey.flatMap { LocalPlaybackResumeStore.shared.entry(for: $0) } : nil
+        let audioCanResume = AudioListResumePolicy.allowsResume(path: item.path, duration: audioBookmark?.durationSeconds)
         let audioResume = item.kind == .audio
-            ? LocalPlaybackResumeStore.shared.initialTimeline(for: playbackResumeKey, playsFromBeginning: playsFromBeginning)
+            ? LocalPlaybackResumeStore.shared.initialTimeline(for: playbackResumeKey,
+                playsFromBeginning: playsFromBeginning || !audioCanResume)
             : (initialPosition: playsFromBeginning ? Double?(0) : nil, durationSeconds: Double?(nil))
+        let requestResumeKey: String? = switch item.kind {
+        case .audio: audioCanResume || audioBookmark == nil ? playbackResumeKey : nil
+        case .video: playbackResumeKey
+        default: nil
+        }
         let request = MediaPlaybackRequest(
             requestedAt: requestedAt,
             url: playbackURL,
@@ -1682,7 +1755,7 @@ private struct FilePreviewView: View {
             playbackTraceID: playbackTraceID,
             audioLyricsURL: lyricsURL,
             audioArtworkURL: artworkURL,
-            localResumeKey: (item.kind == .video || item.kind == .audio) ? playbackResumeKey : nil
+            localResumeKey: requestResumeKey
         )
         return PreparedFolderPlayback(request, lease: lease)
     }
@@ -3234,66 +3307,96 @@ enum PlaybackHLSStartOffset {
 }
 
 #if DEBUG
-/// Process-local test fixture. Only a devicectl launch with all three explicit
-/// values can enable it; it never changes the device's cellular configuration.
+/// Process-local test fixture. Only a devicectl launch with explicit values
+/// can enable it (optionally supporting a second pulse for anti-ping-pong
+/// tests); it never changes the device's cellular configuration.
 private final class DebugMediaDeliveryThrottle: @unchecked Sendable {
     static let shared = DebugMediaDeliveryThrottle()
 
-    private let bitsPerSecond: Double
-    private let delaySeconds: Double
-    private let durationSeconds: Double
+    private struct Window {
+        let pulseIndex: Int
+        let bitsPerSecond: Double
+        let delaySeconds: Double
+        let durationSeconds: Double
+        var loggedStart = false
+        var loggedEnd = false
+    }
+
     private let lock = NSLock()
+    private var windows: [Window]
     private var firstMediaAt: TimeInterval?
     private var nextDeliveryAt: TimeInterval?
-    private var loggedStart = false
-    private var loggedEnd = false
 
     private init() {
         let environment = ProcessInfo.processInfo.environment
-        let cap = Double(environment["NASTART_TEST_MEDIA_CAP_BPS"] ?? "") ?? 0
-        let delay = Double(environment["NASTART_TEST_MEDIA_DELAY_SECONDS"] ?? "") ?? -1
-        let duration = Double(environment["NASTART_TEST_MEDIA_DURATION_SECONDS"] ?? "") ?? -1
-        if (1_000_000...50_000_000).contains(cap),
-           (5...300).contains(delay), (10...600).contains(duration) {
-            bitsPerSecond = cap
-            delaySeconds = delay
-            durationSeconds = duration
-        } else {
-            bitsPerSecond = 0
-            delaySeconds = 0
-            durationSeconds = 0
+        var configured: [Window] = []
+        let specs = [
+            (1, "NASTART_TEST_MEDIA_CAP_BPS", "NASTART_TEST_MEDIA_DELAY_SECONDS", "NASTART_TEST_MEDIA_DURATION_SECONDS"),
+            (2, "NASTART_TEST_MEDIA_SECOND_CAP_BPS", "NASTART_TEST_MEDIA_SECOND_DELAY_SECONDS", "NASTART_TEST_MEDIA_SECOND_DURATION_SECONDS")
+        ]
+        for (index, capKey, delayKey, durationKey) in specs {
+            let cap = Double(environment[capKey] ?? "") ?? 0
+            let delay = Double(environment[delayKey] ?? "") ?? -1
+            let duration = Double(environment[durationKey] ?? "") ?? -1
+            if (500_000...50_000_000).contains(cap),
+               (5...600).contains(delay), (5...600).contains(duration) {
+                configured.append(Window(pulseIndex: index, bitsPerSecond: cap, delaySeconds: delay, durationSeconds: duration))
+            }
         }
+        windows = configured
+    }
+
+    var isCurrentlyThrottling: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock(); defer { lock.unlock() }
+        guard !windows.isEmpty, let firstMediaAt else { return false }
+        let age = now - firstMediaAt
+        return windows.contains { age >= $0.delaySeconds && age < $0.delaySeconds + $0.durationSeconds }
     }
 
     func deliveryDelay(bytes: Int, isMedia: Bool) -> TimeInterval {
-        guard bitsPerSecond > 0, bytes > 0, isMedia else { return 0 }
+        guard bytes > 0, isMedia else { return 0 }
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
+        guard !windows.isEmpty else { lock.unlock(); return 0 }
         if firstMediaAt == nil { firstMediaAt = now }
         let age = now - (firstMediaAt ?? now)
-        let active = age >= delaySeconds && age < delaySeconds + durationSeconds
-        let shouldLogStart = active && !loggedStart
-        let shouldLogEnd = age >= delaySeconds + durationSeconds && loggedStart && !loggedEnd
-        if shouldLogStart { loggedStart = true }
-        if shouldLogEnd {
-            loggedEnd = true
+        var events: [(stage: String, pulse: Int, capBps: Int)] = []
+        var activeCapBps: Double?
+        for index in windows.indices {
+            let window = windows[index]
+            let active = age >= window.delaySeconds && age < window.delaySeconds + window.durationSeconds
+            if active {
+                activeCapBps = window.bitsPerSecond
+                if !window.loggedStart {
+                    windows[index].loggedStart = true
+                    events.append(("debugThrottleStarted", window.pulseIndex, Int(window.bitsPerSecond)))
+                }
+            } else if age >= window.delaySeconds + window.durationSeconds,
+                      window.loggedStart, !window.loggedEnd {
+                windows[index].loggedEnd = true
+                events.append(("debugThrottleRestored", window.pulseIndex, Int(window.bitsPerSecond)))
+            }
+        }
+        if activeCapBps == nil, events.contains(where: { $0.stage == "debugThrottleRestored" }) {
             nextDeliveryAt = nil
         }
         let wait: TimeInterval
-        if active {
-            let deadline = max(now, nextDeliveryAt ?? now) + Double(bytes) * 8 / bitsPerSecond
+        if let activeCapBps {
+            let deadline = max(now, nextDeliveryAt ?? now) + Double(bytes) * 8 / activeCapBps
             nextDeliveryAt = deadline
             wait = deadline - now
         } else {
             wait = 0
         }
         lock.unlock()
-        if shouldLogStart || shouldLogEnd {
+        for event in events {
             DiagnosticLogStore.shared.record(.info,
                 categoryKey: "diagnostics.category.media",
                 messageKey: "diagnostics.media.proxy_transfer_started",
-                details: ["stage": shouldLogStart ? "debugThrottleStarted" : "debugThrottleRestored",
-                          "capBps": String(Int(bitsPerSecond)),
+                details: ["stage": event.stage,
+                          "pulse": String(event.pulse),
+                          "capBps": String(event.capBps),
                           "elapsedSeconds": String(Int(age))])
         }
         return wait
@@ -3514,6 +3617,20 @@ final class AuthenticatedMediaStreamProxy: @unchecked Sendable {
             filename: "video." + safeExtension, allowsSelfSignedCertificates: false,
             prefersFiniteRangeResponse: true, playbackTraceID: playbackTraceID,
             jellyfinMediaPath: nil, upstreamIsNetworkLibraryBridge: false)
+    }
+
+    func ownsAirPlayOriginal(_ url: URL) -> Bool {
+        let parts = url.path.split(separator: "/")
+        guard url.scheme == "http", url.host == "127.0.0.1", url.query == nil,
+              url.user == nil, url.password == nil, url.fragment == nil,
+              parts.count == 3, parts[0] == "media" else { return false }
+        let token = String(parts[1])
+        return queue.sync {
+            guard let route = routes[token], port == route.localPort else { return false }
+            return url.port == Int(route.localPort.rawValue)
+                && url.path == "/media/\(token)/\(route.filename)"
+                && route.prefersFiniteRangeResponse && !route.isPlaylist
+        }
     }
 
     /// Starts the same bounded upstream GET that an unconditional renderer
@@ -5229,7 +5346,11 @@ private final class PlaybackPinnedRouteTrustDelegate: NSObject, URLSessionDelega
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         // Identical pin lookup and rejection behavior to the isolated transfer.
-        guard let credential = CertificatePinStore.shared.credential(for: challenge, expectedHost: host) else {
+        guard let credential = CertificatePinStore.shared.credential(
+            for: challenge,
+            expectedHost: host,
+            context: TLSPinDiagnosticsContext(stage: "playbackPinnedRoute")
+        ) else {
             completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
                 ? .cancelAuthenticationChallenge : .performDefaultHandling, nil)
             return
@@ -6146,7 +6267,17 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
             : upstreamSuspendedSeconds + (suspendedSinceUptime.map { max(now - $0, 0) } ?? 0)
         let suspendCount = observation.clientFinished ? observation.finalSuspendCount : upstreamSuspendCount
         let queuedBytes = observation.clientFinished ? observation.finalQueuedBytes : pendingBodyBytes
+#if DEBUG
+        let hadDebugShapedChunks = firstShapedSendAt != nil
+#else
+        let hadDebugShapedChunks = false
+#endif
         bufferLock.unlock()
+#if DEBUG
+        let debugThrottleActive = hadDebugShapedChunks || DebugMediaDeliveryThrottle.shared.isCurrentlyThrottling
+#else
+        let debugThrottleActive = false
+#endif
         let isHLSSegment = isHLSChildRequest && hlsRole == "segment"
         let measurementSeconds = PlaybackTransferCapacityPolicy.seconds(
             isHLSSegment: isHLSSegment,
@@ -6155,17 +6286,65 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
             responseEnd: transaction.responseEndDate
         )
         let preparedWindow = task.taskIdentifier == preparedOriginalTaskID
-        if !upstreamIsNetworkLibraryBridge, !isStartupPrimer, !preparedWindow,
-           !observation.clientFinished, !isFinished, task === self.task,
-           !isPlaylist, (!isHLSChildRequest || isHLSSegment), let measurementSeconds {
-            PlaybackRecentThroughputStore.shared.record(
-                traceID: playbackTraceID,
-                bytes: task.countOfBytesReceived,
-                seconds: measurementSeconds,
-                backpressureSeconds: backpressureSeconds,
-                now: ProcessInfo.processInfo.systemUptime,
-                isServerRendition: isHLSSegment
-            )
+        let httpStatusCode = (transaction.response as? HTTPURLResponse)?.statusCode
+        let isLocalCacheHit = transaction.resourceFetchType == .localCache
+        let isLoopbackHost = ["127.0.0.1", "localhost", "::1"].contains(upstreamURL.host?.lowercased() ?? "")
+        let fetchTypeLabel: String = {
+            switch transaction.resourceFetchType {
+            case .networkLoad: return "networkLoad"
+            case .localCache: return "localCache"
+            case .serverPush: return "serverPush"
+            case .unknown: return "unknown"
+            @unknown default: return "other"
+            }
+        }()
+        let throughputOutcome: PlaybackRecentThroughputStore.TransferSampleOutcome
+        if upstreamIsNetworkLibraryBridge {
+            throughputOutcome = .rejected(reason: "networkLibraryBridge")
+        } else if isStartupPrimer {
+            throughputOutcome = .rejected(reason: "startupPrimer")
+        } else if preparedWindow {
+            throughputOutcome = .rejected(reason: "preparedOriginalWindow")
+        } else if debugThrottleActive {
+            throughputOutcome = .rejected(reason: "debugThrottleActive")
+        } else if observation.clientFinished || isFinished || task !== self.task {
+            throughputOutcome = .rejected(reason: "clientFinishedOrSuperseded")
+        } else if isPlaylist {
+            throughputOutcome = .rejected(reason: "playlistManifest")
+        } else if isHLSChildRequest && !isHLSSegment {
+            throughputOutcome = .rejected(reason: "nonSegmentHLSChild_\(hlsRole)")
+        } else if isLoopbackHost {
+            throughputOutcome = .rejected(reason: "loopbackOrigin")
+        } else if isLocalCacheHit {
+            throughputOutcome = .rejected(reason: "localCache")
+        } else if let status = httpStatusCode, !(200..<300).contains(status) {
+            throughputOutcome = .rejected(reason: "nonSuccessStatus_\(status)")
+        } else if httpStatusCode == nil {
+            throughputOutcome = .rejected(reason: "missingHTTPStatus")
+        } else if let measurementSeconds {
+            if isHLSSegment {
+                throughputOutcome = PlaybackRecentThroughputStore.shared.recordHLSSegment(
+                    traceID: playbackTraceID,
+                    bytes: task.countOfBytesReceived,
+                    seconds: measurementSeconds,
+                    backpressureSeconds: backpressureSeconds,
+                    now: now,
+                    isLoopbackHost: isLoopbackHost,
+                    isLocalCacheHit: isLocalCacheHit,
+                    httpStatusCode: httpStatusCode
+                )
+            } else {
+                throughputOutcome = PlaybackRecentThroughputStore.shared.record(
+                    traceID: playbackTraceID,
+                    bytes: task.countOfBytesReceived,
+                    seconds: measurementSeconds,
+                    backpressureSeconds: backpressureSeconds,
+                    now: now,
+                    isServerRendition: false
+                )
+            }
+        } else {
+            throughputOutcome = .rejected(reason: "missingTiming")
         }
         func milliseconds(_ start: Date?, _ end: Date?) -> String {
             guard let start, let end else { return "-" }
@@ -6203,6 +6382,8 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
                     : preparedWindow ? "ineligiblePreparedResponse" : isHLSSegment ? "fetchToResponseEnd" : "responseBody",
                 "adaptiveTransferMs": upstreamIsNetworkLibraryBridge || preparedWindow ? "unknown"
                     : measurementSeconds.map { String(Int($0 * 1_000)) } ?? "unknown",
+                "httpResourceFetchType": fetchTypeLabel,
+                "throughputOutcome": throughputOutcome.diagnosticLabel,
                 "target": DiagnosticLogStore.redactedURL(upstreamURL),
                 "dnsMs": milliseconds(
                     transaction.domainLookupStartDate,
@@ -6708,7 +6889,8 @@ private final class AuthenticatedMediaProxyTransfer: NSObject, URLSessionDataDel
             allowsSelfSignedCertificates,
             let credential = CertificatePinStore.shared.credential(
                 for: challenge,
-                expectedHost: upstreamURL.host
+                expectedHost: upstreamURL.host,
+                context: TLSPinDiagnosticsContext(stage: "authenticatedMediaProxy", targetURL: upstreamURL)
             )
         else {
             let shouldReject = allowsSelfSignedCertificates
@@ -6829,10 +7011,17 @@ private struct LocalFilePreview: Identifiable {
 final class FilePreviewTrustDelegate: NSObject, URLSessionDelegate {
     let trustedHost: String?
     let allowsSelfSignedCertificates: Bool
+    let stage: String
+    let requestID: String?
+    let targetURL: URL?
 
-    init(trustedHost: String?, allowsSelfSignedCertificates: Bool) {
+    init(trustedHost: String?, allowsSelfSignedCertificates: Bool,
+         stage: String = "filePreview", requestID: String? = nil, targetURL: URL? = nil) {
         self.trustedHost = trustedHost
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
+        self.stage = stage
+        self.requestID = requestID
+        self.targetURL = targetURL
     }
 
     func urlSession(
@@ -6851,7 +7040,8 @@ final class FilePreviewTrustDelegate: NSObject, URLSessionDelegate {
             allowsSelfSignedCertificates,
             let credential = CertificatePinStore.shared.credential(
                 for: challenge,
-                expectedHost: trustedHost
+                expectedHost: trustedHost,
+                context: TLSPinDiagnosticsContext(stage: stage, requestID: requestID, targetURL: targetURL)
             )
         else {
             let shouldReject = allowsSelfSignedCertificates
@@ -6963,7 +7153,7 @@ private struct LocalFilePreviewScreen: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button("action.done") {
+                        MediaNavigationActionButton(Text("action.done")) {
                             dismiss()
                         }
                     }
@@ -7016,12 +7206,12 @@ private struct NetworkDetailView: View {
     var body: some View {
         List {
             Section {
-                LabeledContent("devices.network.address", value: baseURL?.absoluteString ?? "-")
-                LabeledContent("devices.network.protocol", value: baseURL?.scheme?.uppercased() ?? "-")
-                LabeledContent("devices.network.scope") {
+                NastartIconValueRow("devices.network.address", symbol: "link", value: baseURL?.absoluteString ?? "-")
+                NastartIconValueRow("devices.network.protocol", symbol: "lock.shield", value: baseURL?.scheme?.uppercased() ?? "-")
+                NastartIconValueRow("devices.network.scope", symbol: "globe") {
                     Text(LocalizedStringKey(networkScopeKey))
                 }
-                LabeledContent("devices.network.actual_route") {
+                NastartIconValueRow("devices.network.actual_route", symbol: "point.topleft.down.to.point.bottomright.curvepath") {
                     Text(LocalizedStringKey(actualRoute?.titleKey ?? "status.unknown"))
                 }
             } header: {
@@ -7029,16 +7219,16 @@ private struct NetworkDetailView: View {
             }.nastartListSection()
 
             Section {
-                LabeledContent("devices.network.primary_domain", value: endpointSummary(endpoints?.primaryDomain))
-                LabeledContent("devices.network.lan_address", value: endpointSummary(endpoints?.lanAddress))
-                LabeledContent("devices.network.public_address", value: endpointSummary(endpoints?.publicAddress))
+                NastartIconValueRow("devices.network.primary_domain", symbol: "network", value: endpointSummary(endpoints?.primaryDomain))
+                NastartIconValueRow("devices.network.lan_address", symbol: "wifi", value: endpointSummary(endpoints?.lanAddress))
+                NastartIconValueRow("devices.network.public_address", symbol: "antenna.radiowaves.left.and.right", value: endpointSummary(endpoints?.publicAddress))
             } header: {
                 Text("devices.network.endpoints")
             }.nastartListSection()
 
             Section {
-                LabeledContent("devices.network.online_count", value: "\(reachableEntries.count)")
-                LabeledContent("devices.network.proxy_count", value: "\(reverseProxyCount)")
+                NastartIconValueRow("devices.network.online_count", symbol: "checkmark.circle", value: "\(reachableEntries.count)")
+                NastartIconValueRow("devices.network.proxy_count", symbol: "arrow.triangle.branch", value: "\(reverseProxyCount)")
             } header: {
                 Text("devices.network.summary")
             }.nastartListSection()
@@ -7046,7 +7236,7 @@ private struct NetworkDetailView: View {
             Section {
                 if reachableEntries.isEmpty {
                     Text("devices.network.entries.empty")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 } else {
                     ForEach(reachableEntries) { service in
                         VStack(alignment: .leading, spacing: 6) {
@@ -7056,11 +7246,11 @@ private struct NetworkDetailView: View {
                                 Spacer()
                                 Text(LocalizedStringKey(service.sourceTitleKey))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
                             Text(endpointSummary(service.preferredEndpoint(for: baseURL)))
                                 .font(.footnote.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -7071,9 +7261,9 @@ private struct NetworkDetailView: View {
                 Text("devices.network.available_entries")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("devices.resource.network")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var reachableEntries: [LaunchpadService] {
@@ -7114,6 +7304,14 @@ private struct NetworkDetailView: View {
     }
 }
 
+private func certificateTrustText(_ certificate: NASCertificateInfo?) -> String {
+    guard let certificate else { return "-" }
+    return NSLocalizedString(
+        certificate.usesCustomTrust ? "devices.cert.trust.custom" : "devices.cert.trust.system",
+        comment: ""
+    )
+}
+
 private struct CertificateSecurityView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
@@ -7127,17 +7325,17 @@ private struct CertificateSecurityView: View {
     var body: some View {
         List {
             Section {
-                LabeledContent("devices.detail.certificate", value: certificateDaysText(device.certificateDaysRemaining))
-                LabeledContent("devices.cert.domain", value: device.certificate?.subject ?? "-")
-                LabeledContent("devices.cert.issuer", value: device.certificate?.issuer ?? "-")
-                LabeledContent("devices.cert.trust", value: certificateTrustText(device.certificate))
+                NastartIconValueRow("devices.detail.certificate", symbol: "checkmark.seal", value: certificateDaysText(device.certificateDaysRemaining))
+                NastartIconValueRow("devices.cert.domain", symbol: "globe", value: device.certificate?.subject ?? "-")
+                NastartIconValueRow("devices.cert.issuer", symbol: "building.columns", value: device.certificate?.issuer ?? "-")
+                NastartIconValueRow("devices.cert.trust", symbol: "lock.shield", value: certificateTrustText(device.certificate))
                 if let validFrom = device.certificate?.validFrom {
-                    LabeledContent("devices.cert.valid_from") {
+                    NastartIconValueRow("devices.cert.valid_from", symbol: "calendar") {
                         Text(validFrom, style: .date)
                     }
                 }
                 if let validUntil = device.certificate?.validUntil {
-                    LabeledContent("devices.cert.valid_until") {
+                    NastartIconValueRow("devices.cert.valid_until", symbol: "calendar.badge.clock") {
                         Text(validUntil, style: .date)
                     }
                 }
@@ -7146,22 +7344,23 @@ private struct CertificateSecurityView: View {
             }.nastartListSection()
 
             Section {
-                LabeledContent("devices.security.ssh", value: sshStatusText(device.sshStatus))
+                NastartIconValueRow("devices.security.ssh", symbol: "terminal", value: sshStatusText(device.sshStatus))
             } footer: {
                 Text("devices.security.ssh.footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
 
             Section {
                 NavigationLink {
                     ReminderCreateView(defaultKind: .certificate)
                 } label: {
-                    Label("devices.cert.create_task", systemImage: "bell.badge")
+                    NastartIconRowLabel("devices.cert.create_task", symbol: "bell.badge")
                 }
                 Button {
                     checkNow()
                 } label: {
                     HStack {
-                        Text("devices.cert.check_now")
+                        NastartIconRowLabel("devices.cert.check_now", symbol: "arrow.clockwise")
                         Spacer()
                         if isChecking {
                             ProgressView()
@@ -7173,9 +7372,7 @@ private struct CertificateSecurityView: View {
                 Text("devices.cert.actions")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .padding(.top, -12)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("devices.maintenance.certificate")
         .navigationBarTitleDisplayMode(.inline)
         .alert(
@@ -7252,17 +7449,19 @@ private struct AgentStatusView: View {
             let now = context.date
             List {
                 Section {
-                    LabeledContent(
+                    NastartIconValueRow(
                         "devices.agent.mode",
+                        symbol: "antenna.radiowaves.left.and.right",
                         value: NSLocalizedString(statusDisplayKey(at: now), comment: "")
                     )
                     if let seenAt = pairedHealth?.lastSeenAt {
-                        LabeledContent("devices.agent.last_seen") {
+                        NastartIconValueRow("devices.agent.last_seen", symbol: "clock") {
                             Text(seenAt, style: .time)
                         }
                     }
-                    LabeledContent(
+                    NastartIconValueRow(
                         "devices.security.ssh",
+                        symbol: "terminal",
                         value: sshStatusText(dataStore.device.sshStatus)
                     )
                 }.nastartListSection()
@@ -7271,9 +7470,9 @@ private struct AgentStatusView: View {
                     NavigationLink {
                         AgentSetupGuideView()
                     } label: {
-                        Label(
+                        NastartIconRowLabel(
                             connectionStore.usesAgent ? "devices.agent.ssh.desktop" : "agent.action.pair",
-                            systemImage: "desktopcomputer"
+                            symbol: "desktopcomputer"
                         )
                     }
                     if connectionStore.usesAgent {
@@ -7286,7 +7485,7 @@ private struct AgentStatusView: View {
                             }
                         } label: {
                             HStack {
-                                Label("devices.agent.refresh", systemImage: "arrow.clockwise")
+                                NastartIconRowLabel("devices.agent.refresh", symbol: "arrow.clockwise")
                                 Spacer()
                                 if isCheckingAgent { ProgressView() }
                             }
@@ -7297,31 +7496,30 @@ private struct AgentStatusView: View {
                     Text("devices.agent.setup_paths")
                 } footer: {
                     Text("devices.agent.ssh.footer")
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }.nastartListSection()
 
                 Section {
-                    Label {
+                    HStack(alignment: .top, spacing: 12) {
+                        NastartRowIcon(symbol: "antenna.radiowaves.left.and.right", color: statusColor(at: now))
                         VStack(alignment: .leading, spacing: 4) {
                             Text(LocalizedStringKey(statusMessageKey(at: now)))
                             if !connectionStore.usesAgent {
                                 Text("tasks.watch.agent.detail_unpaired")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             } else if pairedHealth?.state(at: now) == .failed,
                                       let reasonKey = pairedHealth?.failureReasonKey {
                                 Text(LocalizedStringKey(reasonKey))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
                         }
-                    } icon: {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
                     }
                     .foregroundStyle(statusColor(at: now))
                 }.nastartListSection()
             }
-            .listStyle(.insetGrouped)
-            .nastartReadableWidth().nastartPageTheme()
+            .nastartInlineStackedPageList()
             .navigationTitle("devices.maintenance.agent")
             .navigationBarTitleDisplayMode(.inline)
         }

@@ -36,8 +36,8 @@ private struct MiniAudioTrackBar: View {
             .accessibilityLabel(Text("audio.player.mini.expand \(track.display.title)"))
             .accessibilityIdentifier("audio.player.mini.expand")
 
-            control(session.isPlaying ? "pause.fill" : "play.fill",
-                    label: session.isPlaying ? "player.pause" : "player.play",
+            control(session.showsPauseControl ? "pause.fill" : "play.fill",
+                    label: session.showsPauseControl ? "player.pause" : "player.play",
                     identifier: "play_pause", action: session.togglePlayback)
             control("forward.end.fill", label: "player.queue.next", identifier: "next", action: next)
                 .disabled(!canGoNext)

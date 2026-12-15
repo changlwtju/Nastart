@@ -57,7 +57,7 @@ struct PlexLibraryView: View {
                 PlexLoginView(store: store)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(title)
         .task {
             await store.restore()
@@ -102,7 +102,7 @@ private struct PlexLoginView: View {
                             ProgressView()
                             Text("正在等待网页授权完成…")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                         Button("取消等待", role: .cancel) {
                             store.cancelPINLogin()
@@ -116,7 +116,7 @@ private struct PlexLoginView: View {
                                     Text(server.name).font(.headline)
                                     Text("\(server.connections.count) 条可用路线")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(DeviceInformationStyle.note)
                                 }
                             }
                         }
@@ -168,8 +168,8 @@ private struct PlexLoginView: View {
                 .nastartListSection()
             }
         }
-        .scrollContentBackground(.hidden)
-        .nastartReadableWidth()
+        .nastartPageList()
+        .nastartStackedRoot()
     }
 }
 
@@ -211,7 +211,7 @@ private struct PlexCatalogView: View {
 
             Section("媒体库") {
                 if store.sections.isEmpty {
-                    Text("暂无视频媒体库").foregroundStyle(.secondary)
+                    Text("暂无视频媒体库").foregroundStyle(DeviceInformationStyle.note)
                 } else {
                     ForEach(store.sections) { section in
                         NavigationLink {
@@ -244,7 +244,8 @@ private struct PlexCatalogView: View {
                 .nastartListSection()
             }
         }
-        .nastartReadableWidth()
+        .nastartPageList()
+        .nastartStackedRoot()
         .refreshable {
             await store.refresh()
         }
@@ -279,12 +280,12 @@ private struct PlexSectionCollectionView: View {
                     if isLoading {
                         ProgressView()
                     } else if let errorText {
-                        Text(errorText).foregroundStyle(.secondary)
+                        Text(errorText).foregroundStyle(DeviceInformationStyle.note)
                         Button("action.refresh") { Task { await loadPage() } }
                     } else if hasMore {
                         Button("加载更多") { Task { await loadPage() } }
                     } else if items.isEmpty {
-                        Text("暂无条目").foregroundStyle(.secondary)
+                        Text("暂无条目").foregroundStyle(DeviceInformationStyle.note)
                     }
                 }
                 .frame(width: layout.contentWidth)
@@ -292,7 +293,7 @@ private struct PlexSectionCollectionView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(section.title)
         .task {
             if nextOffset == 0, hasMore {
@@ -349,12 +350,12 @@ private struct PlexChildrenView: View {
                     if isLoading {
                         ProgressView()
                     } else if let errorText {
-                        Text(errorText).foregroundStyle(.secondary)
+                        Text(errorText).foregroundStyle(DeviceInformationStyle.note)
                         Button("action.refresh") { Task { await loadPage() } }
                     } else if hasMore {
                         Button("加载更多") { Task { await loadPage() } }
                     } else if children.isEmpty {
-                        Text("暂无剧集").foregroundStyle(.secondary)
+                        Text("暂无剧集").foregroundStyle(DeviceInformationStyle.note)
                     }
                 }
                 .frame(width: layout.contentWidth)
@@ -362,7 +363,7 @@ private struct PlexChildrenView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(parent.title)
         .task(id: parent.ratingKey) {
             children = []
@@ -476,9 +477,7 @@ private struct PlexDetailView: View {
                         }
                     }
                 } logo: {
-                    MediaEditorialTitleBlock(title: current.title, centered: true, hasLogo: false) {
-                        EmptyView()
-                    }
+                    MediaEditorialTitleBlock(title: current.title, centered: true)
                 } content: {
                     MediaEditorialSpecStrip(
                         yearOrDate: current.displaySubtitle,
@@ -490,19 +489,7 @@ private struct PlexDetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 10) {
                         Button { play(fromBeginning: false, transcodeOnly: false) } label: {
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    Circle().fill(Color.white).frame(width: 34, height: 34)
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(.black)
-                                }
-                                Text(hasResume ? "继续播放" : "播放")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
+                            MediaCinemaPlayLabel(Text(hasResume ? "继续播放" : "播放"), isPreparing: preparation.isPreparing)
                         }
                         .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: AppTheme.accent))
 
@@ -532,10 +519,12 @@ private struct PlexDetailView: View {
 
                     if preparation.isPreparing { ProgressView("正在准备流媒体…").tint(.white) }
                     if let errorText { Text(errorText).foregroundStyle(.red) }
-                    if let summary = MediaDetailSummary.normalized(current.summary) {
-                        MediaDetailSection(title: Text("影片简介")) {
-                            MediaDetailSummary(summary)
-                        }
+                    MediaEditorialOverview(current.summary)
+                    if let media = current.media.first {
+                        MediaEditorialTechnicalDetails(video: media.videoCodec?.uppercased(),
+                            audio: media.audioCodec?.uppercased(),
+                            container: media.parts.first?.container ?? media.container,
+                            size: media.parts.first?.size)
                     }
                 }
                 .frame(maxWidth: 820, alignment: .leading)

@@ -6,13 +6,15 @@ struct MediaLibraryView: View {
     let service: LaunchpadService
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
+    @State private var networkGeneration = 0
 
     var body: some View {
         Group {
             if service.isAudioStation {
+                let targetEndpoint = audioStationEndpoint
                 AudioStationLibraryView(
-                    initialServer: effectiveEndpoint,
-                    allowsSelfSignedCertificates: effectiveEndpoint.map {
+                    initialServer: targetEndpoint,
+                    allowsSelfSignedCertificates: targetEndpoint.map {
                         ServiceCertificatePolicy.allowsBypass(for: $0, session: connectionStore.dsmSession)
                     } ?? (connectionStore.dsmSession?.allowsSelfSignedCertificates ?? false)
                 )
@@ -23,7 +25,7 @@ struct MediaLibraryView: View {
                             for: endpoint, session: connectionStore.dsmSession))
                         .id(endpoint)
                 } else {
-                    Text("service.detail.endpoint_unavailable").foregroundStyle(.secondary)
+                    Text("service.detail.endpoint_unavailable").foregroundStyle(DeviceInformationStyle.note)
                 }
             } else if service.isSubsonic {
                 if let endpoint = effectiveEndpoint {
@@ -37,7 +39,7 @@ struct MediaLibraryView: View {
                     )
                     .id(endpoint)
                 } else {
-                    Text("service.detail.endpoint_unavailable").foregroundStyle(.secondary)
+                    Text("service.detail.endpoint_unavailable").foregroundStyle(DeviceInformationStyle.note)
                 }
             } else if service.isPlex {
                 if let endpoint = effectiveEndpoint {
@@ -51,7 +53,7 @@ struct MediaLibraryView: View {
                     )
                     .id(endpoint)
                 } else {
-                    Text("service.detail.endpoint_unavailable").foregroundStyle(.secondary)
+                    Text("service.detail.endpoint_unavailable").foregroundStyle(DeviceInformationStyle.note)
                 }
             } else if service.isJellyfin,
                let endpoint = effectiveEndpoint {
@@ -73,8 +75,11 @@ struct MediaLibraryView: View {
                 fallbackLibrary
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(service.name)
+        .onReceive(NotificationCenter.default.publisher(for: .playbackNetworkDidChange)) { _ in
+            networkGeneration &+= 1
+        }
         .onAppear {
             guard !service.isEmby && !service.isAudioStation && !service.isSubsonic && !service.isPlex else { return }
             DiagnosticLogStore.shared.record(
@@ -98,6 +103,15 @@ struct MediaLibraryView: View {
             session: connectionStore.dsmSession,
             agentConnection: connectionStore.agentConnection
         ) ?? service.preferredEndpoint(for: connectionStore.dsmSession?.baseURL)
+    }
+
+    private var audioStationEndpoint: URL? {
+        _ = networkGeneration
+        return AudioStationEndpointResolver.resolveTarget(
+            preferredEndpoint: effectiveEndpoint,
+            dsmSession: connectionStore.dsmSession,
+            networkKind: PlaybackNetworkObserver.shared.connectionKind()
+        )
     }
 
     private var jellyfinEndpointCandidates: [URL] {
@@ -141,7 +155,7 @@ struct MediaLibraryView: View {
                         .font(.title2.weight(.bold))
                     Text("media.library.description")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
                 .padding(.vertical, 8)
             }.nastartListSection()
@@ -193,6 +207,8 @@ struct MediaLibraryView: View {
                 Text("media.library.sections")
             }.nastartListSection()
         }
+        .nastartInlineStackedPageList()
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var libraryItems: [MediaItem] {
@@ -234,7 +250,7 @@ private struct MediaShelfView: View {
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                         TextField("media.search.placeholder", text: $query)
                             .textInputAutocapitalization(.never)
                     }
@@ -257,9 +273,9 @@ private struct MediaShelfView: View {
                 }
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle(shelf.titleKey)
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var emptyRows: [MediaPlaceholderEntry] {
@@ -313,13 +329,13 @@ private struct MediaActionRow: View {
                 if let detail {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 } else if let detailKey {
                     Text(detailKey)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .lineLimit(2)
                 }
             }
@@ -342,7 +358,7 @@ private struct MediaPlaceholderRow: View {
         HStack(spacing: 12) {
             Image(systemName: row.systemImage)
                 .font(.headline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DeviceInformationStyle.note)
                 .frame(width: 38, height: 38)
                 .nastartSurface()
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -352,7 +368,7 @@ private struct MediaPlaceholderRow: View {
                     .font(.body.weight(.medium))
                 Text(row.detailKey)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
 
             Spacer()
@@ -379,7 +395,7 @@ private struct MediaItemRow: View {
                     .minimumScaleFactor(0.82)
                 Text(item.subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
@@ -387,7 +403,7 @@ private struct MediaItemRow: View {
             Spacer()
             Text(item.meta)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DeviceInformationStyle.note)
         }
         .padding(.vertical, 3)
     }
@@ -408,10 +424,10 @@ private struct MediaItemDetailView: View {
                     Image(systemName: item.symbolName)
                         .font(.system(size: 46, weight: .regular))
                     Text(item.title)
-                        .font(.title2.weight(.bold))
+                        .font(.title2.weight(.regular))
                     Text(item.subtitle)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
                 .padding(.vertical, 8)
             }.nastartListSection()
@@ -439,9 +455,9 @@ private struct MediaItemDetailView: View {
                 Text("media.item.actions")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle(item.title)
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("service.external.title", isPresented: $showPlayerPicker) {
             if item.kind == .video {
                 Button("Infuse") { openExternal(.infuse) }

@@ -29,7 +29,12 @@ actor FileThumbnailCache {
     private let directory: URL?
     private let memory = NSCache<NSString, CGImage>()
     private let failedUntil = NSCache<NSString, NSDate>()
-    private var requests: [String: Task<CGImage?, Never>] = [:]
+    private struct Request {
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<CGImage?, Never>] = [:]
+    }
+
+    private var requests: [String: Request] = [:]
     private var generation = UUID()
     private var writesSincePrune = 32
 
@@ -50,7 +55,13 @@ actor FileThumbnailCache {
         var checkedDisk = false
         while !Task.isCancelled, currentGeneration == generation {
             if let cached = memory.object(forKey: storageID as NSString) { return cached }
-            if let running = requests[requestID] { return await running.value }
+            if let running = requests[requestID] {
+                if running.task.isCancelled {
+                    await running.task.value
+                    continue
+                }
+                return await waitForImage(requestID)
+            }
             if !checkedDisk, let diskURL {
                 checkedDisk = true
                 if let cached = diskImage(at: diskURL) {
@@ -63,42 +74,73 @@ actor FileThumbnailCache {
             }
             if requests.count >= 3, let running = requests.values.first {
                 // Wait for capacity without starting I/O for rows that have scrolled away.
-                _ = await running.value
+                await running.task.value
                 continue
             }
 
-            let task = Task<CGImage?, Never> {
-                defer { if currentGeneration == generation { requests[requestID] = nil } }
-                let thumbnail: CGImage?
+            let task = Task {
+                var thumbnail: CGImage?
+                defer {
+                    if currentGeneration == generation {
+                        let waiters = requests.removeValue(forKey: requestID)?.waiters.values
+                        waiters?.forEach { $0.resume(returning: thumbnail) }
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 do {
                     let data = try await fetch()
-                    guard !Task.isCancelled, currentGeneration == generation else { return nil }
+                    guard !Task.isCancelled, currentGeneration == generation else { return }
                     if let data {
                         thumbnail = Self.decode(data)
                     } else {
                         thumbnail = await generate?()
                     }
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .cancelled {
+                    return
                 } catch {
                     thumbnail = nil
                 }
-                guard !Task.isCancelled, currentGeneration == generation else { return nil }
+                guard !Task.isCancelled, currentGeneration == generation else { return }
                 guard let image = thumbnail else {
                     failedUntil.setObject(Date(timeIntervalSinceNow: 60) as NSDate, forKey: requestID as NSString)
-                    return nil
+                    return
                 }
                 remember(image, id: storageID)
                 if let diskURL { save(image, to: diskURL) }
-                return image
             }
-            requests[requestID] = task
-            return await task.value
+            requests[requestID] = Request(task: task)
+            return await waitForImage(requestID)
         }
         return nil
     }
 
+    private func waitForImage(_ requestID: String) async -> CGImage? {
+        let waiter = UUID()
+        let image = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<CGImage?, Never>) in
+                guard requests[requestID] != nil else { continuation.resume(returning: nil); return }
+                requests[requestID]?.waiters[waiter] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(waiter, requestID: requestID) }
+        }
+        return Task.isCancelled ? nil : image
+    }
+
+    private func cancelWaiter(_ waiter: UUID, requestID: String) {
+        guard let continuation = requests[requestID]?.waiters.removeValue(forKey: waiter) else { return }
+        if requests[requestID]?.waiters.isEmpty == true { requests[requestID]?.task.cancel() }
+        continuation.resume(returning: nil)
+    }
+
     func clear() throws {
         generation = UUID()
-        requests.values.forEach { $0.cancel() }
+        for request in requests.values {
+            request.task.cancel()
+            request.waiters.values.forEach { $0.resume(returning: nil) }
+        }
         requests.removeAll()
         memory.removeAllObjects()
         failedUntil.removeAllObjects()

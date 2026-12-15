@@ -3,6 +3,7 @@
 | 内容 | 入口 |
 | --- | --- |
 | 当前执行与正式范围 | [19×4 功能矩阵](PLAYBACK-FUNCTION-MATRIX.md)：容量/格式代表集、设备/真实网络、问题驱动项目、分段计时/重复及收尾；[早期目标与边界](PLAYBACK_VALIDATION_TARGETS.md) |
+| 界面与导航 | [界面一致性路径验收](UI-CONSISTENCY-MATRIX.md)：主子页、返回、动态字号、跨窗宽与低频功能归位 |
 | 设备观测 | [CLI 真机观测](CLI-DEVICE-OBSERVATION.md)、[竞品设备矩阵](COMPETITOR-DEVICE-MATRIX.md) |
 | 测试样本 | [固定样本索引](samples/README.md) |
 | 历次结果 | [按月结构化结果](results/README.md) |

@@ -29,187 +29,16 @@ struct TasksView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Picker("tasks.segment.title", selection: $segment) {
-                        ForEach(TaskSegment.allCases) { segment in
-                            Text(segment.titleKey).tag(segment)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+            VStack(spacing: 0) {
+                taskSegments
+                    .nastartPageContent()
+                    .padding(.top, AppTheme.inlineContentSpacing)
+                    .padding(.bottom, 6)
 
-                notificationPermissionSection
-
-                Section {
-                    switch segment {
-                    case .pending:
-                        if dataStore.tasks.isEmpty {
-                            TaskEmptyView(
-                                symbol: "checkmark.circle",
-                                titleKey: "tasks.empty.pending",
-                                descriptionKey: "tasks.empty.pending.description"
-                            )
-                        } else {
-                            let pending = sortedPendingTasks
-                            ForEach(pending) { task in
-                                NavigationLink {
-                                    TaskDetailView(task: task, isHistory: false)
-                                } label: {
-                                    TaskRow(task: task, authorization: dataStore.notificationAuthorization, isHistory: false)
-                                }
-                            }
-                            .onDelete { offsets in
-                                offsets.map { pending[$0] }.forEach { dataStore.deleteTask($0) }
-                            }
-                        }
-                    case .watching:
-                        NavigationLink {
-                            ReminderCreateView(defaultKind: .certificate)
-                        } label: {
-                            ReminderWatchRow(
-                                kind: .certificate,
-                                statusKey: certificateStatusKey,
-                                detail: certificateWatchDetail
-                            )
-                        }
-                        NavigationLink {
-                            ReminderCreateView(defaultKind: .domain)
-                        } label: {
-                            ReminderWatchRow(
-                                kind: .domain,
-                                statusKey: domainStatusKey,
-                                detail: domainWatchDetail
-                            )
-                        }
-                        if connectionStore.usesAgent {
-                            NavigationLink {
-                                ReminderCreateView(defaultKind: .service)
-                            } label: {
-                                ReminderWatchRow(
-                                    kind: .service,
-                                    titleKey: "tasks.watch.title.agent",
-                                    symbolName: "antenna.radiowaves.left.and.right",
-                                    statusKey: agentStatusKey,
-                                    detail: agentWatchDetail
-                                )
-                            }
-                        } else {
-                            NavigationLink {
-                                AgentSetupGuideView()
-                            } label: {
-                                ReminderWatchRow(
-                                    kind: .service,
-                                    titleKey: "tasks.watch.title.agent",
-                                    symbolName: "link.badge.plus",
-                                    statusKey: agentStatusKey,
-                                    detail: agentWatchDetail
-                                )
-                            }
-                        }
-                        if let ratio = dataStore.device.storageUsed {
-                            NavigationLink {
-                                ReminderCreateView(defaultKind: .subscription)
-                            } label: {
-                                ReminderWatchRow(
-                                    kind: .service,
-                                    titleKey: "tasks.watch.title.storage",
-                                    symbolName: "internaldrive",
-                                    statusKey: ratio >= 0.85 ? "tasks.watch.status.expiring" : "tasks.watch.status.healthy",
-                                    detail: "\(dataStore.device.name) 存储空间占用 \(Int((ratio * 100).rounded()))%"
-                                )
-                            }
-                        }
-                    case .history:
-                        if dataStore.completedTasks.isEmpty {
-                            TaskEmptyView(
-                                symbol: "archivebox",
-                                titleKey: "tasks.empty.history",
-                                descriptionKey: "tasks.empty.history.description"
-                            )
-                        } else {
-                            let history = sortedHistoryTasks
-                            ForEach(history) { task in
-                                NavigationLink {
-                                    TaskDetailView(task: task, isHistory: true)
-                                } label: {
-                                    TaskRow(task: task, authorization: dataStore.notificationAuthorization, isHistory: true)
-                                }
-                            }
-                            .onDelete { offsets in
-                                offsets.map { history[$0] }.forEach { dataStore.deleteTask($0) }
-                            }
-                        }
-                    }
-                } footer: {
-                    if segment == .watching {
-                        Text("自动监测证书到期、域名可达性、Agent 与存储阈值，同时支持手动创建与跨端同步。")
-                    }
-                }.nastartListSection()
-
-                if segment == .watching {
-                    Section {
-                        Button {
-                            guard !isRunningAutoCheck else { return }
-                            isRunningAutoCheck = true
-                            Task {
-                                defer { isRunningAutoCheck = false }
-                                await dataStore.runLiveAutoDetection(using: connectionStore)
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                NastartIconBadge(symbol: "arrow.clockwise")
-                                Text("立即运行自动检测")
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(AppTheme.primaryInk)
-                                Spacer()
-                                if isRunningAutoCheck {
-                                    ProgressView()
-                                } else if let lastCheck = dataStore.lastAutoDetectionAt {
-                                    Text(lastCheck, style: .time)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(AppTheme.secondaryInk)
-                                }
-                            }
-                        }
-                        .disabled(isRunningAutoCheck)
-                        .accessibilityIdentifier("tasks.watch.runAutoCheck")
-                        #if DEBUG
-                        Button {
-                            debugNotificationScheduledAt = dataStore.scheduleQuickDebugNotification(delaySeconds: 15)
-                                .nextReminderAt
-                        } label: {
-                            HStack(spacing: 12) {
-                                NastartIconBadge(symbol: "bell.badge")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: "Debug · 测试本地通知")
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(AppTheme.primaryInk)
-                                    Text(verbatim: "15 秒后送达")
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.secondaryInk)
-                                }
-                                Spacer()
-                                if let scheduledAt = debugNotificationScheduledAt {
-                                    Text(scheduledAt, style: .time)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(AppTheme.secondaryInk)
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("tasks.debug.scheduleQuickNotification")
-                        #endif
-                    }.nastartListSection()
-                }
+                taskList
             }
-            .listStyle(.insetGrouped)
-            .nastartCompactListSpacing()
-            .nastartReadableWidth()
-            .nastartPageTheme()
-            .navigationTitle("tab.tasks")
-            .navigationBarTitleDisplayMode(.inline)
+            .nastartPageTheme(continuousCanvas: true)
+            .nastartRootNavigationTitle("tab.tasks")
             .refreshable {
                 await dataStore.refreshNotificationAuthorization()
                 await dataStore.runLiveAutoDetection(using: connectionStore)
@@ -239,6 +68,256 @@ struct TasksView: View {
         }
     }
 
+    private var taskSegments: some View {
+        HStack(spacing: 4) {
+            ForEach(TaskSegment.allCases) { item in
+                let selected = segment == item
+                Button {
+                    segment = item
+                } label: {
+                    Text(item.titleKey)
+                        .font(.subheadline.weight(.regular))
+                        .foregroundStyle(selected ? AppTheme.primaryInk : DeviceInformationStyle.note)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .overlay(alignment: .bottom) {
+                            if selected {
+                                Capsule()
+                                    .fill(AppTheme.primaryInk)
+                                    .frame(width: 18, height: 2)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tasks.segment." + item.rawValue)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tasks.segments")
+    }
+
+    private var taskList: some View {
+        let subjects = monitoredSubjects
+        return List {
+            notificationPermissionSection
+
+            Section {
+                switch segment {
+                case .pending:
+                    if dataStore.tasks.isEmpty {
+                        TaskEmptyView(
+                            symbol: "checkmark.circle",
+                            titleKey: "tasks.empty.pending",
+                            descriptionKey: "tasks.empty.pending.description"
+                        )
+                    } else {
+                        let pending = sortedPendingTasks
+                        ForEach(pending) { task in
+                            NavigationLink {
+                                TaskDetailView(task: task, isHistory: false)
+                            } label: {
+                                TaskRow(task: task, subject: subjects[task.id], authorization: dataStore.notificationAuthorization, isHistory: false)
+                            }
+                            .accessibilityIdentifier("tasks.pending.item." + task.id.uuidString)
+                        }
+                        .onDelete { offsets in
+                            offsets.map { pending[$0] }.forEach { dataStore.deleteTask($0) }
+                        }
+                    }
+                case .watching:
+                    NavigationLink {
+                        TaskWatchDetailView(subject: .certificate(
+                            titleKey: "reminder.kind.certificate",
+                            symbolName: "lock.shield",
+                            statusKey: certificateStatusKey,
+                            detail: certificateWatchDetail,
+                            ruleSummary: "剩余 30 天内提示「即将到期」，7 天内或校验未通过标记为紧急待办。",
+                            defaultKind: .certificate
+                        ))
+                    } label: {
+                        ReminderWatchRow(
+                            kind: .certificate,
+                            statusKey: certificateStatusKey
+                        )
+                    }
+                    NavigationLink {
+                        TaskWatchDetailView(subject: .domain(
+                            titleKey: "reminder.kind.domain",
+                            symbolName: "globe",
+                            statusKey: domainStatusKey,
+                            detail: domainWatchDetail,
+                            ruleSummary: "自动探测主域名连通性，访问异常时进入「待处理」并合并受影响的远端服务告警。",
+                            defaultKind: .domain
+                        ))
+                    } label: {
+                        ReminderWatchRow(
+                            kind: .domain,
+                            statusKey: domainStatusKey
+                        )
+                    }
+                    NavigationLink {
+                        TaskWatchDetailView(subject: .agent(
+                            titleKey: "tasks.watch.title.agent",
+                            symbolName: connectionStore.usesAgent ? "antenna.radiowaves.left.and.right" : "link.badge.plus",
+                            statusKey: agentStatusKey,
+                            detail: agentWatchDetail,
+                            ruleSummary: "Agent 心跳超过有效期或连接中断时生成状态异常；每台 NAS 需单独完成配对。",
+                            showsAgentGuideLink: !connectionStore.usesAgent
+                        ))
+                    } label: {
+                        ReminderWatchRow(
+                            kind: .service,
+                            titleKey: "tasks.watch.title.agent",
+                            symbolName: connectionStore.usesAgent ? "antenna.radiowaves.left.and.right" : "link.badge.plus",
+                            statusKey: agentStatusKey
+                        )
+                    }
+                    if let ratio = dataStore.device.storageUsed {
+                        let percent = Int((ratio * 100).rounded())
+                        let storageStatus: LocalizedStringKey = ratio >= 0.85 ? "tasks.watch.status.expiring" : "tasks.watch.status.healthy"
+                        NavigationLink {
+                            TaskWatchDetailView(subject: .storage(
+                                titleKey: "tasks.watch.title.storage",
+                                symbolName: "internaldrive",
+                                statusKey: storageStatus,
+                                detail: "\(dataStore.device.name) 当前存储空间占用 \(percent)%",
+                                ruleSummary: "存储空间达到 85% 进入预警，达到 95% 升为紧急待办。",
+                                defaultKind: .subscription
+                            ))
+                        } label: {
+                            ReminderWatchRow(
+                                kind: .service,
+                                titleKey: "tasks.watch.title.storage",
+                                symbolName: "internaldrive",
+                                statusKey: storageStatus
+                            )
+                        }
+                    }
+                case .history:
+                    if dataStore.completedTasks.isEmpty {
+                        TaskEmptyView(
+                            symbol: "archivebox",
+                            titleKey: "tasks.empty.history",
+                            descriptionKey: "tasks.empty.history.description"
+                        )
+                    } else {
+                        let history = sortedHistoryTasks
+                        ForEach(history) { task in
+                            NavigationLink {
+                                TaskDetailView(task: task, isHistory: true, subject: subjects[task.id])
+                            } label: {
+                                TaskRow(task: task, subject: subjects[task.id], authorization: dataStore.notificationAuthorization, isHistory: true)
+                            }
+                            .accessibilityIdentifier("tasks.history.item." + task.id.uuidString)
+                        }
+                        .onDelete { offsets in
+                            offsets.map { history[$0] }.forEach { dataStore.deleteTask($0) }
+                        }
+                    }
+                }
+            }.nastartListSection()
+
+            if segment == .watching {
+                Section {
+                    Button {
+                        guard !isRunningAutoCheck else { return }
+                        isRunningAutoCheck = true
+                        Task {
+                            defer { isRunningAutoCheck = false }
+                            await dataStore.runLiveAutoDetection(using: connectionStore)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            NastartIconBadge(symbol: "arrow.clockwise", side: AppTheme.informationIconWidth)
+                            Text("立即运行自动检测")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(AppTheme.primaryInk)
+                            Spacer()
+                            if isRunningAutoCheck {
+                                ProgressView()
+                            } else if let lastCheck = dataStore.lastAutoDetectionAt {
+                                Text(lastCheck, style: .time)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
+                        }
+                    }
+                    .disabled(isRunningAutoCheck)
+                    .accessibilityIdentifier("tasks.watch.runAutoCheck")
+                    #if DEBUG
+                    Button {
+                        debugNotificationScheduledAt = dataStore.scheduleQuickDebugNotification(delaySeconds: 15)
+                            .nextReminderAt
+                    } label: {
+                        HStack(spacing: 12) {
+                            NastartIconBadge(symbol: "bell.badge", side: AppTheme.informationIconWidth)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: "Debug · 测试本地通知")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                Text(verbatim: "15 秒后送达")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
+                            Spacer()
+                            if let scheduledAt = debugNotificationScheduledAt {
+                                Text(scheduledAt, style: .time)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("tasks.debug.scheduleQuickNotification")
+                    #endif
+                    DisclosureGroup {
+                        Text("tasks.watch.auto_help.body")
+                            .font(.subheadline)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 4)
+                    } label: {
+                        NastartIconRowLabel("tasks.watch.auto_help", symbol: "info.circle")
+                    }
+                    .accessibilityIdentifier("tasks.watch.auto_help")
+                }.nastartListSection()
+            }
+        }
+        .nastartCompactListSpacing()
+        .nastartListTopMargin(0)
+        .nastartPageList()
+        .nastartStackedRoot()
+        .scrollContentBackground(.hidden)
+    }
+
+    private var monitoredSubjects: [UUID: TaskListSubject] {
+        // The auto-detection engine stamps these IDs from the original objects.
+        // User-entered titles and advice are never parsed to recover a target.
+        var subjects: [UUID: TaskListSubject] = [:]
+        func add(_ name: String?, prefix: String, event: TaskListSubject.Event) {
+            guard let name, !name.isEmpty else { return }
+            subjects[TaskAutoDetectionEngine.stableID(forAutoKey: prefix + name)] = .init(name: name, event: event)
+        }
+        for service in dataStore.services {
+            let id = TaskAutoDetectionEngine.stableID(forAutoKey: "service:" + service.launchpadVisibilityKey)
+            subjects[id] = .init(name: service.name, event: .service)
+        }
+        let domain = connectionStore.connectionEndpoints?.primaryDomain?.host
+        add(domain, prefix: "domain:", event: .domain)
+        add(connectionStore.agentConnection?.hostIdentity ?? dataStore.agentHealth?.hostIdentity,
+            prefix: "agent:", event: .agent)
+        add(dataStore.device.name, prefix: "storage:", event: .storage)
+        let certificateHost = dataStore.device.certificate?.subject
+            ?? (dataStore.device.name.isEmpty ? nil : dataStore.device.name)
+            ?? domain ?? connectionStore.dsmSession?.baseURL.host
+        add(certificateHost, prefix: "cert:", event: .certificate)
+        return subjects
+    }
+
     @ViewBuilder
     private var notificationPermissionSection: some View {
         if dataStore.notificationAuthorization == .denied {
@@ -253,10 +332,10 @@ struct TasksView: View {
                             .foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("系统通知权限已关闭")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.subheadline.weight(.regular))
                             Text("前往系统设置开启通知，以免错过证书到期与异常提醒。")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                         Spacer()
                         Image(systemName: "arrow.up.forward.app")
@@ -276,14 +355,14 @@ struct TasksView: View {
                             .foregroundStyle(AppTheme.accent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("开启系统提醒通知")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.subheadline.weight(.regular))
                             Text("允许 Nastart 在证书到期和监测异常时推送本机提醒。")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                         Spacer()
                         Text("开启")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption.weight(.regular))
                             .foregroundStyle(AppTheme.accent)
                     }
                 }
@@ -367,34 +446,41 @@ private struct ReminderWatchRow: View {
     var titleKey: LocalizedStringKey? = nil
     var symbolName: String? = nil
     let statusKey: LocalizedStringKey
-    let detail: String
 
     var body: some View {
         HStack(spacing: 12) {
-            NastartIconBadge(symbol: symbolName ?? kind.symbolName)
+            NastartIconBadge(symbol: symbolName ?? kind.symbolName, side: AppTheme.informationIconWidth)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(titleKey ?? kind.titleKey)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(AppTheme.primaryInk)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondaryInk)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    status.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    title
+                    status
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            Spacer(minLength: 8)
-
-            Text(statusKey)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(AppTheme.secondaryInk)
-                .multilineTextAlignment(.trailing)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .padding(.vertical, 3)
     }
+
+    private var title: some View {
+        Text(titleKey ?? kind.titleKey)
+            .font(.body)
+            .foregroundStyle(AppTheme.primaryInk)
+    }
+
+    private var status: some View {
+        Text(statusKey)
+            .font(.caption)
+            .foregroundStyle(DeviceInformationStyle.note)
+    }
+
 }
 
 private struct TaskEmptyView: View {
@@ -429,80 +515,135 @@ enum ReminderKind: String, CaseIterable, Identifiable {
     }
 }
 
+private struct TaskListSubject {
+    enum Event { case service, domain, agent, storage, certificate }
+
+    let name: String
+    let event: Event
+
+    func description(for task: TaskItem) -> Text {
+        switch event {
+        case .service: return Text("tasks.list.event.service")
+        case .domain: return Text("tasks.list.event.domain")
+        case .agent: return Text("tasks.list.event.agent")
+        case .storage:
+            return Text(task.isUrgent ? "tasks.list.event.storage_urgent" : "tasks.list.event.storage")
+        case .certificate:
+            if task.symbol == "lock.trianglebadge.exclamationmark" {
+                return Text("tasks.list.event.certificate_trust")
+            }
+            // Older cert records store the outcome in the original title.
+            return Text(LocalizedStringKey(task.title))
+        }
+    }
+}
+
 private struct TaskRow: View {
     let task: TaskItem
+    let subject: TaskListSubject?
     let authorization: TaskAuthorizationState
-    var isHistory: Bool = false
+    let isHistory: Bool
+    @ScaledMetric(relativeTo: .body) private var dotTop: CGFloat = 7
 
     private var lifecycleStatus: TaskReminderLifecycleStatus {
         TaskReminderPolicy.status(for: task.notificationCandidate, authorization: authorization)
     }
 
-    private var iconForeground: Color {
-        if isHistory { return AppTheme.secondaryInk }
-        switch lifecycleStatus {
-        case .expired: return AppTheme.statusDanger
-        case .leadWindowActive, .authorizationDenied: return AppTheme.statusWarning
-        default: return AppTheme.accent
+    private var dotColor: Color {
+        Self.dotColor(for: task, lifecycle: lifecycleStatus)
+    }
+
+    static func dotColor(for task: TaskItem, lifecycle: TaskReminderLifecycleStatus) -> Color {
+        switch TaskStatusDotTone.resolve(isUrgent: task.isUrgent, lifecycle: lifecycle) {
+        case .danger: return AppTheme.statusDanger
+        case .warning: return AppTheme.statusWarning
+        case .neutral: return .secondary
         }
     }
 
-    private var iconBackground: Color {
-        if isHistory { return Color.primary.opacity(0.06) }
-        return iconForeground.opacity(0.11)
+    private var stateKey: LocalizedStringKey? {
+        guard !isHistory else { return nil }
+        switch lifecycleStatus {
+        case .expired: return "tasks.watch.status.expired"
+        case .leadWindowActive: return "tasks.watch.status.expiring"
+        case .muted: return "tasks.list.muted"
+        case .authorizationDenied: return "tasks.list.notification_denied"
+        default: return task.isUrgent ? "tasks.list.priority" : nil
+        }
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            NastartIconBadge(symbol: task.symbol, foreground: iconForeground, background: iconBackground)
+        HStack(alignment: .top, spacing: 12) {
+            Circle().fill(dotColor)
+                .frame(width: 8, height: 8)
+                .padding(.top, dotTop)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(LocalizedStringKey(task.title))
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(AppTheme.primaryInk)
-                Text(LocalizedStringKey(task.subtitle))
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondaryInk)
+            if let stateKey {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        summary.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        status(stateKey).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        summary
+                        status(stateKey)
+                    }
+                }
+            } else {
+                summary
             }
-
-            Spacer(minLength: 8)
-
-            switch lifecycleStatus {
-            case .expired:
-                Text("tasks.watch.status.expired")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.statusDanger)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(AppTheme.statusDanger.opacity(0.11), in: Capsule())
-            case .leadWindowActive:
-                Text("tasks.watch.status.expiring")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.statusWarning)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(AppTheme.statusWarning.opacity(0.11), in: Capsule())
-            case .muted:
-                Image(systemName: "bell.slash")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondaryInk)
-                    .accessibilityLabel(Text("tasks.detail.mute"))
-            case .authorizationDenied:
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.statusWarning)
-            default:
-                EmptyView()
-            }
-
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(historyAccessibilityValue)
+    }
+
+    private var historyAccessibilityValue: Text {
+        guard isHistory else { return Text(verbatim: "") }
+        if let subject {
+            return subject.description(for: task)
+        }
+        if !task.subtitle.isEmpty {
+            return Text(LocalizedStringKey(task.subtitle))
+        }
+        return Text("tasks.segment.history")
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let subject {
+                Text(verbatim: subject.name)
+                    .font(.body)
+                if !isHistory {
+                    subject.description(for: task)
+                        .font(.subheadline)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }
+            } else {
+                Text(LocalizedStringKey(task.title))
+                    .font(.body)
+                if !isHistory && !task.subtitle.isEmpty {
+                    Text(LocalizedStringKey(task.subtitle))
+                        .font(.subheadline)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func status(_ key: LocalizedStringKey) -> some View {
+        Text(key).font(.footnote).foregroundStyle(DeviceInformationStyle.note)
     }
 }
 
 private struct TaskDetailView: View {
     let task: TaskItem
     let isHistory: Bool
+    var subject: TaskListSubject? = nil
     @EnvironmentObject private var dataStore: AppDataStore
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirmation = false
@@ -542,12 +683,22 @@ private struct TaskDetailView: View {
                         .font(.system(size: 42, weight: .regular))
                         .foregroundStyle(displayTask.requiresAttention ? .orange : .primary)
                     Text(LocalizedStringKey(displayTask.title))
-                        .font(.title2.weight(.bold))
+                        .font(.title2.weight(.regular))
+                    if isHistory, let subject {
+                        subject.description(for: displayTask)
+                            .font(.subheadline)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
                     Text(LocalizedStringKey(displayTask.subtitle))
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
                 .padding(.vertical, 8)
+                if isHistory, let archivedAt = displayTask.completedAt {
+                    let timestamp = archivedAt.formatted(date: .abbreviated, time: .shortened)
+                    Text("tasks.list.archived \(timestamp)")
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }
             }.nastartListSection()
 
             if !isHistory {
@@ -579,25 +730,25 @@ private struct TaskDetailView: View {
             }
 
             Section {
-                LabeledContent("通知状态") {
+                NastartIconValueRow("通知状态", symbol: "bell") {
                     Text(lifecycleLabel)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
-                LabeledContent("tasks.detail.created") {
+                NastartIconValueRow("tasks.detail.created", symbol: "calendar") {
                     Text(displayTask.createdAt, style: .date)
                 }
                 if let completedAt = displayTask.completedAt {
-                    LabeledContent("tasks.detail.completed") {
-                        Text(completedAt, style: .date)
+                    NastartIconValueRow("tasks.detail.completed", symbol: "checkmark.circle") {
+                        Text(completedAt.formatted(date: .abbreviated, time: .shortened))
                     }
                 } else {
                     if let targetDate = displayTask.targetDate {
-                        LabeledContent("tasks.detail.target") {
+                        NastartIconValueRow("tasks.detail.target", symbol: "calendar.badge.exclamationmark") {
                             Text(targetDate, style: .date)
                         }
                     }
                     if let nextReminderAt = displayTask.nextReminderAt {
-                        LabeledContent("tasks.detail.next") {
+                        NastartIconValueRow("tasks.detail.next", symbol: "clock") {
                             Text(ReminderDateSelectionHelper.formattedReminderTimestamp(nextReminderAt))
                         }
                     }
@@ -606,9 +757,12 @@ private struct TaskDetailView: View {
                 Text("tasks.detail.timeline")
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartListTopMargin()
+        .nastartPageList()
+        .nastartStackedRoot()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle("tasks.detail.title")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -624,12 +778,22 @@ struct ReminderCreateView: View {
     @State private var hasAppliedContextDefaults = false
     @State private var isDatePickerPresented = false
 
-    init(defaultKind: ReminderKind) {
+    private let monitoringDetail: String?
+
+    init(defaultKind: ReminderKind, monitoringDetail: String? = nil) {
         _kind = State(initialValue: defaultKind)
+        self.monitoringDetail = monitoringDetail
     }
 
     var body: some View {
         List {
+            if let monitoringDetail {
+                Section {
+                    Text(verbatim: monitoringDetail)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                }.nastartListSection()
+            }
+
             Section {
                 Picker("reminder.kind.title", selection: $kind) {
                     ForEach(ReminderKind.allCases) { kind in
@@ -727,9 +891,9 @@ struct ReminderCreateView: View {
                 .disabled(!canSave)
             }.nastartListSection()
         }
-        .listStyle(.insetGrouped)
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("reminder.create.title")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             applyContextDefaultsIfNeeded()
         }
@@ -1065,5 +1229,155 @@ private struct ReminderCalendarPopoverPicker: UIViewRepresentable {
                 self.parent.onDismiss()
             }
         }
+    }
+}
+
+enum TaskStatusDotTone: Equatable {
+    case danger, warning, neutral
+
+    static func resolve(isUrgent: Bool, lifecycle: TaskReminderLifecycleStatus) -> TaskStatusDotTone {
+        if isUrgent { return .danger }
+        switch lifecycle {
+        case .expired: return .danger
+        case .muted, .authorizationDenied: return .neutral
+        default: return .warning
+        }
+    }
+}
+
+private enum TaskWatchDetailSubject {
+    case certificate(titleKey: LocalizedStringKey, symbolName: String, statusKey: LocalizedStringKey, detail: String, ruleSummary: String, defaultKind: ReminderKind)
+    case domain(titleKey: LocalizedStringKey, symbolName: String, statusKey: LocalizedStringKey, detail: String, ruleSummary: String, defaultKind: ReminderKind)
+    case agent(titleKey: LocalizedStringKey, symbolName: String, statusKey: LocalizedStringKey, detail: String, ruleSummary: String, showsAgentGuideLink: Bool)
+    case storage(titleKey: LocalizedStringKey, symbolName: String, statusKey: LocalizedStringKey, detail: String, ruleSummary: String, defaultKind: ReminderKind)
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .certificate(let k, _, _, _, _, _),
+             .domain(let k, _, _, _, _, _),
+             .agent(let k, _, _, _, _, _),
+             .storage(let k, _, _, _, _, _):
+            return k
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .certificate(_, let s, _, _, _, _),
+             .domain(_, let s, _, _, _, _),
+             .agent(_, let s, _, _, _, _),
+             .storage(_, let s, _, _, _, _):
+            return s
+        }
+    }
+
+    var statusKey: LocalizedStringKey {
+        switch self {
+        case .certificate(_, _, let s, _, _, _),
+             .domain(_, _, let s, _, _, _),
+             .agent(_, _, let s, _, _, _),
+             .storage(_, _, let s, _, _, _):
+            return s
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .certificate(_, _, _, let d, _, _),
+             .domain(_, _, _, let d, _, _),
+             .agent(_, _, _, let d, _, _),
+             .storage(_, _, _, let d, _, _):
+            return d
+        }
+    }
+
+    var ruleSummary: String {
+        switch self {
+        case .certificate(_, _, _, _, let r, _),
+             .domain(_, _, _, _, let r, _),
+             .agent(_, _, _, _, let r, _),
+             .storage(_, _, _, _, let r, _):
+            return r
+        }
+    }
+
+    var reminderKind: ReminderKind {
+        switch self {
+        case .certificate(_, _, _, _, _, let kind),
+             .domain(_, _, _, _, _, let kind),
+             .storage(_, _, _, _, _, let kind):
+            return kind
+        case .agent:
+            return .service
+        }
+    }
+
+    var showsAgentGuideLink: Bool {
+        if case .agent(_, _, _, _, _, let shows) = self { return shows }
+        return false
+    }
+}
+
+private struct TaskWatchDetailView: View {
+    let subject: TaskWatchDetailSubject
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    NastartIconBadge(symbol: subject.symbolName, side: 38, iconSize: 18)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(subject.titleKey)
+                            .font(.headline)
+                        Text(subject.statusKey)
+                            .font(.subheadline)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("当前读取")
+                        .font(.caption)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                    Text(subject.detail)
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("监测规则")
+                        .font(.caption)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                    Text(subject.ruleSummary)
+                        .font(.subheadline)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+            }.nastartListSection()
+
+            Section {
+                if subject.showsAgentGuideLink {
+                    NavigationLink {
+                        AgentSetupGuideView()
+                    } label: {
+                        NastartIconRowLabel("前往配对 Agent", symbol: "link.badge.plus")
+                    }
+                    .accessibilityIdentifier("tasks.watch.openAgentGuide")
+                }
+                NavigationLink {
+                    ReminderCreateView(defaultKind: subject.reminderKind, monitoringDetail: subject.detail)
+                } label: {
+                    NastartIconRowLabel("创建自定义提醒", symbol: "bell.badge")
+                }
+                .accessibilityIdentifier("tasks.watch.createReminder")
+            }.nastartListSection()
+        }
+        .nastartInlineStackedPageList()
+        .navigationTitle(subject.titleKey)
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("tasks.watch.detail")
     }
 }

@@ -658,6 +658,70 @@ enum FileBrowserSort: String, CaseIterable, Identifiable {
     }
 }
 
+enum FileBrowserViewMode: String, CaseIterable, Identifiable {
+    case list
+    case grid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .list: return "列表"
+        case .grid: return "缩略图网格"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .grid: return "square.grid.2x2"
+        }
+    }
+
+    var toggled: FileBrowserViewMode {
+        self == .list ? .grid : .list
+    }
+}
+
+enum FileBrowserMediaFilter: String, CaseIterable, Identifiable {
+    case all
+    case media
+    case images
+    case videos
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "全部"
+        case .media: return "图片与视频"
+        case .images: return "仅图片"
+        case .videos: return "仅视频"
+        }
+    }
+
+    func includes(_ item: FileItem) -> Bool {
+        if item.isFolder {
+            return self == .all
+        }
+        switch self {
+        case .all:
+            return true
+        case .media:
+            return item.kind == .image || item.kind == .video
+        case .images:
+            return item.kind == .image
+        case .videos:
+            return item.kind == .video
+        }
+    }
+
+    static func filtered(_ items: [FileItem], filter: FileBrowserMediaFilter) -> [FileItem] {
+        guard filter != .all else { return items }
+        return items.filter { filter.includes($0) }
+    }
+}
+
 enum FileKind: String, Equatable, Codable {
     case folder
     case video

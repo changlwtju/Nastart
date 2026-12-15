@@ -424,6 +424,67 @@ final class PlexStore: ObservableObject {
         let subtitleTracks = route.subtitleStreams.enumerated().map { idx, stream in
             MediaPlaybackSourceTrack(id: stream.index ?? (idx + 1), name: stream.displayTitle ?? stream.language ?? stream.codec ?? "字幕 \(idx + 1)")
         }
+        let episodeNavigationLoader: (() async -> MediaPlaybackEpisodeNavigation?)? =
+            (item.type.lowercased() == "episode" ? item.grandparentRatingKey : nil).map { showKey in
+                { [weak self] in
+                    guard let self, self.sessionGeneration == generation,
+                          let rawEpisodes = try? await client.showEpisodes(session, showRatingKey: showKey),
+                          self.sessionGeneration == generation, !Task.isCancelled else {
+                        return nil
+                    }
+                let sorted = rawEpisodes.sorted { lhs, rhs in
+                    let left = (lhs.parentIndex ?? Int.max, lhs.index ?? Int.max, lhs.title)
+                    let right = (rhs.parentIndex ?? Int.max, rhs.index ?? Int.max, rhs.title)
+                    if left.0 != right.0 { return left.0 < right.0 }
+                    if left.1 != right.1 { return left.1 < right.1 }
+                    return left.2.localizedStandardCompare(right.2) == .orderedAscending
+                }
+                let currentIndex = sorted.firstIndex(where: { $0.ratingKey == item.ratingKey })
+                func stepLoader(at index: Int) -> (() async -> MediaPlaybackRequest?)? {
+                    guard sorted.indices.contains(index) else { return nil }
+                    let target = sorted[index]
+                    return { [weak self] in
+                        try? await self?.playback(item: target, fromBeginning: true)
+                    }
+                }
+                let episodeItems = sorted.map { candidate in
+                    let progress: Double? = {
+                        guard let dur = candidate.durationMs, dur > 0,
+                              let viewOffset = candidate.viewOffsetMs, viewOffset > 0 else { return nil }
+                        return min(max(Double(viewOffset) / Double(dur), 0), 1)
+                    }()
+                    let option = PlaybackEpisodeOption(
+                        id: candidate.ratingKey,
+                        seasonNumber: candidate.parentIndex,
+                        episodeNumber: candidate.index,
+                        title: candidate.title,
+                        durationSeconds: candidate.durationSeconds,
+                        progress: progress,
+                        isPlayed: (candidate.viewCount ?? 0) > 0 && progress == nil,
+                        isCurrent: candidate.ratingKey == item.ratingKey
+                    )
+                    return MediaPlaybackEpisodeItem(option: option) { [weak self] preferences in
+                        guard let self,
+                              let built = try? await self.playback(item: candidate, fromBeginning: false) else {
+                            return nil
+                        }
+                        return built.applyingEpisodePreferences(preferences)
+                    }
+                }
+                return MediaPlaybackEpisodeNavigation(
+                    seriesTitle: item.grandparentTitle,
+                    currentEpisodeID: item.ratingKey,
+                    introContext: session.username.flatMap { username in
+                        PlaybackIntroContext(source: .plex, endpoint: session.endpoint,
+                            account: username, serverID: session.serverID, seriesID: showKey,
+                            episodeID: item.ratingKey, season: item.parentIndex)
+                    },
+                    previous: currentIndex.flatMap { stepLoader(at: $0 - 1) },
+                    next: currentIndex.flatMap { stepLoader(at: $0 + 1) },
+                    episodes: episodeItems
+                )
+            }
+        }
         return MediaPlaybackRequest(
             url: proxyURL,
             title: item.title,
@@ -439,6 +500,8 @@ final class PlexStore: ObservableObject {
             sourceAudioTracks: audioTracks,
             sourceSubtitleTracks: subtitleTracks,
             playbackTraceID: trace,
+            episodeNavigationLoader: episodeNavigationLoader,
+            chapters: item.playbackChapters,
             localResumeKey: resumeKey(item: item, session: session)
         )
     }

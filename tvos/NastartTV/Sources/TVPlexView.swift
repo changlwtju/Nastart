@@ -5,7 +5,8 @@ import UIKit
 
 private struct TVPlexPlaybackSheet: Identifiable {
     let id = UUID()
-    let adapter: TVPlaybackSourceAdapter
+    let items: [TVVideoPlaybackQueueItem]
+    let startingIndex: Int
 }
 
 @MainActor
@@ -31,6 +32,19 @@ private final class TVPlexStore: ObservableObject {
         self.initialServer = initialServer
         self.endpoint = initialServer
     }
+
+    #if DEBUG
+    private var isOfflineMediaFixture = false
+
+    convenience init(offlineMediaFixture: Void) {
+        self.init()
+        isOfflineMediaFixture = true
+        session = PlexServerSession(endpoint: URL(string: "https://plex.invalid")!, serverID: "fixture",
+                                   serverName: "示例 Plex", token: "", clientIdentifier: "fixture")
+        continueWatching = [PlexMediaItem(ratingKey: "sample", key: "/library/metadata/sample",
+                                          type: "movie", title: "示例影片", summary: "离线合成影片")]
+    }
+    #endif
 
     deinit {
         pinTask?.cancel()
@@ -184,6 +198,9 @@ private final class TVPlexStore: ObservableObject {
     }
 
     func disconnect(clearAccount: Bool) {
+        #if DEBUG
+        guard !isOfflineMediaFixture else { return }
+        #endif
         cancelPINFlow()
         if let ep = session?.endpoint ?? initialServer {
             try? TVAccountVault.clearPlexServerSession(endpoint: ep)
@@ -272,8 +289,34 @@ private final class TVPlexStore: ObservableObject {
         return item.resumeSeconds
     }
 
-    func makePlayback(item: PlexMediaItem, fromBeginning: Bool, transcodeOnly: Bool) -> TVPlexPlaybackSheet? {
+    func makePlayback(
+        item: PlexMediaItem,
+        siblingItems: [PlexMediaItem] = [],
+        fromBeginning: Bool,
+        transcodeOnly: Bool
+    ) -> TVPlexPlaybackSheet? {
         guard let session, let activeClient else { return nil }
+        let playable = siblingItems.filter(\.isPlayableVideo)
+        if playable.count > 1, let startIndex = playable.firstIndex(where: { $0.ratingKey == item.ratingKey }) {
+            let queue = playable.map { entry in
+                let adapter = TVPlaybackSourceAdapter.plex(
+                    client: activeClient,
+                    session: session,
+                    item: entry,
+                    resume: entry.ratingKey == item.ratingKey ? !fromBeginning : true,
+                    transcodeOnly: transcodeOnly
+                )
+                return TVVideoPlaybackQueueItem(
+                    stableID: entry.ratingKey,
+                    title: entry.title,
+                    subtitle: entry.displaySubtitle,
+                    seasonNumber: entry.parentIndex,
+                    episodeNumber: entry.index,
+                    adapter: adapter
+                )
+            }
+            return TVPlexPlaybackSheet(items: queue, startingIndex: startIndex)
+        }
         let adapter = TVPlaybackSourceAdapter.plex(
             client: activeClient,
             session: session,
@@ -281,7 +324,13 @@ private final class TVPlexStore: ObservableObject {
             resume: !fromBeginning,
             transcodeOnly: transcodeOnly
         )
-        return TVPlexPlaybackSheet(adapter: adapter)
+        let queueItem = TVVideoPlaybackQueueItem(
+            stableID: item.ratingKey,
+            title: item.title,
+            subtitle: item.displaySubtitle,
+            adapter: adapter
+        )
+        return TVPlexPlaybackSheet(items: [queueItem], startingIndex: 0)
     }
 
     private func activate(session: PlexServerSession, client: PlexClient) async throws {
@@ -306,10 +355,17 @@ struct TVPlexEntry: View {
     @StateObject private var store: TVPlexStore
     @State private var serverInput = ""
     @State private var tokenInput = ""
+    @FocusState private var catalogFocus: String?
 
     init(initialServer: URL? = nil) {
         _store = StateObject(wrappedValue: TVPlexStore(initialServer: initialServer))
     }
+
+    #if DEBUG
+    init(offlineMediaFixture: Void) {
+        _store = StateObject(wrappedValue: TVPlexStore(offlineMediaFixture: ()))
+    }
+    #endif
 
     var body: some View {
         Group {
@@ -319,7 +375,8 @@ struct TVPlexEntry: View {
                 connectPage
             }
         }
-        .tvPageTheme()
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
         .task {
             if serverInput.isEmpty {
                 if let initial = store.initialServer {
@@ -363,7 +420,7 @@ struct TVPlexEntry: View {
                                     ProgressView()
                                     Text("等待授权确认中…")
                                         .font(TVType.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(TVTheme.note)
                                 }
                                 Button("取消等待", role: .cancel) {
                                     store.cancelPINFlow()
@@ -404,8 +461,7 @@ struct TVPlexEntry: View {
                         .accessibilityIdentifier("tv.plex.pin")
                     }
                 }
-                .padding(30)
-                .tvCardSurface(radius: TVLayout.radius)
+                .tvMediaGroup(card: true, inset: 30)
 
                 VStack(alignment: .leading, spacing: 18) {
                     Text("直接服务器令牌登录").font(TVType.section)
@@ -427,8 +483,7 @@ struct TVPlexEntry: View {
                     .buttonStyle(TVTileStyle())
                     .disabled(store.isLoading || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .padding(30)
-                .tvCardSurface(radius: TVLayout.radius)
+                .tvMediaGroup(card: true, inset: 30)
 
                 if let errorMessage = store.errorMessage {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
@@ -454,14 +509,18 @@ struct TVPlexEntry: View {
                     TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
                         Task { await store.refresh() }
                     }
+                    .focused($catalogFocus, equals: "refresh")
 
                     TVHeaderActionButton(title: "退出", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         store.disconnect(clearAccount: true)
                     }
+                    .focused($catalogFocus, equals: "disconnect")
                 }
+                .focusSection()
 
                 HStack(spacing: 16) {
                     TextField("搜索影片或剧集", text: $store.searchQuery)
+                        .focused($catalogFocus, equals: "search-field")
                         .submitLabel(.search)
                         .onSubmit { Task { await store.runSearch() } }
                     Button {
@@ -473,16 +532,18 @@ struct TVPlexEntry: View {
                             .padding(.vertical, 14)
                     }
                     .buttonStyle(TVTileStyle())
+                    .focused($catalogFocus, equals: "search")
                 }
+                .tvMediaGroup()
 
                 if !store.searchResults.isEmpty {
-                    Text("搜索结果（\(store.searchResults.count)）").font(TVType.section)
-                    TVPlexPosterRow(store: store, items: store.searchResults)
+                    TVPlexPosterRow(title: "搜索结果（\(store.searchResults.count)）", store: store,
+                                   items: store.searchResults, focus: $catalogFocus, prefix: "search-result.")
                 }
 
                 Text("媒体库").font(TVType.section)
                 if store.sections.isEmpty {
-                    Text("暂无视频媒体库").font(TVType.body).foregroundStyle(.secondary)
+                    Text("暂无视频媒体库").font(TVType.body).foregroundStyle(TVTheme.note)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 20)], spacing: 20) {
                         ForEach(store.sections) { section in
@@ -496,13 +557,15 @@ struct TVPlexEntry: View {
                                 )
                             }
                             .buttonStyle(TVTileStyle())
+                            .focused($catalogFocus, equals: "library." + section.id)
                         }
                     }
+                    .tvMediaGroup()
                 }
 
                 if !store.continueWatching.isEmpty {
-                    Text("继续观看").font(TVType.section)
-                    TVPlexPosterRow(store: store, items: store.continueWatching)
+                    TVPlexPosterRow(title: "继续观看", store: store, items: store.continueWatching,
+                                   focus: $catalogFocus, prefix: "resume.")
                 }
 
                 if let errorMessage = store.errorMessage {
@@ -513,6 +576,7 @@ struct TVPlexEntry: View {
             }
             .tvPageInsets()
         }
+        .tvReturnFocus($catalogFocus)
     }
 
     private func qrImage(for url: URL) -> UIImage? {
@@ -535,6 +599,7 @@ private struct TVPlexSectionView: View {
     @State private var hasMore = true
     @State private var isLoading = false
     @State private var errorText: String?
+    @FocusState private var focusedItem: String?
 
     var body: some View {
         ScrollView {
@@ -543,8 +608,10 @@ private struct TVPlexSectionView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 320), spacing: 24)], spacing: 24) {
                     ForEach(items) { item in
                         TVPlexItemLink(store: store, item: item)
+                            .focused($focusedItem, equals: item.id)
                     }
                 }
+                .tvMediaGroup()
                 if isLoading {
                     ProgressView("正在加载…")
                 } else if let errorText {
@@ -556,7 +623,9 @@ private struct TVPlexSectionView: View {
             }
             .tvPageInsets()
         }
-        .tvPageTheme()
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .tvReturnFocus($focusedItem)
         .task {
             if nextOffset == 0, hasMore {
                 await loadPage()
@@ -587,6 +656,7 @@ private struct TVPlexChildrenView: View {
     @State private var children: [PlexMediaItem] = []
     @State private var isLoading = true
     @State private var errorText: String?
+    @FocusState private var focusedItem: String?
 
     var body: some View {
         ScrollView {
@@ -597,16 +667,21 @@ private struct TVPlexChildrenView: View {
                 } else if let errorText {
                     Text(errorText).foregroundStyle(.orange)
                 } else {
+                    let playableChildren = children.filter(\.isPlayableVideo)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260, maximum: 340), spacing: 24)], spacing: 24) {
                         ForEach(children) { child in
-                            TVPlexItemLink(store: store, item: child)
+                            TVPlexItemLink(store: store, item: child, siblingItems: playableChildren)
+                                .focused($focusedItem, equals: child.id)
                         }
                     }
+                    .tvMediaGroup()
                 }
             }
             .tvPageInsets()
         }
-        .tvPageTheme()
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .tvReturnFocus($focusedItem)
         .task(id: parent.ratingKey) {
             isLoading = true
             errorText = nil
@@ -621,32 +696,42 @@ private struct TVPlexChildrenView: View {
 }
 
 private struct TVPlexPosterRow: View {
+    let title: String
     @ObservedObject var store: TVPlexStore
     let items: [PlexMediaItem]
+    let focus: FocusState<String?>.Binding
+    let prefix: String
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 22) {
-                ForEach(items) { item in
-                    TVPlexItemLink(store: store, item: item)
-                        .frame(width: 260)
+        VStack(alignment: .leading, spacing: 18) {
+            Text(title).font(TVType.section)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 22) {
+                    ForEach(items) { item in
+                        TVPlexItemLink(store: store, item: item)
+                            .focused(focus, equals: prefix + item.id)
+                            .accessibilityIdentifier("tv.plex." + prefix + item.id)
+                            .frame(width: 260)
+                    }
                 }
+                .padding(.vertical, 6)
             }
-            .padding(.vertical, 6)
         }
+        .tvMediaGroup()
     }
 }
 
 private struct TVPlexItemLink: View {
     @ObservedObject var store: TVPlexStore
     let item: PlexMediaItem
+    var siblingItems: [PlexMediaItem] = []
 
     var body: some View {
         NavigationLink {
             if item.isContainer {
                 TVPlexChildrenView(store: store, parent: item)
             } else {
-                TVPlexDetailView(store: store, item: item)
+                TVPlexDetailView(store: store, item: item, siblingItems: siblingItems)
             }
         } label: {
             VStack(alignment: .leading, spacing: 10) {
@@ -658,7 +743,7 @@ private struct TVPlexItemLink: View {
                 if let sub = item.displaySubtitle {
                     Text(sub)
                         .font(TVType.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(TVTheme.note)
                         .lineLimit(1)
                 }
             }
@@ -696,8 +781,12 @@ private struct TVPlexArtwork: View {
 private struct TVPlexDetailView: View {
     @ObservedObject var store: TVPlexStore
     let item: PlexMediaItem
+    var siblingItems: [PlexMediaItem] = []
     @State private var detail: PlexMediaItem?
     @State private var playback: TVPlexPlaybackSheet?
+
+    @FocusState private var focusedPlayback: String?
+    @State private var playbackOrigin = "tv.plex.play"
 
     private var current: PlexMediaItem { detail ?? item }
 
@@ -709,9 +798,7 @@ private struct TVPlexDetailView: View {
             ) {
                 TVPlexArtwork(store: store, path: current.art ?? current.thumb, isContainer: false)
             } logo: {
-                MediaEditorialTitleBlock(title: current.title, centered: false, hasLogo: false) {
-                    EmptyView()
-                }
+                MediaEditorialTitleBlock(title: current.title, centered: false)
             } content: {
                 VStack(alignment: .leading, spacing: 18) {
                     MediaEditorialSpecStrip(
@@ -719,38 +806,48 @@ private struct TVPlexDetailView: View {
                         pills: ["Plex"],
                         centered: false
                     )
-                    if let summary = MediaDetailSummary.normalized(current.summary) {
-                        MediaFrostedOverviewCard {
-                            MediaDetailSummary(summary, lines: 5)
-                        }
+                    MediaEditorialOverview(current.summary, lines: 5)
+                    if let media = current.media.first {
+                        MediaEditorialTechnicalDetails(video: media.videoCodec?.uppercased(),
+                            audio: media.audioCodec?.uppercased(),
+                            container: media.parts.first?.container ?? media.container,
+                            size: media.parts.first?.size)
                     }
 
                     HStack(spacing: 16) {
                         Button {
-                            playback = store.makePlayback(item: current, fromBeginning: false, transcodeOnly: false)
+                            playbackOrigin = "tv.plex.play"
+                            playback = store.makePlayback(item: current, siblingItems: siblingItems, fromBeginning: false, transcodeOnly: false)
                         } label: {
-                            Label(hasResume ? "继续播放" : "立即播放", systemImage: "play.fill")
+                            MediaCinemaPlayLabel(Text(hasResume ? "继续播放" : "立即播放"))
                         }
                         .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: TVTheme.accent))
+                        .focused($focusedPlayback, equals: "tv.plex.play")
+                        .accessibilityIdentifier("tv.plex.play")
 
                         if hasResume {
                             Button {
-                                playback = store.makePlayback(item: current, fromBeginning: true, transcodeOnly: false)
+                                playbackOrigin = "tv.plex.restart"
+                                playback = store.makePlayback(item: current, siblingItems: siblingItems, fromBeginning: true, transcodeOnly: false)
                             } label: {
                                 Image(systemName: PlaybackControlDesign.restartSymbol)
                             }
                             .buttonStyle(MediaCinemaCircleIconStyle())
                             .accessibilityLabel(Text("从头播放"))
+                            .focused($focusedPlayback, equals: "tv.plex.restart")
                         }
 
                         Button {
-                            playback = store.makePlayback(item: current, fromBeginning: false, transcodeOnly: true)
+                            playbackOrigin = "tv.plex.transcode"
+                            playback = store.makePlayback(item: current, siblingItems: siblingItems, fromBeginning: false, transcodeOnly: true)
                         } label: {
                             Image(systemName: "arrow.triangle.2.circlepath")
                         }
                         .buttonStyle(MediaCinemaCircleIconStyle())
                         .accessibilityLabel(Text("HLS 转码"))
+                        .focused($focusedPlayback, equals: "tv.plex.transcode")
                     }
+                    .tvMediaGroup()
                 }
             }
             .focusSection()
@@ -763,8 +860,11 @@ private struct TVPlexDetailView: View {
                 detail = full
             }
         }
-        .fullScreenCover(item: $playback) { sheet in
-            TVUnifiedPlaybackView(source: sheet.adapter) {
+        .fullScreenCover(item: $playback, onDismiss: {
+            focusedPlayback = playbackOrigin == "tv.plex.restart" && (store.resumeSeconds(for: current) ?? 0) <= 0
+                ? "tv.plex.play" : playbackOrigin
+        }) { sheet in
+            TVUnifiedPlaybackView(items: sheet.items, startingIndex: sheet.startingIndex) {
                 playback = nil
                 Task {
                     if let full = try? await store.detail(ratingKey: item.ratingKey) {

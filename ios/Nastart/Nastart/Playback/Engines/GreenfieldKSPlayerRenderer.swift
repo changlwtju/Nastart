@@ -85,6 +85,11 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         set { setFillsScreen(newValue) }
     }
     @Published var rate: Float = 1
+    var isVideoAirPlayHandoff = false
+    private var ksEndGeneration: Int?
+    private var ksReplayGeneration: Int?
+    private var seekCompletion: (generation: Int, completion: (Bool) -> Void)?
+    var pauseAction: (() -> Void)?
     var togglePlaybackAction: (() -> Void)?
     var seekPlayback: ((Double) -> Void)?
     var readPlaybackClock: (() -> Double)?
@@ -121,6 +126,7 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     var pipWillStart: (() -> Void)?
     var pipDidStart: (() -> Void)?
     var pipDidClose: (() -> Void)?
+    var stopPictureInPictureEngine: (() -> Void)?
     var pipRestore: ((@escaping (Bool) -> Void) -> Void)?
     var retainRendererForPictureInPicture: ((Bool) -> Void)?
     var pipRendererLifetime: AnyObject?
@@ -130,6 +136,7 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     @Published var pictureInPictureUnavailable = false
     @Published var isMuted = false
     @Published var isSeekable = false
+    @Published var chapters: [PlaybackChapter] = []
     @Published var audioTracks: [PlaybackUITrack] = []
     @Published var subtitleTracks: [PlaybackUITrack] = []
     @Published var selectedAudioTrackID: Int32 = -1
@@ -156,12 +163,19 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         case external(URL)
     }
     private var lastSubtitleSelection: SubtitleSelection?
+    private struct ImportedSelection {
+        let url: URL
+        let sourceTrackID: Int32
+        let sourceExternalURL: URL?
+    }
+    @Published private var importedSelection: ImportedSelection?
+    var importedSubtitleURL: URL? { importedSelection?.url }
     var automaticallySelectsEmbeddedSubtitles = false
 
     func discoverEmbeddedSubtitle(tracks: [PlaybackDefaultSubtitlePolicy.Track],
                                   readySubtitleIDs: Set<Int>,
                                   preferredLanguages: [String] = Locale.preferredLanguages) {
-        guard automaticallySelectsEmbeddedSubtitles, isReady, lastSubtitleSelection == nil,
+        guard automaticallySelectsEmbeddedSubtitles, isReady, lastSubtitleSelection == nil, importedSelection == nil,
               let id = PlaybackDefaultSubtitlePolicy.select(tracks: tracks, serverDefault: nil,
                   preferredLanguages: preferredLanguages),
               readySubtitleIDs.contains(id), let trackID = Int32(exactly: id),
@@ -212,6 +226,16 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             return transform(buffer, seconds, context)
         }
     }
+    func ownsSystemPiPPlayback(planID: UUID) -> Bool {
+        renderingPlanID == planID && (isPictureInPictureActive || isPictureInPictureStarting)
+    }
+
+    func applySystemPiPPlayback(_ playing: Bool) {
+        guard isPlaying != playing else { return }
+        isPlaying = playing
+        didTogglePlayback()
+    }
+
     private var pausedAt: TimeInterval?
     /// Native PiP commands bypass the full-screen toggle and can stop clock ticks.
     /// Record their actual engine result without changing the user's playback state.
@@ -286,12 +310,17 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     /// Recovery timers and pending seek completions belong to one plan only.
     func beginSession(initialPosition: Double = 0, initialExternalSubtitleURL: URL? = nil,
                       renderingPlanID: UUID? = nil) {
+        isVideoAirPlayHandoff = false
+        ksEndGeneration = nil
+        ksReplayGeneration = nil
+        seekCompletion = nil
         self.renderingPlanID = renderingPlanID
         subtitleVideoSize = .zero
         initialResumePosition = initialPosition.isFinite ? max(initialPosition, 0) : 0
         didObserveResumeTimeline = false
         isTransportBuffering = false
         lastSubtitleSelection = initialExternalSubtitleURL.map(SubtitleSelection.external)
+        importedSelection = nil
         sourceRuntimeStreamIndexes = nil
         originalStreamIndexesKnown = false
         automaticallySelectsEmbeddedSubtitles = false
@@ -334,8 +363,18 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             if let actualSeconds = bufferWarmupStartSeconds {
                 updateClock(actualSeconds)
             }
+            seekAt = nil
         }
         event("seek_engine_completed", metrics: ["completed": String(completed), "targetSeconds": String(seekTarget)])
+        if let callback = seekCompletion, callback.generation == seekGeneration {
+            seekCompletion = nil
+            // Let the native seek callback restore the paused renderer before
+            // an explicit replay or AirPlay return can resume it.
+            Task { @MainActor [weak self] in
+                guard self?.seekGeneration == callback.generation else { return }
+                callback.completion(completed)
+            }
+        }
     }
     /// Paused KS seeks acknowledge demuxing before submitting their preview.
     /// Keep requested text hidden until that target reaches the output API.
@@ -362,7 +401,15 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             || (seekCompleted && abs(actualSeconds - seekTarget) < 2) {
             didObserveResumeTimeline = true
         }
-        currentSeconds = seconds
+        // Throttle published SwiftUI clock invalidation to ~2 Hz while playing so
+        // continuous 10 Hz KSPlayer polling does not starve AX / WDA quiescence.
+        let shouldPublishClock = !isPlaying
+            || seekAt != nil
+            || abs(seconds - currentSeconds) >= 0.45
+            || Int(seconds) != Int(currentSeconds)
+        if shouldPublishClock {
+            currentSeconds = seconds
+        }
         observeClock(seconds)
     }
     func observeClock(_ seconds: Double) {
@@ -411,10 +458,68 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     func toggleMute() { isMuted.toggle(); muteAction?(isMuted); record("mute", value: String(isMuted)) }
     func seek(to position: Double) { seekSeconds(position * durationSeconds) }
     func seek(toAbsoluteSeconds seconds: Double) -> Bool {
+        submitAbsoluteSeek(seconds, completion: nil)
+    }
+
+    func acceptKSEnd() -> Bool {
+        guard pendingSeekPosition == nil, ksEndGeneration != seekGeneration else { return false }
+        ksEndGeneration = seekGeneration
+        if ksReplayGeneration == seekGeneration {
+            ksReplayGeneration = nil
+            isPlaying = false
+            isTransportBuffering = false
+            event("ks_replay_ended_before_frame", metrics: ["seekGeneration": String(seekGeneration)])
+            return false
+        }
+        return true
+    }
+
+    var isKSAtEnd: Bool { ksEndGeneration == seekGeneration }
+    var isKSReplaySeeking: Bool { ksReplayGeneration == seekGeneration && pendingSeekPosition != nil }
+
+    @discardableResult
+    func restartKSFromBeginning(play: @escaping (Int) -> Void) -> Bool {
+        guard pendingSeekPosition == nil, isReady, isSeekable, seekPlayback != nil,
+              PlaybackSeekState.target(absolute: 0, duration: durationSeconds) != nil else { return false }
+        let generation = seekGeneration + 1
+        ksReplayGeneration = generation
+        event("ks_replay_requested", metrics: ["seekGeneration": String(generation),
+                                               "fromSeconds": String(preciseCurrentSeconds),
+                                               "targetSeconds": "0"])
+        seekSeconds(0) { [weak self] completed in
+            guard let self, ksReplayGeneration == generation else { return }
+            event("ks_replay_seek_completed", metrics: ["seekGeneration": String(generation),
+                                                        "completed": String(completed),
+                                                        "engineSeconds": String(preciseCurrentSeconds)])
+            if completed {
+                play(generation)
+            } else {
+                ksReplayGeneration = nil
+                ksEndGeneration = generation
+            }
+        }
+        return true
+    }
+
+    func recordKSReplayOutput(generation: Int, pts: Double, path: String) {
+        guard seekGeneration == generation, ksReplayGeneration == generation, pts.isFinite else { return }
+        ksReplayGeneration = nil
+        event("ks_replay_first_frame_output", metrics: [
+            "seekGeneration": String(generation), "framePTSSeconds": String(pts),
+            "engineSeconds": String(preciseCurrentSeconds), "outputPath": path,
+            "evidence": "rendererOutputNotPhysicalPresentation"
+        ])
+    }
+
+    func restoreAirPlayPosition(_ seconds: Double, completion: @escaping (Bool) -> Void) {
+        if !submitAbsoluteSeek(seconds, completion: completion) { completion(false) }
+    }
+
+    private func submitAbsoluteSeek(_ seconds: Double, completion: ((Bool) -> Void)?) -> Bool {
         guard isReady, isSeekable, seekPlayback != nil, seconds.isFinite,
               PlaybackSeekState.target(absolute: seconds, duration: durationSeconds) != nil,
               canSeekAbsolute?(seconds) != false else { return false }
-        seekSeconds(seconds); return true
+        seekSeconds(seconds, completion: completion); return true
     }
     func jump(by seconds: Int) {
         guard let target = seekState.target(relative: Double(seconds), clock: readPlaybackClock?() ?? .nan,
@@ -428,20 +533,35 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     }
     func selectSubtitle(_ track: PlaybackUITrack) { selectSourceSubtitle(track.id, externalURL: nil) }
     func selectSourceSubtitle(_ id: Int32?, externalURL: URL?) {
+        let replacesImport = importedSelection != nil
+        if replacesImport { importedSelection = nil }
         // The shared overlay owns sidecar text. Selecting an audio track must
         // not re-enable the matching embedded subtitle underneath it.
         if let externalURL, externalSubtitleAction != nil {
             let selection = SubtitleSelection.external(externalURL)
-            guard lastSubtitleSelection != selection else { return }
+            guard replacesImport || lastSubtitleSelection != selection else { return }
             externalSubtitleAction?(externalURL)
             lastSubtitleSelection = selection
             selectedSubtitleTrackID = -1
+            if let current = sourceRuntimeTracks {
+                sourceRuntimeTracks = (current.audio, current.subtitle, false)
+            }
+            if let currentIndexes = sourceRuntimeStreamIndexes {
+                sourceRuntimeStreamIndexes = (currentIndexes.audio, nil)
+            }
         } else {
             guard let subtitleAction else { return }
             let selection = SubtitleSelection.embedded(id ?? -1)
-            guard lastSubtitleSelection != selection else { return }
+            guard replacesImport || lastSubtitleSelection != selection else { return }
             subtitleAction(id ?? -1)
             lastSubtitleSelection = selection
+            let disabled = id == nil || (id ?? -1) < 0
+            if let current = sourceRuntimeTracks {
+                sourceRuntimeTracks = (current.audio, disabled ? nil : current.subtitle, disabled)
+            }
+            if let currentIndexes = sourceRuntimeStreamIndexes {
+                sourceRuntimeStreamIndexes = (currentIndexes.audio, disabled ? nil : id.map(Int.init))
+            }
         }
     }
     func selectExternalSubtitle(_ url: URL?) -> Bool {
@@ -449,22 +569,48 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         selectSourceSubtitle(nil, externalURL: url)
         return true
     }
+    @discardableResult
+    func selectImportedSubtitle(_ url: URL) -> Bool {
+        guard isReady, let externalSubtitleAction, url.isFileURL else { return false }
+        guard importedSubtitleURL != url else { return true }
+        importedSelection = ImportedSelection(url: url,
+            sourceTrackID: importedSelection?.sourceTrackID ?? selectedSubtitleTrackID,
+            sourceExternalURL: activeExternalSubtitleURL)
+        externalSubtitleAction(url)
+        return true
+    }
+    func pauseForSleepTimer() {
+        ksReplayGeneration = nil
+        pauseWithoutReplay()
+    }
+    func pauseWithoutReplay() {
+        // At EOF KS still wants playback but is no longer playing. Toggling
+        // here would take the explicit replay path and seek back to zero.
+        if let pauseAction {
+            pauseAction()
+            isPlaying = false
+        } else if wantsPlayback {
+            togglePlayback()
+        }
+    }
     func pauseForExternalHandoff() { if wantsPlayback { togglePlayback() } }
     func runtimeState(orientationMode: PlayerOrientationMode) -> MediaPlaybackRuntimeState {
-        MediaPlaybackRuntimeState(normalizedPosition: position, positionSeconds: currentSeconds,
+        let subtitleID = importedSelection?.sourceTrackID ?? selectedSubtitleTrackID
+        return MediaPlaybackRuntimeState(normalizedPosition: position, positionSeconds: currentSeconds,
             playbackRate: rate, audioTrackOrdinal: sourceRuntimeTracks.map { $0.audio } ?? audioTracks.firstIndex { $0.id == selectedAudioTrackID },
-            subtitleTrackOrdinal: sourceRuntimeTracks.map { $0.subtitle } ?? subtitleTracks.filter { $0.id >= 0 }.firstIndex { $0.id == selectedSubtitleTrackID },
+            subtitleTrackOrdinal: sourceRuntimeTracks.map { $0.subtitle } ?? subtitleTracks.filter { $0.id >= 0 }.firstIndex { $0.id == subtitleID },
             subtitlesDisabled: activeExternalSubtitleURL == nil
-                && (sourceRuntimeTracks?.disabled ?? (selectedSubtitleTrackID < 0)),
+                && (sourceRuntimeTracks?.disabled ?? (subtitleID < 0)),
             subtitleSelectionKnown: isReady && (!automaticallySelectsEmbeddedSubtitles || lastSubtitleSelection != nil),
             orientationMode: orientationMode,
             sourceAudioStreamIndex: sourceRuntimeStreamIndexes?.audio
                 ?? (originalStreamIndexesKnown && selectedAudioTrackID >= 0 ? Int(selectedAudioTrackID) : nil),
             sourceSubtitleStreamIndex: sourceRuntimeStreamIndexes?.subtitle
-                ?? (originalStreamIndexesKnown && selectedSubtitleTrackID >= 0 ? Int(selectedSubtitleTrackID) : nil),
+                ?? (originalStreamIndexesKnown && subtitleID >= 0 ? Int(subtitleID) : nil),
             activeExternalSubtitleURL: activeExternalSubtitleURL)
     }
     private var activeExternalSubtitleURL: URL? {
+        if let importedSelection { return importedSelection.sourceExternalURL }
         if case let .external(url) = lastSubtitleSelection { return url }
         return pipExternalSubtitle.isEnabled ? pipInitialExternalSubtitleURL : nil
     }
@@ -488,9 +634,10 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         return true
     }
 
-    func seekSeconds(_ seconds: Double) {
+    func seekSeconds(_ seconds: Double, completion: ((Bool) -> Void)? = nil) {
         guard isReady, isSeekable, let seekPlayback,
               let request = seekState.begin(absolute: seconds, duration: durationSeconds) else { return }
+        seekCompletion = completion.map { (seekGeneration, $0) }
         let target = request.target
         onTimelineDiscontinuity?()
         seekAt = ProcessInfo.processInfo.systemUptime; seekTarget = target; seekCompleted = false
@@ -500,7 +647,10 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         currentSeconds = target
         let dispatchedAt = ProcessInfo.processInfo.systemUptime
         seekPlayback(target)
-        event("seek_dispatched", metrics: ["mainThreadSubmissionMs": String((ProcessInfo.processInfo.systemUptime - dispatchedAt) * 1000)])
+        event("seek_dispatched", metrics: [
+            "seekGeneration": String(request.generation), "seekTargetSeconds": String(target),
+            "mainThreadSubmissionMs": String((ProcessInfo.processInfo.systemUptime - dispatchedAt) * 1000)
+        ])
         record("seekRequested", value: String(format: "%.3f", target))
     }
 
@@ -509,7 +659,15 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     }
 
     func disconnect() {
+        isVideoAirPlayHandoff = false
+        ksEndGeneration = nil
+        ksReplayGeneration = nil
+        seekCompletion = nil
         renderingPlanID = nil
+        pipDelegate.invalidate()
+        pictureInPictureStartCompleted()
+        stopPictureInPictureEngine = nil
+        isPictureInPictureActive = false
         retainRendererForPictureInPicture?(false)
         retainRendererForPictureInPicture = nil
         pipRendererLifetime = nil
@@ -520,6 +678,7 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         bufferWarmupStartSeconds = nil
         seekCompleted = false
         canSeekAbsolute = nil
+        pauseAction = nil
         togglePlaybackAction = nil
         seekPlayback = nil
         readPlaybackClock = nil
@@ -530,7 +689,12 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         updateRate = nil
         muteAction = nil; audioAction = nil; subtitleAction = nil
         externalSubtitleAction = nil; pictureInPictureAction = nil
+        if importedSelection != nil {
+            importedSelection = nil
+            pipExternalSubtitle.setURL(nil)
+        }
         isReady = false; isSeekable = false
+        chapters = []
         didObserveResumeTimeline = false
         isPlaying = false
         isTransportBuffering = false
@@ -675,6 +839,7 @@ struct GreenfieldKSPlayerRenderer: View {
     let plan: PlaybackPlan
     @Environment(\.playbackSubtitleBottomInset) private var subtitleBottomInset
     @ObservedObject var controls: GreenfieldPlaybackControls
+    let isCurrent: () -> Bool
     let onUnsupported: () -> Void
     let onStateChanged: (String) -> Void
     let onPlaybackTime: (TimeInterval, TimeInterval) -> Void
@@ -688,7 +853,7 @@ struct GreenfieldKSPlayerRenderer: View {
     @State private var steadyStateBufferGeneration: Int?
     @State private var reportedStartupTiming = false
 
-    init(plan: PlaybackPlan, controls: GreenfieldPlaybackControls,
+    init(plan: PlaybackPlan, controls: GreenfieldPlaybackControls, isCurrent: @escaping () -> Bool,
          onUnsupported: @escaping () -> Void, onStateChanged: @escaping (String) -> Void,
          onPlaybackTime: @escaping (TimeInterval, TimeInterval) -> Void,
          onFinished: @escaping (String?, GreenfieldKSPlayerRuntimeSnapshot?) -> Void,
@@ -696,6 +861,7 @@ struct GreenfieldKSPlayerRenderer: View {
          preparedCoordinator: KSVideoPlayer.Coordinator? = nil) {
         self.plan = plan
         self.controls = controls
+        self.isCurrent = isCurrent
         self.onUnsupported = onUnsupported
         self.onStateChanged = onStateChanged
         self.onPlaybackTime = onPlaybackTime
@@ -713,6 +879,7 @@ struct GreenfieldKSPlayerRenderer: View {
                 options: Self.makeOptions(plan: plan, controls: controls, coordinator: coordinator)
             )
             .onStateChanged { layer, state in
+                guard isCurrent() else { return }
                 controls.isReady = layer.player.isReadyToPlay
                 syncTracks(layer)
                 // The layer dispatches this callback from state.willSet;
@@ -722,6 +889,7 @@ struct GreenfieldKSPlayerRenderer: View {
                 onStateChanged(state.description)
             }
             .onPlay { currentTime, totalTime in
+                guard isCurrent() else { return }
                 if currentTime.isFinite, currentTime >= 0 {
                     controls.updateClock(currentTime)
                     if !reportedStartupTiming, currentTime > plan.timeline.startTime + 0.05,
@@ -781,9 +949,11 @@ struct GreenfieldKSPlayerRenderer: View {
                 onPlaybackTime(currentTime, totalTime)
             }
             .onFinish { layer, error in
+                guard isCurrent(), error != nil || controls.acceptKSEnd() else { return }
                 onFinished(error.map(Self.describe), Self.snapshot(layer))
             }
             .onBufferChanged { bufferedCount, consumeTime in
+                guard isCurrent() else { return }
                 onBufferChanged(bufferedCount, consumeTime)
             }
             .overlay(alignment: .bottom) {
@@ -796,8 +966,10 @@ struct GreenfieldKSPlayerRenderer: View {
                 }
             }
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
             .ignoresSafeArea()
             .onAppear {
+                guard isCurrent() else { return }
                 Self.configureDefaultEngine()
                 if !didConnectControls {
                     connectControls()
@@ -845,16 +1017,42 @@ struct GreenfieldKSPlayerRenderer: View {
         } else {
             Color.black
                 .ignoresSafeArea()
-                .onAppear(perform: onUnsupported)
+                .onAppear {
+                    if isCurrent() { onUnsupported() }
+                }
         }
     }
 
     private func connectControls() {
+        controls.stopPictureInPictureEngine = { [weak coordinator, weak controls] in
+            guard let coordinator else { return }
+            controls?.disconnect()
+            coordinator.resetPlayer()
+        }
         controls.retainRendererForPictureInPicture = { [weak coordinator, weak controls] retained in
             coordinator?.retainsPlayerForPictureInPicture = retained
             controls?.pipRendererLifetime = retained ? coordinator : nil
         }
         controls.beginSession(initialPosition: plan.timeline.startTime, renderingPlanID: plan.id)
+        if !plan.tracks.sourceAudioTracks.isEmpty || !plan.tracks.sourceSubtitleTracks.isEmpty {
+            let audioID = plan.tracks.selectedSourceAudioTrackID
+            let subtitleID = plan.tracks.selectedSourceSubtitleTrackID
+            let subtitleDisabled = subtitleID == nil
+                && controls.pipInitialExternalSubtitleURL == nil
+                && plan.subtitles.mode == .disabled
+            controls.sourceRuntimeStreamIndexes = (
+                audioID.flatMap(Int.init),
+                subtitleDisabled ? nil : subtitleID.flatMap(Int.init)
+            )
+            controls.sourceRuntimeTracks = (
+                plan.tracks.sourceAudioTracks.firstIndex { $0.id == audioID },
+                plan.tracks.sourceSubtitleTracks.firstIndex { $0.id == subtitleID },
+                subtitleDisabled
+            )
+        } else {
+            controls.sourceRuntimeTracks = nil
+            controls.sourceRuntimeStreamIndexes = nil
+        }
         controls.automaticallySelectsEmbeddedSubtitles = plan.primaryRoute.playMethod == .directPlay
             && plan.subtitles.mode == .embedded
             && plan.tracks.selectedSourceSubtitleTrackID == nil
@@ -867,15 +1065,32 @@ struct GreenfieldKSPlayerRenderer: View {
         coordinator.videoContentMode = controls.pictureMode.ksContentMode
         coordinator.subtitleModel.subtitleDelay = controls.subtitleDelaySeconds
         controls.pipExternalSubtitle.setDelay(controls.subtitleDelaySeconds)
+        controls.pauseAction = { [weak coordinator] in coordinator?.playerLayer?.pause() }
         controls.togglePlaybackAction = { [weak coordinator, weak controls] in
             guard let layer = coordinator?.playerLayer, let controls else { return }
+            if controls.isKSReplaySeeking { return }
             if layer.wantsPlayback && layer.player.isPlaying {
                 layer.pause()
-            } else if controls.durationSeconds > 1,
-                      controls.currentSeconds >= controls.durationSeconds - 0.5,
-                      controls.isSeekable {
-                layer.play()
-                controls.seekPlayback?(0)
+            } else if controls.isKSAtEnd || layer.state == .playedToTheEnd ||
+                        (controls.durationSeconds > 1 && controls.currentSeconds >= controls.durationSeconds - 0.5 && controls.isSeekable) {
+                // Retire EOF's play intent before seeking. In the ordinary
+                // EOF case KSPlayerLayer.play() can itself submit a seek.
+                layer.pause()
+                controls.isPlaying = false
+                let native = layer.player
+                controls.restartKSFromBeginning(play: { [weak layer, weak controls, weak native] generation in
+                    guard let layer, let controls, let native, layer.player === native else { return }
+                    layer.options.onReplayVideoOutput = { [weak controls] pts, path in
+                        Task { @MainActor [weak controls] in
+                            controls?.recordKSReplayOutput(generation: generation, pts: pts, path: path)
+                        }
+                    }
+                    layer.play()
+                    controls.isPlaying = native.isPlaying
+                    controls.didTogglePlayback()
+                    controls.record("play")
+                })
+                return
             } else {
                 layer.play()
             }
@@ -911,6 +1126,7 @@ struct GreenfieldKSPlayerRenderer: View {
         controls.seekPlayback = { [weak coordinator, weak controls] seconds in
             guard let layer = coordinator?.playerLayer, let controls else { return }
             let native = layer.player, generation = controls.seekGeneration
+            layer.options.onReplayVideoOutput = nil
             coordinator?.subtitleModel.beginSeek()
             for case let track as FFmpegAssetTrack in layer.player.tracks(mediaType: .subtitle) {
                 track.invalidatePausedImageSubtitle()
@@ -1046,8 +1262,7 @@ struct GreenfieldKSPlayerRenderer: View {
                 controls?.pictureInPictureUnavailable = true
                 controls?.event("pip_unavailable"); return
             }
-            controls?.pipDelegate.controls = controls
-            pip.delegate = controls?.pipDelegate
+            if let controls { controls.pipDelegate.bind(pip, to: controls) }
             pip.startPictureInPicture()
             controls?.record("pictureInPictureRequested")
         }
@@ -1060,10 +1275,8 @@ struct GreenfieldKSPlayerRenderer: View {
 
         // Automatic Home-to-PiP must use the same lifecycle delegate as the
         // button. The engine can replace its controller with the display layer.
-        if layer.player.isReadyToPlay, let pip = layer.player.pipController,
-           pip.delegate !== controls.pipDelegate {
-            controls.pipDelegate.controls = controls
-            pip.delegate = controls.pipDelegate
+        if layer.player.isReadyToPlay, let pip = layer.player.pipController {
+            controls.pipDelegate.bind(pip, to: controls)
         }
         if layer.player.isReadyToPlay, controls.audioAction != nil, !appliedInitialTracks {
             appliedInitialTracks = true
@@ -1113,6 +1326,18 @@ struct GreenfieldKSPlayerRenderer: View {
             }
         }
         controls.updateTimelineMetadata(duration: nil, seekable: layer.player.seekable)
+        if layer.player.isReadyToPlay {
+            let durationHint = plan.timeline.duration ?? (controls.durationSeconds > 0 ? controls.durationSeconds : nil)
+            let normalizedChapters = PlaybackChapterCatalogPolicy.normalize(
+                layer.player.chapters.map {
+                    PlaybackChapter(title: $0.title, startSeconds: $0.start, endSeconds: $0.end)
+                },
+                totalDuration: durationHint
+            )
+            if controls.chapters != normalizedChapters {
+                controls.chapters = normalizedChapters
+            }
+        }
         // FFmpegAssetTrack.trackID is AVStream.index. AVFoundation track IDs
         // are not the same source identity and must not be mapped this way.
         controls.originalStreamIndexesKnown = plan.primaryRoute.playMethod == .directPlay
@@ -1155,8 +1380,17 @@ struct GreenfieldKSPlayerRenderer: View {
         let observePlayback = controls.pictureInPicturePlaybackObserver(for: plan.id) { [weak controls] metrics in
             controls?.event("pip_system_playback_changed", metrics: metrics)
         }
-        options.pictureInPicturePlaybackChanged = { requested, actual, seconds, uptime in
-            Task { @MainActor in observePlayback(requested, actual, seconds, uptime) }
+        options.pictureInPicturePlaybackChanged = { [weak controls, weak coordinator] requested, actual, seconds, uptime in
+            let update: @MainActor () -> Void = { [weak controls, weak coordinator] in
+                guard let controls, controls.ownsSystemPiPPlayback(planID: plan.id),
+                      let layer = coordinator?.playerLayer else { return }
+                let playing = layer.player.isPlaying
+                layer.synchronizePictureInPicturePlayback(playing)
+                controls.applySystemPiPPlayback(playing)
+                observePlayback(requested, actual, seconds, uptime)
+            }
+            if Thread.isMainThread { MainActor.assumeIsolated { update() } }
+            else { Task { @MainActor in update() } }
         }
         var lastPiPSubtitleReport = -Double.infinity
         options.pictureInPictureFrameTransformWithContext = controls.pictureInPictureFrameTransform(for: plan.id) {

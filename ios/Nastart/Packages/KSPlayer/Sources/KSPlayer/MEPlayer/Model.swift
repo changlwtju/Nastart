@@ -43,7 +43,7 @@ protocol MEPlayerDelegate: AnyObject {
     func sourceDidChange(loadingState: LoadingState)
     func sourceDidOpened()
     func sourceDidFailed(error: NSError?)
-    func sourceDidFinished()
+    func sourceDidFinished(generation: UInt64)
     func sourceDidChange(oldBitRate: Int64, newBitrate: Int64)
 }
 
@@ -206,6 +206,11 @@ extension Timebase {
 }
 
 final class Packet: ObjectQueueItem {
+    var audioSwitchSeekID: UUID?
+    #if DEBUG
+    var seekDiagnosticID: String?
+    var seekDiagnosticGeneration: Int?
+    #endif
     var duration: Int64 = 0
     var timestamp: Int64 = 0
     var position: Int64 = 0
@@ -255,6 +260,8 @@ final class SubtitleFrame: MEFrame {
 }
 
 public final class AudioFrame: MEFrame {
+    var decodedTrackID: Int32?
+    var audioSwitchSeekID: UUID?
     public let dataSize: Int
     public let audioFormat: AVAudioFormat
     public internal(set) var timebase = Timebase.defaultValue
@@ -431,6 +438,7 @@ public final class AudioFrame: MEFrame {
 }
 
 public final class VideoVTBFrame: MEFrame {
+    var audioSwitchSeekID: UUID?
     public var timebase = Timebase.defaultValue
     // 交叉视频的duration会不准，直接减半了
     public var duration: Int64 = 0

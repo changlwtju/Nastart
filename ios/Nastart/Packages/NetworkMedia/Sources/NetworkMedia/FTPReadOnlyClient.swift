@@ -4,7 +4,8 @@ import Network
 public enum FTPReadError: Error, LocalizedError, Equatable {
   case invalidInput, unsupportedMode, unsupportedServer, invalidReply, limit, unreachable
   case unexpected(Int)
-  case tlsUnverified, peerUnavailable, invalidPassive, deadline, closed
+  case tlsUnverified, peerUnavailable, invalidPassive, dataConnectionUnavailable, deadline, closed
+  case directoryMalformed, directoryAmbiguous, fileMissing
   case sourceChanged, metadataUnavailable, outsideRoot, staleEntry, unsupportedResource
   public var errorDescription: String? {
     switch self {
@@ -13,16 +14,21 @@ public enum FTPReadError: Error, LocalizedError, Equatable {
     case .unsupportedServer: return networkL("服务器未声明所需的 UTF-8、MLST 和标准目录能力，暂无法建立此媒体库。")
     case .tlsUnverified: return networkL("FTPS 证书未通过校验，请核对连接域名及证书。")
     case .unexpected(530): return networkL("FTP 服务器未接受本次登录，请检查账号及 FTP 服务权限。")
+    case .unexpected(425), .unexpected(426), .invalidPassive, .dataConnectionUnavailable:
+      return networkL("FTP 被动数据连接未完成，请检查服务端被动端口及当前网络。")
     case .unexpected(550): return networkL("FTP 目录或文件不可读取，请核对路径和读取权限。")
     case .unexpected(let code): return networkL("FTP 服务器拒绝本次操作（响应 \(code)）。")
     case .unreachable: return networkL("无法连接 FTP 服务，请确认服务已开启，并核对地址、端口和所选协议。")
     case .deadline: return networkL("FTP 连接或读取超时。")
     case .outsideRoot, .staleEntry: return networkL("文件不属于本次连接或所选目录，请重新读取目录。")
     case .sourceChanged: return networkL("FTP 文件资料已变化，本次读取未保存。")
+    case .directoryMalformed: return networkL("FTP 返回的目录资料格式无效，请检查服务器的 MLSD 支持。")
+    case .directoryAmbiguous: return networkL("FTP 返回了重复的目录条目，请检查服务器的目录列表。")
+    case .fileMissing: return networkL("FTP 文件已找不到，请刷新此媒体库。")
     case .metadataUnavailable: return networkL("FTP 文件缺少可核对的大小或修改时间，暂无法读取资料。")
     case .unsupportedResource: return networkL("此读取入口仅支持已列出的 NFO 或已有图片。")
     case .limit: return networkL("FTP 目录或资料超过读取上限，请选择更小的文件夹。")
-    case .invalidReply, .peerUnavailable, .invalidPassive, .closed: return networkL("FTP 连接或目录读取未完成。")
+    case .invalidReply, .peerUnavailable, .closed: return networkL("FTP 连接或目录读取未完成。")
     }
   }
 }
@@ -272,7 +278,7 @@ enum FTPFeatureReply {
         .split(separator: " ", maxSplits: 1)
       guard parts.count == 2, parts[0] == "mlst" else { continue }
       let facts = Set(parts[1].split(separator: ";").map(String.init))
-      return ["type*", "size*", "modify*", "unique*"].allSatisfy(facts.contains)
+      return ["type*", "size*", "modify*"].allSatisfy(facts.contains)
     }
     return false
   }

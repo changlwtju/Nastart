@@ -1,6 +1,21 @@
 import XCTest
 @testable import NetworkMedia
 
+final class ArtworkTraceRecorder: @unchecked Sendable {
+    struct Event: Equatable {
+        let id: String, role: String, stage: String, result: String
+    }
+    private let lock = NSLock()
+    private var recorded: [Event] = []
+    var events: [Event] { lock.withLock { recorded } }
+
+    var sink: LocalArtworkTrace.Sink {
+        { [self] id, role, stage, result in
+            lock.withLock { recorded.append(Event(id: id, role: role, stage: stage, result: result)) }
+        }
+    }
+}
+
 final class LocalArtworkTests: XCTestCase {
     func entry(_ path: String, size: Int64? = nil, directory: Bool = false) throws -> RemoteMediaEntry {
         RemoteMediaEntry(path: try DAVPath(path), isDirectory: directory, size: size, modified: "2026", etag: "\"v1\"")
@@ -13,6 +28,25 @@ final class LocalArtworkTests: XCTestCase {
         XCTAssertEqual(selected.candidate(video: video)?.path, poster.path)
         XCTAssertNil(LocalArtworkSelection(siblings: [video, poster]).backdropCandidate(video: video))
         XCTAssertEqual(LocalArtworkSelection(siblings: [video, generic]).backdropCandidate(video: video)?.path, generic.path)
+    }
+
+    func testListingDiagnosticsDistinguishNoImageFromUnmatchedForBothRoles() throws {
+        let video = try entry("M/中文 100%.mkv")
+        let poster = try entry("M/中文 100%-poster.png")
+        let unrelated = try entry("M/unrelated.png")
+        let library = UUID()
+        let trace = ArtworkTraceRecorder()
+        let cases = [([video], "no-supported-image", "no-supported-image"),
+                     ([video, unrelated], "images-present-unmatched", "images-present-unmatched"),
+                     ([video, poster], "matched|asset-" + LocalArtworkTrace.identity(library: library, path: poster.path), "images-present-unmatched")]
+        for (siblings, _, _) in cases {
+            let selection = LocalArtworkSelection(siblings: siblings)
+            selection.traceMatch(selection.candidate(video: video), library: library, item: video.path, role: "poster", trace: trace.sink)
+            selection.traceMatch(selection.backdropCandidate(video: video), library: library, item: video.path, role: "backdrop", trace: trace.sink)
+        }
+        XCTAssertEqual(trace.events.map(\.result), cases.flatMap { [$0.1, $0.2] })
+        XCTAssertEqual(trace.events.map(\.role), ["poster", "backdrop", "poster", "backdrop", "poster", "backdrop"])
+        XCTAssertTrue(trace.events.allSatisfy { $0.stage == "listing-match" && $0.id.count == 16 })
     }
     func testDetailBackdropDoesNotBorrowGenericImageAcrossMoviesOrEpisodes() throws {
         let a = try entry("M/A.mkv"), b = try entry("M/B.mkv"), image = try entry("M/fanart.jpg")
@@ -31,6 +65,9 @@ final class LocalArtworkTests: XCTestCase {
         }
     }
     func testTinyMediaManagerPosterNamesAndPriority() throws {
+        XCTAssertEqual(LocalArtworkReference.maximumBytes, 8 * 1024 * 1024)
+        let highResPoster = try entry("Movies/big.mkv"), fiveMB = try entry("Movies/poster.jpg", size: 5 * 1024 * 1024)
+        XCTAssertEqual(LocalArtworkSelection(siblings: [highResPoster, fiveMB]).candidate(video: highResPoster)?.path, fiveMB.path)
         let video = try entry("Movies/中文 100%.mkv"), exact = try entry("Movies/中文 100%-poster.jpg"), generic = try entry("Movies/poster.png")
         XCTAssertEqual(LocalArtworkSelection(siblings: [video, exact, generic]).candidate(video: video)?.path, exact.path)
         for name in ["poster.jpg", "movie.jpeg", "folder.png", "cover.jpg", "中文 100%.png", "中文 100%.poster.jpg"] {
@@ -45,6 +82,20 @@ final class LocalArtworkTests: XCTestCase {
         XCTAssertNil(selection.candidate(video: b))
         let episode = try entry("M/Show.S01E01.mkv")
         XCTAssertNil(LocalArtworkSelection(siblings: [episode, generic]).candidate(video: episode))
+    }
+    func testDisplayTitleFallbackCannotBorrowAnotherVideosExactArtwork() throws {
+        let release = try entry("M/双城.故事.2024.mkv")
+        var other = try entry("M/双城 故事.mkv")
+        other.metadata = .init(title: "不同的影片", kind: .movie, origin: .nfo)
+        let poster = try entry("M/双城 故事-poster.png")
+        let backdrop = try entry("M/双城 故事-fanart.png")
+        let unique = LocalArtworkSelection(siblings: [release, poster, backdrop])
+        XCTAssertEqual(unique.candidate(video: release)?.path, poster.path)
+        XCTAssertEqual(unique.backdropCandidate(video: release)?.path, backdrop.path)
+        let ambiguous = LocalArtworkSelection(siblings: [release, other, poster, backdrop])
+        XCTAssertNil(ambiguous.candidate(video: release))
+        XCTAssertNil(ambiguous.backdropCandidate(video: release))
+        XCTAssertEqual(ambiguous.candidate(video: other)?.path, poster.path)
     }
     func testTMMEpisodeThumbUsesExactStemAndDoesNotBorrowSeriesOrMovieImages() throws {
         let episode = try entry("M/Show.S01E01.mkv"), thumb = try entry("M/Show.S01E01-thumb.jpg")

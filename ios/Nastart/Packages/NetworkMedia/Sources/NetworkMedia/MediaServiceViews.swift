@@ -78,11 +78,18 @@ struct NetworkMediaServicesSection: View {
     @State private var reloadID = UUID()
     @State private var loadingInventory = false
     @State private var forceInventory = false
+    #if os(tvOS)
+    @FocusState private var focusedProduct: MediaServiceProduct?
+    #endif
     private var effective: NetworkMediaServicesContext { resolved ?? context }
     var body: some View {
         NetworkContentSection(title: "媒体服务") {
             #if os(tvOS)
-            HStack(alignment: .top, spacing: 24) { productRows(music: false); productRows(music: true) }
+            HStack(alignment: .top, spacing: 24) {
+                productRows(music: false).focusSection()
+                productRows(music: true).focusSection()
+            }
+            .defaultFocus($focusedProduct, .jellyfin)
             #else
             productRows(music: false)
             productRows(music: true)
@@ -121,6 +128,9 @@ struct NetworkMediaServicesSection: View {
                     NetworkActionLabel(title: product.title, symbol: product.isMusic ? "music.note" : "play.rectangle.fill",
                         subtitle: productSummary(product, candidates: candidates))
                 }.accessibilityIdentifier("network.service.product." + product.rawValue)
+                #if os(tvOS)
+                .focused($focusedProduct, equals: product)
+                #endif
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -223,7 +233,9 @@ private struct NetworkMediaServiceDetail: View {
             }
             NetworkContentSection(title: "进入媒体库") {
                 if let endpoint = value.nativeEndpoint(for: candidate), let destination = context.nativeDestination(candidate.id, endpoint.url) {
-                    NavigationLink { destination } label: { Text(candidate.hasSavedLogin ? "使用已有登录进入媒体库" : "连接此媒体库") }
+                    NavigationLink { destination } label: {
+                        Text(candidate.savedLoginEndpoints.contains(endpoint) ? "使用已有登录进入媒体库" : "连接此媒体库")
+                    }
                         .accessibilityIdentifier("network.service.open")
                     Text("进入后验证此服务的登录状态；不会使用 NAS 密码代替媒体服务授权。")
                         .font(NetworkType.caption).foregroundStyle(.secondary)

@@ -1,5 +1,355 @@
 import AVFoundation
 import Foundation
+#if os(iOS)
+import CryptoKit
+import NetworkMedia
+import OSLog
+
+enum AudioStationPlaybackDiagnostics {
+    #if DEBUG
+    private static let logger = Logger(subsystem: "com.nastart.audio", category: "AudioStationPlayback")
+    private static let salt = UUID().uuidString
+    #endif
+
+    static func isSameOrigin(_ first: URL, _ second: URL) -> Bool {
+        guard let scheme = first.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              scheme == second.scheme?.lowercased(), let host = first.host?.lowercased(),
+              host == second.host?.lowercased(), first.user == nil, first.password == nil else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        return (first.port ?? defaultPort) == (second.port ?? defaultPort)
+    }
+
+    static func record(_ stage: String, endpoint: URL, result: String, track: UUID? = nil) {
+        #if DEBUG
+        let scheme = endpoint.scheme?.lowercased() ?? "unknown"
+        let port = endpoint.port ?? (scheme == "https" ? 443 : 80)
+        let bytes = Data("\(salt)|\(scheme)|\(endpoint.host?.lowercased() ?? "")|\(port)".utf8)
+        let origin = SHA256.hash(data: bytes).prefix(8).map { String(format: "%02x", $0) }.joined()
+        logger.notice("stage=\(stage, privacy: .public) transport=\(scheme, privacy: .public) origin=\(origin, privacy: .public) track=\(track?.uuidString ?? "—", privacy: .public) result=\(result, privacy: .public)")
+        #endif
+    }
+
+    static func recordBookmark(endpoint: URL, key: String?, result: String, track: UUID? = nil) {
+        #if DEBUG
+        let tag = key.map {
+            SHA256.hash(data: Data((salt + $0).utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        } ?? "none"
+        record("audio-station-bookmark", endpoint: endpoint, result: "bookmark=\(tag) \(result)", track: track)
+        #endif
+    }
+
+    static func confirmsBookmark(clock: Double, target: Double) -> Bool {
+        clock > 0 && target > 0 && abs(clock - target) <= min(3, target / 4)
+    }
+
+    static func permitsStoredCertificate(endpoint: URL, explicit: Bool, dsmSession: DSMSession?) -> Bool {
+        explicit || ServiceCertificatePolicy.allowsBypass(for: endpoint, session: dsmSession)
+    }
+
+    static func recordContext(_ stage: String, endpoint: URL, explicit: Bool, applied: DSMSession?,
+                              reference: DSMSession?) {
+        #if DEBUG
+        let appliedPolicy = permitsStoredCertificate(endpoint: endpoint, explicit: explicit, dsmSession: applied)
+        let referencePolicy = permitsStoredCertificate(endpoint: endpoint, explicit: explicit, dsmSession: reference)
+        record(stage, endpoint: endpoint,
+            result: "dsm-context=\(applied != nil) explicit=\(explicit) pin-policy=\(appliedPolicy) reference-context=\(reference != nil) reference-pin-policy=\(referencePolicy)")
+        if let reference {
+            record(stage + "-dsm-reference", endpoint: reference.baseURL,
+                result: "same-origin=\(isSameOrigin(endpoint, reference.baseURL))")
+        }
+        #endif
+    }
+
+    static func lyricsContentType(_ mime: String?) -> String {
+        switch mime?.lowercased() {
+        case "application/json": return "application/json"
+        case "text/plain": return "text/plain"
+        case "text/html": return "text/html"
+        case "application/octet-stream": return "application/octet-stream"
+        case nil: return "none"
+        default: return "other"
+        }
+    }
+
+    static func result(for error: Error) -> String {
+        guard let urlError = error as? URLError else { return error is CancellationError ? "cancelled" : "request-failed" }
+        switch urlError.code {
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired: return "tls-\(urlError.code.rawValue)"
+        case .cancelled: return "cancelled"
+        default: return "url-\(urlError.code.rawValue)"
+        }
+    }
+}
+
+enum AudioStationRouteStatus: String, Sendable {
+    case kept
+    case reselected
+    case failed
+}
+
+enum AudioStationRouteReason: String, Sendable {
+    case alreadyExternal = "already-external"
+    case localWiFiKept = "local-wifi-kept"
+    case cellularExternalFallback = "cellular-external-fallback"
+    case externalSessionFallback = "external-session-fallback"
+    case noExternalEndpointOnCellular = "no-external-endpoint-on-cellular"
+    case noCandidate = "no-candidate"
+    case offlineFixture = "offline-fixture"
+}
+
+struct AudioStationRouteResolution: Equatable, Sendable {
+    let targetURL: URL?
+    let status: AudioStationRouteStatus
+    let reason: AudioStationRouteReason
+    let fromPrivate: Bool
+    let toPrivate: Bool
+}
+
+enum AudioStationEndpointResolver {
+    /// Evaluates the runtime Audio Station endpoint without mutating stored endpoints
+    /// or relaxing TLS verification, distinguishing kept, reselected, and failed outcomes.
+    static func evaluate(
+        preferredEndpoint: URL?,
+        activeSessionURL: URL? = nil,
+        dsmSession: DSMSession?,
+        networkKind: PlaybackConnectionKind
+    ) -> AudioStationRouteResolution {
+        let externalCandidates: [URL] = [
+            dsmSession?.endpoints.primaryDomain,
+            dsmSession?.endpoints.publicAddress,
+            dsmSession?.baseURL
+        ]
+        .compactMap { $0 }
+        .filter { !NetworkHostClassifier.isPrivate($0.host) }
+
+        let candidate = preferredEndpoint ?? activeSessionURL ?? dsmSession?.baseURL
+        let offLocalLANOnExternalDSM = dsmSession.map {
+            !NetworkHostClassifier.isPrivate($0.baseURL.host) && $0.endpoints.lanAddress == nil
+        } ?? false
+
+        guard let candidate else {
+            if networkKind == .cellular, let external = externalCandidates.first {
+                return AudioStationRouteResolution(
+                    targetURL: external,
+                    status: .reselected,
+                    reason: .cellularExternalFallback,
+                    fromPrivate: false,
+                    toPrivate: false
+                )
+            }
+            if let fallback = dsmSession?.baseURL ?? externalCandidates.first {
+                let isPrivate = NetworkHostClassifier.isPrivate(fallback.host)
+                return AudioStationRouteResolution(
+                    targetURL: fallback,
+                    status: networkKind == .cellular && isPrivate ? .failed : .kept,
+                    reason: networkKind == .cellular && isPrivate ? .noExternalEndpointOnCellular : .localWiFiKept,
+                    fromPrivate: isPrivate,
+                    toPrivate: isPrivate
+                )
+            }
+            return AudioStationRouteResolution(
+                targetURL: nil,
+                status: .failed,
+                reason: .noCandidate,
+                fromPrivate: false,
+                toPrivate: false
+            )
+        }
+
+        let candidatePrivate = NetworkHostClassifier.isPrivate(candidate.host)
+        if !candidatePrivate {
+            return AudioStationRouteResolution(
+                targetURL: candidate,
+                status: .kept,
+                reason: .alreadyExternal,
+                fromPrivate: false,
+                toPrivate: false
+            )
+        }
+
+        if networkKind == .cellular || offLocalLANOnExternalDSM {
+            if let external = externalCandidates.first {
+                return AudioStationRouteResolution(
+                    targetURL: external,
+                    status: .reselected,
+                    reason: networkKind == .cellular ? .cellularExternalFallback : .externalSessionFallback,
+                    fromPrivate: true,
+                    toPrivate: false
+                )
+            }
+            if networkKind == .cellular {
+                return AudioStationRouteResolution(
+                    targetURL: nil,
+                    status: .failed,
+                    reason: .noExternalEndpointOnCellular,
+                    fromPrivate: true,
+                    toPrivate: true
+                )
+            }
+        }
+
+        return AudioStationRouteResolution(
+            targetURL: candidate,
+            status: .kept,
+            reason: .localWiFiKept,
+            fromPrivate: true,
+            toPrivate: true
+        )
+    }
+
+    /// Resolves the runtime Audio Station endpoint without mutating stored endpoints
+    /// or relaxing TLS verification. On cellular (or once DSM has pruned its LAN route
+    /// off Wi-Fi), private LAN endpoints cannot route and must reselect the saved external domain.
+    static func resolveTarget(
+        preferredEndpoint: URL?,
+        activeSessionURL: URL? = nil,
+        dsmSession: DSMSession?,
+        networkKind: PlaybackConnectionKind
+    ) -> URL? {
+        evaluate(
+            preferredEndpoint: preferredEndpoint,
+            activeSessionURL: activeSessionURL,
+            dsmSession: dsmSession,
+            networkKind: networkKind
+        ).targetURL
+    }
+}
+
+enum AudioStreamSpecTelemetry {
+    static func networkLabel(for kind: PlaybackConnectionKind) -> String {
+        switch kind {
+        case .unknown: return "unknown"
+        case .offline: return "offline"
+        case .wifi: return "wifi"
+        case .cellular: return "cellular"
+        case .wired: return "wired"
+        case .other: return "other"
+        }
+    }
+
+    static func requestedDetails(
+        for request: MediaPlaybackRequest,
+        networkKind: PlaybackConnectionKind,
+        cacheMs: Int? = nil
+    ) -> [String: String] {
+        let delivery = request.audioStationMetadata?.delivery
+        let deliveryName: String = switch delivery {
+        case .directPassthrough: "directPassthrough"
+        case .transcodeMP3: "transcodeMP3"
+        case .transcodeWAV: "transcodeWAV"
+        case nil: "direct"
+        }
+        let policyBitrateKbps = delivery == .transcodeMP3 ? "320" : "-"
+        var details: [String: String] = [
+            "requestedExtension": request.fileExtensionHint.isEmpty ? "-" : request.fileExtensionHint,
+            "requestedDelivery": deliveryName,
+            "requestedPolicyBitrateKbps": policyBitrateKbps,
+            "network": networkLabel(for: networkKind),
+            "routePrivate": request.isPrivateNetworkRoute.map { $0 ? "yes" : "no" } ?? "unknown",
+            "target": DiagnosticLogStore.redactedURL(request.networkOriginURL)
+        ]
+        if let cacheMs {
+            details["cacheMs"] = "\(cacheMs)"
+        }
+        return details
+    }
+
+    static func decodedDetails(from snapshot: AudioDecodedTrackSnapshot?) -> [String: String] {
+        let sampleRateText = snapshot?.sampleRateHz.flatMap { $0 > 0 ? "\($0)" : nil } ?? "unknown"
+        let channelsText = snapshot?.channels.flatMap { $0 > 0 ? "\($0)" : nil } ?? "unknown"
+        let bitrateValue = snapshot?.bitrateBps.flatMap { $0 > 0 ? $0 : nil }
+        return [
+            "decodedCodec": snapshot?.formattedCodec ?? "unknown",
+            "decodedSampleRateHz": sampleRateText,
+            "decodedChannels": channelsText,
+            "decodedBitrateBps": bitrateValue.map(String.init) ?? "unknown",
+            "bitrateSource": bitrateValue == nil ? "unavailableInDecoder" : "decoderTrack"
+        ]
+    }
+}
+
+/// The same observer records the catalog's existing redirect behavior and the player's scoped side requests.
+final class AudioStationSideRequestDelegate: NSObject, URLSessionTaskDelegate {
+    let origin: URL
+    let trust: FilePreviewTrustDelegate
+    let stage: String
+    let track: UUID?
+    let sessionID = UUID()
+    private let restrictRedirects: Bool
+
+    init(origin: URL, allowsSelfSignedCertificates: Bool, stage: String, track: UUID? = nil,
+         restrictRedirects: Bool = true) {
+        self.origin = origin
+        self.stage = stage
+        self.track = track
+        self.restrictRedirects = restrictRedirects
+        let reqID = track.map { String($0.uuidString.prefix(8)) }
+        trust = FilePreviewTrustDelegate(
+            trustedHost: origin.host,
+            allowsSelfSignedCertificates: allowsSelfSignedCertificates,
+            stage: "audioSide:\(stage)",
+            requestID: reqID,
+            targetURL: origin
+        )
+    }
+
+    func permitsRedirect(to url: URL?) -> Bool {
+        guard restrictRedirects else { return true }
+        return url.map { AudioStationPlaybackDiagnostics.isSameOrigin($0, origin) } ?? false
+    }
+
+    func record(_ result: String, endpoint: URL? = nil) {
+        AudioStationPlaybackDiagnostics.record(stage, endpoint: endpoint ?? origin,
+            result: "session=\(sessionID.uuidString) \(result)", track: track)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        trust.urlSession(session, didReceive: challenge) { disposition, credential in
+            if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+                let decision: String
+                switch disposition {
+                case .useCredential: decision = "stored-certificate"
+                case .performDefaultHandling: decision = "system"
+                case .cancelAuthenticationChallenge: decision = "rejected"
+                default: decision = "other"
+                }
+                var authority = URLComponents()
+                authority.scheme = "https"
+                authority.host = challenge.protectionSpace.host
+                authority.port = challenge.protectionSpace.port > 0 ? challenge.protectionSpace.port : nil
+                self.record("event=tls-decision result=\(decision)", endpoint: authority.url)
+            }
+            completionHandler(disposition, credential)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let allowed = permitsRedirect(to: request.url)
+        record("event=redirect-source task=\(task.taskIdentifier) http=\(response.statusCode)",
+               endpoint: response.url)
+        record("event=redirect-target task=\(task.taskIdentifier) allowed=\(allowed)", endpoint: request.url)
+        completionHandler(allowed ? request : nil)
+    }
+
+    #if DEBUG
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        AudioStationArtwork.recordTransportMetrics(task: task, metrics: metrics)
+    }
+    #endif
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let status = (task.response as? HTTPURLResponse)?.statusCode
+        let events = [status.map { "http-\($0)" }, error.map(AudioStationPlaybackDiagnostics.result)].compactMap { $0 }
+        let endpoint = (error as? URLError)?.failingURL ?? task.response?.url ?? task.currentRequest?.url
+        record("event=complete task=\(task.taskIdentifier) " + (events.isEmpty ? "no-http-response" : events.joined(separator: " ")),
+               endpoint: endpoint)
+    }
+}
+#endif
 
 struct AudioTrackMetadata {
     var title: String?

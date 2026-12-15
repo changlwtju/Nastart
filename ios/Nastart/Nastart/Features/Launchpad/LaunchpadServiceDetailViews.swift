@@ -38,9 +38,10 @@ struct LaunchpadServiceManagementView: View {
                 }
             } footer: {
                 Text("launchpad.services.footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("launchpad.services.manage")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "launchpad.services.search")
@@ -52,7 +53,7 @@ struct LaunchpadServiceManagementView: View {
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("action.done") {
+                MediaNavigationActionButton(Text("action.done")) {
                     dismiss()
                 }
             }
@@ -87,7 +88,7 @@ struct LaunchpadServiceManagementView: View {
                                     }
                                 }
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                             }
                         }
                     }
@@ -141,7 +142,7 @@ struct LaunchpadSearchView: View {
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                         TextField("search.services.placeholder", text: $query)
                             .textInputAutocapitalization(.never)
                     }
@@ -149,7 +150,7 @@ struct LaunchpadSearchView: View {
 
                 Section {
                     if filteredServices.isEmpty {
-                        Text("search.services.empty").foregroundStyle(.secondary)
+                        Text("search.services.empty").foregroundStyle(DeviceInformationStyle.note)
                     }
                     ForEach(filteredServices) { service in
                         NavigationLink {
@@ -162,11 +163,12 @@ struct LaunchpadSearchView: View {
                     Text("search.services")
                 }.nastartListSection()
             }
-            .nastartReadableWidth().nastartPageTheme()
+            .nastartInlineStackedPageList()
             .navigationTitle("search.title")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("action.cancel") {
+                    MediaNavigationActionButton(Text("action.cancel")) {
                         dismiss()
                     }
                 }
@@ -186,7 +188,7 @@ private struct ServiceSearchRow: View {
                     .font(.body.weight(.medium))
                 Text(LocalizedStringKey(service.subtitle))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
         }
         .padding(.vertical, 3)
@@ -222,7 +224,7 @@ struct ServiceDetailView: View {
                             }
                             Text(LocalizedStringKey(serviceDescriptionKey))
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                     }
 
@@ -316,7 +318,7 @@ struct ServiceDetailView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("service.detail.endpoint")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                     Text(effectiveEndpoint?.absoluteString
                         ?? NSLocalizedString("service.detail.endpoint_unavailable", comment: ""))
                         .font(.footnote.monospaced())
@@ -325,42 +327,42 @@ struct ServiceDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 4)
-                LabeledContent("service.detail.status") {
+                NastartIconValueRow("service.detail.status", symbol: "circle.dashed.inset.filled") {
                     Text(LocalizedStringKey(dataStore.displayedStatusTitleKey(for: service)))
                 }
                 if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
-                    LabeledContent("launchpad.service.sniffed_title_label") {
+                    NastartIconValueRow("launchpad.service.sniffed_title_label", symbol: "globe") {
                         Text(sniffedTitle)
                             .lineLimit(2)
                     }
                 }
                 if let health = dataStore.healthSnapshot(for: service) {
                     if let latency = health.latencyMilliseconds {
-                        LabeledContent("service.detail.latency") {
+                        NastartIconValueRow("service.detail.latency", symbol: "speedometer") {
                             Text("\(latency) ms")
                         }
                     }
-                    LabeledContent("service.detail.last_checked") {
+                    NastartIconValueRow("service.detail.last_checked", symbol: "clock") {
                         Text(health.checkedAt, style: .relative)
                     }
                 }
                 if service.usesLANOnlyEndpoint(for: connectionStore.dsmSession?.baseURL) {
-                    Label("service.endpoint.lan_only", systemImage: "house.and.flag")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        NastartRowIcon(symbol: "house.and.flag", color: .secondary)
+                        Text("service.endpoint.lan_only")
+                            .font(.subheadline)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
                 }
                 Button {
                     showEndpointEditor = true
                 } label: {
-                    Label {
-                        Text(LocalizedStringKey(
-                            endpointOverride == nil
-                                ? "service.action.configure_endpoint"
-                                : "service.action.edit_endpoint"
-                        ))
-                    } icon: {
-                        Image(systemName: "link.badge.plus")
-                    }
+                    NastartIconRowLabel(
+                        endpointOverride == nil
+                            ? "service.action.configure_endpoint"
+                            : "service.action.edit_endpoint",
+                        symbol: "link.badge.plus"
+                    )
                 }
                 Button {
                     let reason = LaunchpadDefaultVisibilityPolicy.reason(for: service).titleKey
@@ -378,13 +380,10 @@ struct ServiceDetailView: View {
                     UIPasteboard.general.string = fingerprint
                     copiedFingerprint = true
                 } label: {
-                    Label {
-                        Text(LocalizedStringKey(
-                            copiedFingerprint ? "service.action.fingerprint_copied" : "service.action.copy_fingerprint"
-                        ))
-                    } icon: {
-                        Image(systemName: copiedFingerprint ? "checkmark.circle.fill" : "doc.on.doc")
-                    }
+                    NastartIconRowLabel(
+                        copiedFingerprint ? "service.action.fingerprint_copied" : "service.action.copy_fingerprint",
+                        symbol: copiedFingerprint ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
                 }
             } header: {
                 Text("service.detail.connection")
@@ -395,7 +394,7 @@ struct ServiceDetailView: View {
                     Button(role: .destructive) {
                         showDeleteManualConfirmation = true
                     } label: {
-                        Label("manual.service.delete", systemImage: "trash")
+                        NastartIconRowLabel("manual.service.delete", symbol: "trash", color: .red)
                     }
                 }.nastartListSection()
             }
@@ -405,18 +404,17 @@ struct ServiceDetailView: View {
                     dataStore.setService(service, visibleOnLaunchpad: !isVisibleOnLaunchpad)
                     dismiss()
                 } label: {
-                    Label {
-                        Text(LocalizedStringKey(
-                            isVisibleOnLaunchpad ? "launchpad.service.hide" : "launchpad.service.show"
-                        ))
-                    } icon: {
-                        Image(systemName: isVisibleOnLaunchpad ? "eye.slash" : "eye")
-                    }
+                    NastartIconRowLabel(
+                        isVisibleOnLaunchpad ? "launchpad.service.hide" : "launchpad.service.show",
+                        symbol: isVisibleOnLaunchpad ? "eye.slash" : "eye",
+                        color: isVisibleOnLaunchpad ? .red : AppTheme.accent
+                    )
                 }
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle(service.name)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             endpointOverride = ServiceEndpointOverrides.load(
                 service: service,
@@ -459,8 +457,8 @@ struct ServiceDetailView: View {
                 )
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button { webBrowserPresentation = nil } label: {
-                            Label("web.back", systemImage: "chevron.backward")
+                        MediaNavigationActionButton(Text("web.back"), systemImage: "chevron.backward") {
+                            webBrowserPresentation = nil
                         }
                     }
                 }
@@ -754,6 +752,7 @@ private struct ServiceEndpointEditor: View {
                         .keyboardType(.URL)
                 } footer: {
                     Text("service.endpoint.hint")
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }.nastartListSection()
 
                 if overrideURL != nil {
@@ -764,7 +763,7 @@ private struct ServiceEndpointEditor: View {
                     }.nastartListSection()
                 }
             }
-            .nastartReadableWidth().nastartPageTheme()
+            .nastartInlineStackedPageList()
             .navigationTitle("service.endpoint.title")
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("service.endpoint.restore_auto.confirm", isPresented: $showRestoreConfirmation, titleVisibility: .visible) {
@@ -779,12 +778,12 @@ private struct ServiceEndpointEditor: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("action.cancel") {
+                    MediaNavigationActionButton(Text("action.cancel")) {
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("action.save") {
+                    MediaNavigationActionButton(Text("action.save"), systemImage: "checkmark") {
                         guard let url = normalizedURL else {
                             showsValidationError = true
                             return
@@ -1243,7 +1242,7 @@ struct ServiceWebUIView: View {
                             .font(.headline)
                         Text(loadError)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                             .multilineTextAlignment(.center)
                             .lineLimit(4)
                         Button {
@@ -1266,7 +1265,7 @@ struct ServiceWebUIView: View {
                     .tint(AppTheme.accent)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(service.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1359,7 +1358,7 @@ struct ServiceWebUIView: View {
 
                     Text(currentURL.host ?? service.name)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .lineLimit(1)
 
                     Spacer()
@@ -1394,7 +1393,7 @@ struct ServiceWebUIView: View {
                 )
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button("action.done") {
+                        MediaNavigationActionButton(Text("action.done")) {
                             showStreamSetup = false
                         }
                     }
@@ -2143,7 +2142,8 @@ private struct WebContainerView: UIViewRepresentable {
                 parent.allowsSelfSignedCertificates,
                 let credential = CertificatePinStore.shared.credential(
                     for: challenge,
-                    expectedHost: parent.url.host
+                    expectedHost: parent.url.host,
+                    context: TLSPinDiagnosticsContext(stage: "serviceWebUI", targetURL: parent.url)
                 )
             else {
                 let shouldReject = parent.allowsSelfSignedCertificates

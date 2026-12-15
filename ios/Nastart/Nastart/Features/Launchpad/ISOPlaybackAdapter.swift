@@ -7,7 +7,9 @@ struct ISOPlaybackPreparation {
     let fileExtension: String
     let selectedPath: String
     let titleCount: Int
+    var byteCount: Int64? = nil
 
+#if os(iOS)
     /// Keep the extracted title alive for playback/PiP, then release it on
     /// normal stop or abandonment without losing the upstream watch reports.
     func makePlaybackTracker(reportingTo tracker: MediaPlaybackTracker? = nil) -> MediaPlaybackTracker {
@@ -25,9 +27,10 @@ struct ISOPlaybackPreparation {
             }
         }
     }
+#endif
 }
 
-enum ISOPlaybackError: Error {
+enum ISOPlaybackError: Error, Equatable {
     case invalidImage
     case rangeUnsupported
     case noPlayableTitle
@@ -70,6 +73,11 @@ enum ISOPlaybackAdapter {
             segments: selection.segments,
             fileExtension: selection.fileExtension
         )
+        if Task.isCancelled {
+            release(playbackURL)
+            throw CancellationError()
+        }
+        let byteCount = selection.segments.reduce(Int64(0)) { $0 + $1.length }
         let preparedAt = ProcessInfo.processInfo.systemUptime
         DiagnosticLogStore.shared.record(
             .info,
@@ -79,7 +87,7 @@ enum ISOPlaybackAdapter {
                 "selectedPath": selection.displayPath,
                 "segmentCount": String(selection.segments.count),
                 "titleCount": String(selections.count),
-                "virtualBytes": String(selection.segments.reduce(Int64(0)) { $0 + $1.length }),
+                "virtualBytes": String(byteCount),
                 "format": selection.fileExtension,
                 "indexFormat": indexFormat,
                 "indexElapsedMs": String(Int((indexFinished - started) * 1000)),
@@ -91,12 +99,13 @@ enum ISOPlaybackAdapter {
             playbackURL: playbackURL,
             fileExtension: selection.fileExtension,
             selectedPath: selection.displayPath,
-            titleCount: selections.count
+            titleCount: selections.count,
+            byteCount: byteCount
         )
     }
 }
 
-private final class ISOTrustDelegate: NSObject, URLSessionDelegate {
+private class ISOTrustDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     let trustedHost: String?
     let allowsSelfSignedCertificates: Bool
 
@@ -113,26 +122,34 @@ private final class ISOTrustDelegate: NSObject, URLSessionDelegate {
         guard challenge.protectionSpace.authenticationMethod
                 == NSURLAuthenticationMethodServerTrust,
               challenge.protectionSpace.host.caseInsensitiveCompare(trustedHost ?? "") == .orderedSame,
-              allowsSelfSignedCertificates,
-              let credential = CertificatePinStore.shared.credential(
-                for: challenge,
-                expectedHost: trustedHost
-              ) else {
+              allowsSelfSignedCertificates else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
+        #if os(iOS)
+        guard let credential = CertificatePinStore.shared.credential(
+            for: challenge,
+            expectedHost: trustedHost,
+            context: TLSPinDiagnosticsContext(stage: "isoPlayback")
+        ) else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
         completionHandler(.useCredential, credential)
+        #else
+        completionHandler(.performDefaultHandling, nil)
+        #endif
     }
 }
 
-private final class ISOHTTPRangeReader {
+final class ISOHTTPRangeReader {
     let url: URL
     private let session: URLSession
-    private let delegate: ISOTrustDelegate
+    private let delegate: ISOHTTPRangeDelegate
 
     init(url: URL, allowsSelfSignedCertificates: Bool) {
         self.url = url
-        delegate = ISOTrustDelegate(
+        delegate = ISOHTTPRangeDelegate(
             trustedHost: url.host,
             allowsSelfSignedCertificates: allowsSelfSignedCertificates
         )
@@ -147,29 +164,99 @@ private final class ISOHTTPRangeReader {
         session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 
+    deinit { close() }
+
+    func close() { session.invalidateAndCancel() }
+
     func read(offset: Int64, length: Int) async throws -> Data {
+        try Task.checkCancellation()
         guard offset >= 0, length > 0 else { return Data() }
+        let (end, overflow) = offset.addingReportingOverflow(Int64(length - 1))
+        guard !overflow, length <= 64 * 1_024 * 1_024 else { throw ISOPlaybackError.invalidResponse }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        request.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
+        request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let response = response as? HTTPURLResponse else {
-            throw ISOPlaybackError.invalidResponse
+
+        let task = session.dataTask(with: request)
+        let body = AsyncThrowingStream<Data, Error> { continuation in
+            continuation.onTermination = { _ in task.cancel() }
+            delegate.register(task, offset: offset, end: end, length: length, continuation: continuation)
         }
-        guard response.statusCode == 206 else {
-            throw response.statusCode == 200
-                ? ISOPlaybackError.rangeUnsupported
-                : ISOPlaybackError.invalidResponse
-        }
-        var data = Data()
-        data.reserveCapacity(length)
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count == length { break }
-        }
-        guard data.count == length else { throw ISOPlaybackError.invalidResponse }
+        task.resume()
+        let data = try await body.first { _ in true }
+        try Task.checkCancellation()
+        guard let data else { throw ISOPlaybackError.invalidResponse }
         return data
+    }
+}
+
+/// Collect URLSession's network chunks and cap the body before an upstream can
+/// send a full ISO in response to a finite Range request.
+private final class ISOHTTPRangeDelegate: ISOTrustDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    private struct Transfer {
+        let offset: Int64
+        let end: Int64
+        let length: Int
+        let continuation: AsyncThrowingStream<Data, Error>.Continuation
+        var data = Data()
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: Transfer] = [:]
+
+    func register(_ task: URLSessionDataTask, offset: Int64, end: Int64, length: Int,
+                  continuation: AsyncThrowingStream<Data, Error>.Continuation) {
+        lock.withLock {
+            pending[task.taskIdentifier] = Transfer(offset: offset, end: end, length: length, continuation: continuation)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        let id = dataTask.taskIdentifier
+        guard let transfer = lock.withLock({ pending[id] }) else { completionHandler(.cancel); return }
+        let http = response as? HTTPURLResponse
+        let range = http?.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/", omittingEmptySubsequences: false)
+        if let http, http.statusCode == 206, let range, range.count == 2,
+           range[0].lowercased() == "bytes \(transfer.offset)-\(transfer.end)",
+           range[1] == "*" || (Int64(range[1]).map { $0 > transfer.end } ?? false),
+           http.expectedContentLength == -1 || http.expectedContentLength == Int64(transfer.length),
+           http.value(forHTTPHeaderField: "Content-Encoding").map({ $0.lowercased() == "identity" }) ?? true {
+            completionHandler(.allow)
+        } else {
+            let error: ISOPlaybackError = http?.statusCode == 200 ? .rangeUnsupported : .invalidResponse
+            finish(id, error: error)
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let id = dataTask.taskIdentifier
+        let overflow = lock.withLock {
+            guard let count = pending[id]?.data.count, let length = pending[id]?.length else { return false }
+            guard data.count <= length - count else { return true }
+            pending[id]?.data.append(data)
+            return false
+        }
+        if overflow {
+            finish(id, error: ISOPlaybackError.invalidResponse)
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finish(task.taskIdentifier, error: error)
+    }
+
+    private func finish(_ id: Int, error: Error?) {
+        guard let transfer = lock.withLock({ pending.removeValue(forKey: id) }) else { return }
+        if let error { transfer.continuation.finish(throwing: error) }
+        else if transfer.data.count != transfer.length { transfer.continuation.finish(throwing: ISOPlaybackError.invalidResponse) }
+        else {
+            transfer.continuation.yield(transfer.data)
+            transfer.continuation.finish()
+        }
     }
 }
 
@@ -203,11 +290,16 @@ private final class UDFRemoteIndex: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func read(lba: UInt32, buffer: UnsafeMutableRawPointer, count: UInt32) -> Int32 {
+    private var isCancelled: Bool {
         lock.lock()
-        let stopped = cancelled
-        lock.unlock()
-        guard !stopped, Date() < deadline, count > 0, count <= 8192 else { return 0 }
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    private var shouldStop: Bool { isCancelled || Date() >= deadline }
+
+    private func read(lba: UInt32, buffer: UnsafeMutableRawPointer, count: UInt32) -> Int32 {
+        guard !shouldStop, count > 0, count <= 8192 else { return 0 }
         let length = Int(count) * 2048
         if let data = cache[lba], data.count == length {
             data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: length)
@@ -225,7 +317,7 @@ private final class UDFRemoteIndex: @unchecked Sendable {
         let task = session.dataTask(with: request) { data, response, _ in
             if let response = response as? HTTPURLResponse,
                response.statusCode == 206,
-               response.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(offset)-") == true,
+               response.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(offset)-\(offset + Int64(length) - 1)/") == true,
                let data, data.count == length { result.data = data }
             done.signal()
         }
@@ -233,6 +325,11 @@ private final class UDFRemoteIndex: @unchecked Sendable {
         activeRequest = task
         if cancelled { task.cancel() } else { task.resume() }
         lock.unlock()
+        defer {
+            lock.lock()
+            activeRequest = nil
+            lock.unlock()
+        }
         guard done.wait(timeout: .now() + 9) == .success, let data = result.data else {
             task.cancel()
             return 0
@@ -255,12 +352,20 @@ private final class UDFRemoteIndex: @unchecked Sendable {
                         guard let context, let buffer else { return 0 }
                         return Unmanaged<UDFRemoteIndex>.fromOpaque(context).takeUnretainedValue()
                             .read(lba: lba, buffer: buffer, count: count)
+                    }, { context in
+                        guard let context else { return 1 }
+                        let owner = Unmanaged<UDFRemoteIndex>.fromOpaque(context).takeUnretainedValue()
+                        return owner.shouldStop ? 1 : 0
                     }, { context, path, offset, length in
                         guard let context, let path else { return }
                         let owner = Unmanaged<UDFRemoteIndex>.fromOpaque(context).takeUnretainedValue()
                         owner.selections[String(cString: path), default: []].append(
                             ISOSegment(sourceOffset: offset, length: length))
                     })
+                    if self.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
                     guard count > 0 else {
                         continuation.resume(throwing: ISOPlaybackError.noPlayableTitle)
                         return
@@ -487,17 +592,148 @@ final class ISOPlaybackProxy: @unchecked Sendable {
     private var listener: NWListener?
     private var port: NWEndpoint.Port?
     private var resources: [String: ISOProxyResource] = [:]
-    private var listenerWaiters: [(Result<NWEndpoint.Port, Error>) -> Void] = []
+    private struct Connection {
+        let socket: NWConnection
+        var token: String?
+        var transfer: Task<Void, Never>?
 
-    deinit { listener?.cancel() }
+        func close() {
+            transfer?.cancel()
+            socket.cancel()
+        }
+    }
+
+    private var connections: [ObjectIdentifier: Connection] = [:]
+    private var listenerWaiters: [(Result<NWEndpoint.Port, Error>) -> Void] = []
+    private var pendingRegistrations = 0
+    private var idleStop: UUID?
+    #if DEBUG
+    // Accessed on the proxy queue. A transfer retains its starting phase even
+    // when the next seek starts before the upstream response or cancellation.
+    final class SeekRangeTrace {
+        let id: String
+        let generation: String
+        let phase: String
+        let log: (String, [String: String]) -> Void
+        private let started = ProcessInfo.processInfo.systemUptime
+        private var requested = 0
+        private var completed = 0
+        private var outcomes: [String: Int] = [:]
+        private var requestSeconds: TimeInterval = 0
+        private var end: (reason: String, time: TimeInterval)?
+
+        init(id: String, generation: String, phase: String, log: @escaping (String, [String: String]) -> Void) {
+            self.id = id
+            self.generation = generation
+            self.phase = phase
+            self.log = log
+        }
+
+        private var identity: [String: String] { ["id": id, "generation": generation, "phase": phase] }
+
+        func begin(virtual: Int64, source: Int64, count: Int) -> (time: TimeInterval, sample: [String: String]?) {
+            requested += 1
+            let time = ProcessInfo.processInfo.systemUptime
+            guard requested <= 6 else { return (time, nil) }
+            let fields = identity.merging(["request": String(requested), "virtualOffset": String(virtual),
+                "sourceOffset": String(source), "count": String(count)]) { _, new in new }
+            log("rangeStarted", fields)
+            return (time, fields)
+        }
+
+        func complete(_ ticket: (time: TimeInterval, sample: [String: String]?), error: Error?) {
+            let elapsed = ProcessInfo.processInfo.systemUptime - ticket.time
+            let reason = Self.reason(for: error)
+            completed += 1
+            requestSeconds += elapsed
+            outcomes[reason, default: 0] += 1
+            if var fields = ticket.sample {
+                fields["reason"] = reason
+                fields["requestMs"] = String(elapsed * 1000)
+                log(error == nil ? "rangeReturned" : "rangeFailed", fields)
+            }
+            if let end, completed == requested { report(end, final: true) }
+        }
+
+        func seal(reason: String) {
+            let end = (reason, ProcessInfo.processInfo.systemUptime)
+            self.end = end
+            report(end, final: completed == requested)
+        }
+
+        private func report(_ end: (reason: String, time: TimeInterval), final: Bool) {
+            let result = identity.merging(["reason": end.reason, "final": String(final),
+                "phaseMs": String((end.time - started) * 1000), "sumRequestMs": String(requestSeconds * 1000),
+                "requested": String(requested), "completed": String(completed),
+                "pending": String(requested - completed), "returned": String(outcomes["returned", default: 0]),
+                "cancelled": String(outcomes["cancelledTask", default: 0] + outcomes["cancelledURLSession", default: 0]),
+                "timedOut": String(outcomes["urlSessionTimedOut", default: 0]),
+                "outcomes": outcomes.keys.sorted().map { "\($0)=\(outcomes[$0, default: 0])" }.joined(separator: ",")
+            ]) { _, new in new }
+            log("rangePhaseSummary", result)
+        }
+
+        private static func reason(for error: Error?) -> String {
+            guard let error else { return "returned" }
+            if error is CancellationError { return "cancelledTask" }
+            if let error = error as? ISOPlaybackError { return String(describing: error) }
+            let code = error as NSError
+            if code.domain == NSURLErrorDomain {
+                switch code.code {
+                case NSURLErrorCancelled: return "cancelledURLSession"
+                case NSURLErrorTimedOut: return "urlSessionTimedOut"
+                default: return "urlSession_\(code.code)"
+                }
+            }
+            return "other_\(code.code)"
+        }
+    }
+    private var seekRangeTraces: [String: SeekRangeTrace] = [:]
+
+    func traceSeekRange(for url: URL, event: String, fields: [String: String], log: @escaping (String, [String: String]) -> Void) {
+        guard event == "nativeSeekStarted" || event == "demuxSeek" || event == "firstPCMDequeued",
+              url.host == "127.0.0.1", url.path.hasPrefix("/iso/"),
+              let id = fields["id"], let generation = fields["generation"] else { return }
+        let token = url.deletingPathExtension().lastPathComponent
+        queue.sync {
+            guard resources[token] != nil else { return }
+            switch event {
+            case "nativeSeekStarted":
+                seekRangeTraces[token]?.seal(reason: "superseded")
+                seekRangeTraces[token] = SeekRangeTrace(id: id, generation: generation, phase: "demux", log: log)
+            case "demuxSeek" where seekRangeTraces[token]?.id == id:
+                let succeeded = fields["result"].flatMap(Int.init).map { $0 >= 0 } == true
+                seekRangeTraces[token]?.seal(reason: succeeded ? "demuxComplete" : "demuxFailed")
+                seekRangeTraces[token] = succeeded ? SeekRangeTrace(id: id, generation: generation, phase: "supply", log: log) : nil
+            case "firstPCMDequeued" where seekRangeTraces[token]?.id == id:
+                seekRangeTraces.removeValue(forKey: token)?.seal(reason: "firstPCM")
+            default: break
+            }
+        }
+    }
+    #endif
+
+    deinit {
+        listener?.cancel()
+        for connection in connections.values { connection.close() }
+    }
 
     func unregister(_ url: URL) {
         guard url.host == "127.0.0.1", url.path.hasPrefix("/iso/") else { return }
         let token = url.deletingPathExtension().lastPathComponent
         queue.async {
-            guard url.port == self.resources[token].map({ Int($0.localPort.rawValue) }) else { return }
+            guard let resource = self.resources[token], url.port == Int(resource.localPort.rawValue) else { return }
             self.resources[token] = nil
+            #if DEBUG
+            self.seekRangeTraces.removeValue(forKey: token)?.seal(reason: "resourceClosed")
+            #endif
+            resource.reader.close()
+            for (id, connection) in self.connections where connection.token == token {
+                self.connections.removeValue(forKey: id)
+                connection.close()
+            }
             self.recordResources("diagnostics.media.iso_resource_released")
+            self.scheduleIdleStop()
         }
     }
 
@@ -507,26 +743,60 @@ final class ISOPlaybackProxy: @unchecked Sendable {
         segments: [ISOSegment],
         fileExtension: String
     ) async throws -> URL {
+        try Task.checkCancellation()
+        var totalLength: Int64 = 0
+        for segment in segments {
+            guard segment.sourceOffset >= 0, segment.length > 0,
+                  segment.sourceOffset <= Int64.max - segment.length,
+                  totalLength <= Int64.max - segment.length else { throw ISOPlaybackError.invalidImage }
+            totalLength += segment.length
+        }
+        guard totalLength > 0 else { throw ISOPlaybackError.invalidImage }
+        queue.sync {
+            pendingRegistrations += 1
+            idleStop = nil
+        }
+        defer {
+            queue.sync {
+                pendingRegistrations -= 1
+                scheduleIdleStop()
+            }
+        }
+
         let activePort = try await healthyListenerPort()
         let token = UUID().uuidString.lowercased()
-        let resource = ISOProxyResource(
-            reader: ISOHTTPRangeReader(
-                url: sourceURL,
-                allowsSelfSignedCertificates: allowsSelfSignedCertificates
-            ),
-            segments: segments,
-            fileExtension: fileExtension,
-            totalLength: segments.reduce(0) { $0 + $1.length },
-            localPort: activePort
-        )
-        queue.sync {
-            resources[token] = resource
-            recordResources("diagnostics.media.iso_resource_registered")
-        }
         guard let url = URL(string: "http://127.0.0.1:\(activePort.rawValue)/iso/\(token).\(fileExtension)") else {
             throw ISOPlaybackError.proxyUnavailable
         }
+        try Task.checkCancellation()
+        let resource = ISOProxyResource(
+            reader: ISOHTTPRangeReader(url: sourceURL, allowsSelfSignedCertificates: allowsSelfSignedCertificates),
+            segments: segments,
+            fileExtension: fileExtension,
+            totalLength: totalLength,
+            localPort: activePort
+        )
+        try queue.sync {
+            guard port == activePort else { throw ISOPlaybackError.proxyUnavailable }
+            resources[token] = resource
+            recordResources("diagnostics.media.iso_resource_registered")
+        }
+        if Task.isCancelled {
+            unregister(url)
+            throw CancellationError()
+        }
         return url
+    }
+
+    private func scheduleIdleStop() {
+        guard listener != nil, resources.isEmpty, pendingRegistrations == 0 else { return }
+        let generation = UUID()
+        idleStop = generation
+        // Let clients finishing a close receive 404 before giving back the port.
+        queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.idleStop == generation else { return }
+            self.failListener(ISOPlaybackError.proxyUnavailable)
+        }
     }
 
     private func recordResources(_ messageKey: String) {
@@ -552,18 +822,19 @@ final class ISOPlaybackProxy: @unchecked Sendable {
     /// a cached port that no longer accepts connections, just as for ordinary media.
     private func healthyListenerPort() async throws -> NWEndpoint.Port {
         let firstPort = try await ensureStarted()
-        if await respondsOnLoopback(firstPort) { return firstPort }
+        if try await respondsOnLoopback(firstPort) { return firstPort }
         recordListener("diagnostics.media.proxy_listener_restarting", port: firstPort)
         await invalidateListener(ifUsing: firstPort)
         let replacementPort = try await ensureStarted()
-        guard await respondsOnLoopback(replacementPort) else {
+        guard try await respondsOnLoopback(replacementPort) else {
             await invalidateListener(ifUsing: replacementPort)
             throw ISOPlaybackError.proxyUnavailable
         }
         return replacementPort
     }
 
-    private func respondsOnLoopback(_ port: NWEndpoint.Port) async -> Bool {
+    private func respondsOnLoopback(_ port: NWEndpoint.Port) async throws -> Bool {
+        try Task.checkCancellation()
         guard let url = URL(string: "http://127.0.0.1:\(port.rawValue)/iso-health") else { return false }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
@@ -574,7 +845,10 @@ final class ISOPlaybackProxy: @unchecked Sendable {
             guard let response = response as? HTTPURLResponse else { return false }
             return response.statusCode == 204
                 && response.value(forHTTPHeaderField: "X-Nastart-Proxy") == "iso"
-        } catch { return false }
+        } catch {
+            try Task.checkCancellation()
+            return false
+        }
     }
 
     private func invalidateListener(ifUsing stalePort: NWEndpoint.Port) async {
@@ -623,7 +897,16 @@ final class ISOPlaybackProxy: @unchecked Sendable {
         let oldListener = listener
         listener = nil
         port = nil
+        idleStop = nil
         oldListener?.cancel()
+        for connection in connections.values { connection.close() }
+        connections.removeAll()
+        for resource in resources.values { resource.reader.close() }
+        resources.removeAll()
+        #if DEBUG
+        seekRangeTraces.values.forEach { $0.seal(reason: "listenerFailed") }
+        seekRangeTraces.removeAll()
+        #endif
         let waiters = listenerWaiters
         listenerWaiters.removeAll()
         waiters.forEach { $0(.failure(error)) }
@@ -653,6 +936,16 @@ final class ISOPlaybackProxy: @unchecked Sendable {
 #endif
 
     private func handle(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        connections[id] = Connection(socket: connection)
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            switch state {
+            case .cancelled, .failed:
+                self?.connections.removeValue(forKey: id)?.close()
+                connection?.stateUpdateHandler = nil
+            default: break
+            }
+        }
         connection.start(queue: queue)
         receiveRequest(on: connection, accumulated: Data())
     }
@@ -690,42 +983,45 @@ final class ISOPlaybackProxy: @unchecked Sendable {
             })
             return
         }
-        guard method == "GET" || method == "HEAD",
+        guard method == "GET" || method == "HEAD", path.hasPrefix("/iso/"),
               let tokenWithExtension = path.split(separator: "/").last,
               let token = tokenWithExtension.split(separator: ".").first.map(String.init),
               let resource = resources[token] else {
             sendError(404, on: connection)
             return
         }
-        let requestedRange = byteRange(from: requestText, totalLength: resource.totalLength)
-        let range = requestedRange ?? (0...(resource.totalLength - 1))
-        guard range.lowerBound >= 0,
-              range.upperBound < resource.totalLength,
-              range.lowerBound <= range.upperBound else {
-            sendError(416, on: connection)
-            return
+        let rangeHeader = requestText.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("range:") }
+        let range: ClosedRange<Int64>
+        if let rangeHeader {
+            guard let parsed = byteRange(from: rangeHeader, totalLength: resource.totalLength) else {
+                sendError(416, on: connection)
+                return
+            }
+            range = parsed
+        } else {
+            range = 0...(resource.totalLength - 1)
         }
+        let id = ObjectIdentifier(connection)
+        connections[id]?.token = token
         let bodyLength = range.upperBound - range.lowerBound + 1
-        let status = requestedRange == nil ? "200 OK" : "206 Partial Content"
+        let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = "HTTP/1.1 \(status)\r\n"
         headers += "Content-Type: \(mimeType(for: resource.fileExtension))\r\n"
         headers += "Accept-Ranges: bytes\r\n"
         headers += "Content-Length: \(bodyLength)\r\n"
-        if requestedRange != nil {
+        if rangeHeader != nil {
             headers += "Content-Range: bytes \(range.lowerBound)-\(range.upperBound)/\(resource.totalLength)\r\n"
         }
         headers += "Connection: close\r\n\r\n"
         connection.send(content: Data(headers.utf8), completion: .contentProcessed { [weak self] error in
-            guard error == nil, method == "GET" else {
+            guard let self, error == nil, method == "GET",
+                  connections[id]?.token == token, let resource = resources[token] else {
                 connection.cancel()
                 return
             }
-            Task {
-                do {
-                    try await self?.stream(range: range, resource: resource, to: connection)
-                } catch {
-                    connection.cancel()
-                }
+            connections[id]?.transfer = Task {
+                defer { connection.cancel() }
+                try? await self.stream(range: range, resource: resource, token: token, to: connection)
             }
         })
     }
@@ -733,41 +1029,47 @@ final class ISOPlaybackProxy: @unchecked Sendable {
     private func stream(
         range: ClosedRange<Int64>,
         resource: ISOProxyResource,
+        token: String,
         to connection: NWConnection
     ) async throws {
         var cursor = range.lowerBound
-        var virtualStart: Int64 = 0
-        while cursor <= range.upperBound {
-            guard let segment = resource.segments.first(where: {
-                cursor >= virtualStartFor($0, in: resource.segments)
-                    && cursor < virtualStartFor($0, in: resource.segments) + $0.length
-            }) else { throw ISOPlaybackError.invalidImage }
-            virtualStart = virtualStartFor(segment, in: resource.segments)
-            let withinSegment = cursor - virtualStart
-            let available = min(segment.length - withinSegment, range.upperBound - cursor + 1)
-            let chunkLength = Int(min(available, 512 * 1_024))
-            let data = try await resource.reader.read(
-                offset: segment.sourceOffset + withinSegment,
-                length: chunkLength
-            )
-            try await send(data, on: connection)
-            cursor += Int64(data.count)
-        }
-        connection.cancel()
-    }
-
-    private func virtualStartFor(_ segment: ISOSegment, in segments: [ISOSegment]) -> Int64 {
-        var offset: Int64 = 0
-        for candidate in segments {
-            if candidate.sourceOffset == segment.sourceOffset && candidate.length == segment.length {
-                return offset
+        var segmentEnd: Int64 = 0
+        for segment in resource.segments {
+            let segmentStart = segmentEnd
+            segmentEnd += segment.length
+            while cursor < segmentEnd, cursor <= range.upperBound {
+                try Task.checkCancellation()
+                let available = min(segmentEnd - cursor, range.upperBound - cursor + 1)
+                let length = Int(min(available, 512 * 1_024))
+                let sourceOffset = segment.sourceOffset + (cursor - segmentStart)
+                #if DEBUG
+                let traceRequest = queue.sync {
+                    seekRangeTraces[token].map { trace in
+                        (trace, trace.begin(virtual: cursor, source: sourceOffset, count: length))
+                    }
+                }
+                #endif
+                let data: Data
+                do {
+                    data = try await resource.reader.read(offset: sourceOffset, length: length)
+                } catch {
+                    #if DEBUG
+                    if let (trace, ticket) = traceRequest { queue.sync { trace.complete(ticket, error: error) } }
+                    #endif
+                    throw error
+                }
+                #if DEBUG
+                if let (trace, ticket) = traceRequest { queue.sync { trace.complete(ticket, error: nil) } }
+                #endif
+                try Task.checkCancellation()
+                try await Self.send(data, on: connection)
+                cursor += Int64(data.count)
             }
-            offset += candidate.length
+            if cursor > range.upperBound { return }
         }
-        return offset
     }
 
-    private func send(_ data: Data, on connection: NWConnection) async throws {
+    private static func send(_ data: Data, on connection: NWConnection) async throws {
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: data, completion: .contentProcessed { error in
@@ -778,19 +1080,15 @@ final class ISOPlaybackProxy: @unchecked Sendable {
     }
 
     private func byteRange(from request: String, totalLength: Int64) -> ClosedRange<Int64>? {
-        guard let line = request.components(separatedBy: "\r\n").first(where: {
-            $0.lowercased().hasPrefix("range:")
-        }), let marker = line.range(of: "bytes=", options: [.caseInsensitive]) else {
-            return nil
-        }
-        let value = line[marker.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard let marker = request.range(of: "bytes=", options: [.caseInsensitive]) else { return nil }
+        let value = request[marker.upperBound...].trimmingCharacters(in: .whitespaces)
         let parts = value.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }
         if parts[0].isEmpty, let suffix = Int64(parts[1]), suffix > 0 {
             return max(totalLength - suffix, 0)...(totalLength - 1)
         }
-        guard let start = Int64(parts[0]) else { return nil }
-        let end = parts[1].isEmpty ? totalLength - 1 : (Int64(parts[1]) ?? totalLength - 1)
+        guard let start = Int64(parts[0]), start >= 0, start < totalLength,
+              let end = parts[1].isEmpty ? totalLength - 1 : Int64(parts[1]), end >= start else { return nil }
         return start...min(end, totalLength - 1)
     }
 

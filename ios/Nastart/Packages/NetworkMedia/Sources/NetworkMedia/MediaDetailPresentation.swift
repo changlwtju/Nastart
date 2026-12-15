@@ -1020,19 +1020,44 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
             }
           }
           .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 5) {
+          #if DEBUG && os(tvOS)
+          .stackedEpisodeLayoutProbe("artwork")
+          #endif
+        VStack(alignment: .leading, spacing: titleSpacing) {
           Text(title).font(titleFont).foregroundStyle(.primary)
+            #if os(tvOS)
+            .lineSpacing(3)
+            #endif
             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
+            #if DEBUG && os(tvOS)
+            .stackedEpisodeLayoutProbe("title")
+            #endif
           if !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text(subtitle).font(subtitleFont).foregroundStyle(.secondary)
               .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
               .fixedSize(horizontal: false, vertical: true)
           }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        #if os(tvOS)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: artworkWidth * 9 / 16, alignment: .topLeading)
+        #else
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #endif
         Image(systemName: "chevron.right").font(.caption.weight(.semibold))
           .foregroundStyle(.secondary).accessibilityHidden(true)
+          #if os(tvOS)
+          .frame(maxHeight: .infinity, alignment: .center)
+          #endif
       }.contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+    private var titleSpacing: CGFloat {
+      #if os(tvOS)
+      6
+      #else
+      5
+      #endif
     }
     private var artworkWidth: CGFloat {
       #if os(tvOS)
@@ -1388,10 +1413,12 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
   }
 public struct MediaDetailFactFlow: Layout {
     public var spacing: CGFloat
+    var centered = false
     public init(spacing: CGFloat = 12) { self.spacing = spacing }
+    init(spacing: CGFloat, centered: Bool) { self.spacing = spacing; self.centered = centered }
     private func positions(width: CGFloat, subviews: Subviews) -> [(CGPoint, CGSize)] {
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
-        return subviews.map { view in
+        let items = subviews.map { view in
             let ideal = view.sizeThatFits(.unspecified)
             let itemWidth = min(width, ceil(ideal.width))
             let size = view.sizeThatFits(ProposedViewSize(width: itemWidth, height: nil))
@@ -1401,6 +1428,12 @@ public struct MediaDetailFactFlow: Layout {
             let point = CGPoint(x: x, y: y)
             x += itemWidth + spacing; rowHeight = max(rowHeight, size.height)
             return (point, CGSize(width: itemWidth, height: size.height))
+        }
+        guard centered else { return items }
+        var rowWidths: [CGFloat: CGFloat] = [:]
+        for (point, size) in items { rowWidths[point.y] = point.x + size.width }
+        return items.map { point, size in
+            (CGPoint(x: point.x + (width - (rowWidths[point.y] ?? width)) / 2, y: point.y), size)
         }
     }
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -1562,8 +1595,8 @@ public struct MediaDetailFactFlow: Layout {
               LinearGradient(
                 stops: [
                   .init(color: .clear, location: 0.36),
-                  .init(color: ambientColor.opacity(0.42), location: 0.62),
-                  .init(color: ambientColor.opacity(0.86), location: 0.85),
+                  .init(color: .black.opacity(0.58), location: 0.62),
+                  .init(color: ambientColor.opacity(0.94), location: 0.88),
                   .init(color: ambientColor, location: 1.0)
                 ],
                 startPoint: .top,
@@ -1636,6 +1669,7 @@ public struct MediaDetailFactFlow: Layout {
       VStack(alignment: centered ? .center : .leading, spacing: 6) {
         if hasLogo {
           logo
+            .accessibilityHidden(true)
             .frame(maxWidth: centered ? 290 : 420, maxHeight: logoMaxHeight, alignment: centered ? .center : .leading)
             .shadow(color: .black.opacity(0.55), radius: 14, y: 5)
         } else {
@@ -1664,6 +1698,9 @@ public struct MediaDetailFactFlow: Layout {
         }
       }
       .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+      .accessibilityElement(children: hasLogo ? .ignore : .combine)
+      .accessibilityLabel(Text(title))
+      .accessibilityAddTraits(.isHeader)
     }
 
     private var logoMaxHeight: CGFloat {
@@ -1671,6 +1708,88 @@ public struct MediaDetailFactFlow: Layout {
       112
       #else
       82
+      #endif
+    }
+  }
+
+  extension MediaEditorialTitleBlock where Logo == EmptyView {
+    public init(title: String, originalTitle: String? = nil, centered: Bool = true) {
+      self.init(title: title, originalTitle: originalTitle, centered: centered) { EmptyView() }
+    }
+  }
+
+  public struct MediaEditorialImageTitle: View {
+    let title: String
+    let originalTitle: String?
+    let centered: Bool
+    let image: Image?
+
+    public init(title: String, originalTitle: String? = nil, centered: Bool = true, image: Image?) {
+      self.title = title
+      self.originalTitle = originalTitle
+      self.centered = centered
+      self.image = image
+    }
+
+    public var body: some View {
+      MediaEditorialTitleBlock(title: title, originalTitle: originalTitle, centered: centered, hasLogo: image != nil) {
+        image?.resizable().scaledToFit()
+      }
+    }
+  }
+
+  public struct MediaSeasonShortcutBar<Content: View>: View {
+    let content: Content
+
+    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    public var body: some View {
+      ScrollView(.horizontal, showsIndicators: false) {
+        LazyHStack(spacing: 12) { content }
+          #if os(tvOS)
+          .padding(.vertical, 8)
+          #endif
+      }
+      #if os(tvOS)
+      .focusSection()
+      #endif
+    }
+  }
+
+  public struct MediaCinemaPlayLabel: View {
+    let title: Text
+    let subtitle: String?
+    let isPreparing: Bool
+
+    public init(_ title: Text, subtitle: String? = nil, isPreparing: Bool = false) {
+      self.title = title
+      self.subtitle = subtitle
+      self.isPreparing = isPreparing
+    }
+
+    public var body: some View {
+      #if os(tvOS)
+        Label { title } icon: { Image(systemName: "play.fill") }
+      #else
+        HStack(spacing: 12) {
+          ZStack {
+            Circle().fill(Color.white).frame(width: 34, height: 34)
+            if isPreparing {
+              ProgressView().tint(.black)
+            } else {
+              Image(systemName: "play.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
+            }
+          }
+          .accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 1) {
+            title.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+            if let subtitle, !subtitle.isEmpty {
+              Text(subtitle).font(.caption2).foregroundStyle(.white.opacity(0.76)).lineLimit(1)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
       #endif
     }
   }
@@ -1732,8 +1851,8 @@ public struct MediaDetailFactFlow: Layout {
         }
 
         if !pills.isEmpty {
-          HStack(spacing: 8) {
-            ForEach(Array(pills.prefix(5)), id: \.self) { token in
+          MediaDetailFactFlow(spacing: 6, centered: centered) {
+            ForEach(Array(pills.prefix(5).enumerated()), id: \.offset) { _, token in
               Text(token)
                 #if os(tvOS)
                   .font(.system(size: 20, weight: .semibold))
@@ -1744,6 +1863,8 @@ public struct MediaDetailFactFlow: Layout {
                   .padding(.horizontal, 10)
                   .padding(.vertical, 4)
                 #endif
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.95))
                 .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
@@ -1754,8 +1875,8 @@ public struct MediaDetailFactFlow: Layout {
           }
           .padding(.horizontal, 10)
           .padding(.vertical, 6)
-          .background(.black.opacity(0.24), in: Capsule())
-          .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.75))
+          .background(.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 16))
+          .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.14), lineWidth: 0.75))
         }
       }
       .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
@@ -1781,6 +1902,53 @@ public struct MediaDetailFactFlow: Layout {
           RoundedRectangle(cornerRadius: 16, style: .continuous)
             .stroke(.white.opacity(0.22), lineWidth: 1)
         )
+    }
+  }
+
+  public struct MediaEditorialOverview: View {
+    let text: String?
+    let lines: Int?
+    let title: Text
+
+    public init(_ text: String?, lines: Int? = nil, title: Text = Text("影片简介")) {
+      self.text = text
+      self.lines = lines
+      self.title = title
+    }
+
+    public var body: some View {
+      if let overview = MediaDetailSummary.normalized(text) {
+        #if os(tvOS)
+          MediaFrostedOverviewCard { MediaDetailSummary(overview, lines: lines) }
+        #else
+          MediaDetailSection(title: title) { MediaDetailSummary(overview, lines: lines) }
+        #endif
+      }
+    }
+  }
+
+  /// Technical data already returned by the source. Omit unavailable values.
+  public struct MediaEditorialTechnicalDetails: View {
+    let video: String?
+    let audio: String?
+    let files: MediaDetailFileProperties
+
+    public init(video: String? = nil, audio: String? = nil, container: String? = nil, size: Int64? = nil) {
+      self.video = MediaDetailSummary.normalized(video)
+      self.audio = MediaDetailSummary.normalized(audio)
+      files = MediaDetailFileProperties(container: container, size: size)
+    }
+
+    public var body: some View {
+      if video != nil || audio != nil || files.hasValues {
+        MediaDetailSection(title: Text("媒体规格")) {
+          MediaDetailMetadataRows {
+            if let video { MediaDetailMetadataRow(title: Text("视频"), value: video) }
+            if let audio { MediaDetailMetadataRow(title: Text("音频"), value: audio) }
+            files
+          }
+        }
+      }
     }
   }
 

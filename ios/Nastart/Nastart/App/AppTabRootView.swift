@@ -1,4 +1,5 @@
 import SwiftUI
+import NetworkMedia
 import UIKit
 
 struct AppTabRootView: View {
@@ -81,7 +82,7 @@ struct AppTabRootView: View {
                 MediaLibraryView(service: presentation.service)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("action.done") {
+                            MediaNavigationActionButton(Text("action.done")) {
                                 mediaLibraryRouter.presentation = nil
                             }
                         }

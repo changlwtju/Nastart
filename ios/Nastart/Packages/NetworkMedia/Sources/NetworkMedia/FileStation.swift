@@ -9,10 +9,12 @@ public struct FileStationSource: ReadOnlyMetadataSource, ReadOnlyArtworkSource {
     private let sid: String
     private let validate: @Sendable () async throws -> Void
     private let transport: @Sendable (URLRequest, Int) async throws -> Data
+    private let allowsSelfSignedCertificates: Bool
     public init(address: String, sid: String, allowsSelfSignedCertificates: Bool = false,
                 validate: @escaping @Sendable () async throws -> Void) throws {
         self.scope = try WebDAVScope(address: address); self.sid = sid
         self.validate = validate
+        self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
         self.transport = { request, limit in
             let operation = DAVRequestOperation(request: request, credential: nil, limit: limit, status: 200,
                                                 allowsSelfSignedCertificates: allowsSelfSignedCertificates)
@@ -23,6 +25,7 @@ public struct FileStationSource: ReadOnlyMetadataSource, ReadOnlyArtworkSource {
          transport: @escaping @Sendable (URLRequest, Int) async throws -> Data) throws {
         scope = try WebDAVScope(address: address); self.sid = sid
         self.validate = validate; self.transport = transport
+        allowsSelfSignedCertificates = false
     }
     private struct API: Decodable { let path: String; let minVersion: Int; let maxVersion: Int }
     private struct Reply<T: Decodable>: Decodable { let success: Bool; let data: T? }
@@ -39,14 +42,21 @@ public struct FileStationSource: ReadOnlyMetadataSource, ReadOnlyArtworkSource {
             struct Times: Decodable { let mtime: Double? }
         }
     }
-    private func request(path: String, values: [URLQueryItem]) throws -> URLRequest {
+    private func apiURL(path: String) throws -> URL {
         guard !path.isEmpty, !path.contains("%"), !path.contains(":"), !path.contains("?"), !path.contains("#"), !path.contains("\\"),
               path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw NetworkMediaError.outsideRoot }
-        var request = URLRequest(url: scope.baseURL.appendingPathComponent("webapi").appendingPathComponent(path))
+        return scope.baseURL.appendingPathComponent("webapi").appendingPathComponent(path)
+    }
+    private func form(_ values: [URLQueryItem]) -> String? {
+        var components = URLComponents()
+        components.queryItems = values
+        return components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+    }
+    private func request(path: String, values: [URLQueryItem]) throws -> URLRequest {
+        var request = URLRequest(url: try apiURL(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "POST"; request.timeoutInterval = 20
         request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        var form = URLComponents(); form.queryItems = values
-        request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
+        request.httpBody = form(values)?.data(using: .utf8)
         return request
     }
     private func send(_ request: URLRequest, limit: Int) async throws -> Data {
@@ -77,6 +87,152 @@ public struct FileStationSource: ReadOnlyMetadataSource, ReadOnlyArtworkSource {
     private func values(_ name: String, method: String) -> [URLQueryItem] {
         [.init(name: "api", value: name), .init(name: "version", value: "2"), .init(name: "method", value: method), .init(name: "_sid", value: sid)]
     }
+    private func pathParameter(_ paths: [DAVPath]) throws -> String {
+        String(decoding: try JSONEncoder().encode(paths.map { "/" + $0.displayPath }), as: UTF8.self)
+    }
+
+    static func supportsPlayback(_ file: RemoteMediaEntry) -> Bool {
+        file.isVideo && (file.path.name as NSString).pathExtension.lowercased() != "iso"
+    }
+
+    // Called only after NetworkNASContext has matched the indexed library to
+    // the live host account and endpoint. This reader stays inside the proxy.
+    func playbackReader(library: NetworkLibrary, file: RemoteMediaEntry) async throws -> any NetworkMediaByteReader {
+        guard library.fileStationAccount != nil, scope.baseURL.absoluteString == library.address,
+              Self.supportsPlayback(file) else { throw NetworkMediaPlaybackError.unsupportedSource }
+        let root = library.root
+        guard !root.encodedSegments.isEmpty, file.path != root, file.path.isWithin(root),
+              library.files.contains(file) else { throw NetworkMediaPlaybackError.staleFile }
+        guard let bytes = file.size, bytes > 0, let modified = file.modified.flatMap(Double.init),
+              modified.isFinite, modified >= 0 else { throw NetworkMediaPlaybackError.versionUnavailable }
+
+        let listName = "SYNO.FileStation.List", downloadName = "SYNO.FileStation.Download"
+        async let listAPI = api(listName)
+        async let downloadAPI = api(downloadName)
+        let infoRequest = try await request(path: listAPI.path, values: values(listName, method: "getinfo") + [
+            .init(name: "path", value: try pathParameter([root, file.path])),
+            .init(name: "additional", value: "[\"real_path\",\"size\",\"time\"]")
+        ])
+        var download = try await URLComponents(url: apiURL(path: downloadAPI.path), resolvingAgainstBaseURL: false)
+        download?.percentEncodedQuery = form(values(downloadName, method: "download") + [
+            .init(name: "path", value: try pathParameter([file.path])),
+            .init(name: "mode", value: "\"open\"")
+        ])
+        guard let url = download?.url, download?.percentEncodedQuery != nil else { throw NetworkMediaError.fileStationUnavailable }
+        let pool = allowsSelfSignedCertificates ? nil : DAVPlaybackTransport()
+        let version = PlaybackVersion(root: root, path: file.path, bytes: bytes, modified: modified)
+        let physicalRoot = try await check(version, request: infoRequest, pool: pool)
+        let reader = PlaybackReader(source: self, version: version, physicalRoot: physicalRoot,
+                                    infoRequest: infoRequest, downloadURL: url, pool: pool)
+        // Verify actual Range support before presenting the decoder.
+        _ = try await reader.read(offset: 0, count: Int(min(2, bytes)), checkBefore: false)
+        return reader
+    }
+
+    private struct PlaybackVersion: Sendable {
+        let root: DAVPath
+        let path: DAVPath
+        let bytes: Int64
+        let modified: Double
+    }
+
+    private func check(_ version: PlaybackVersion, request: URLRequest, pool: DAVPlaybackTransport?) async throws -> DAVPath {
+        let operation = DAVRequestOperation(request: request, credential: nil, limit: 128 * 1024,
+            status: 200, allowsSelfSignedCertificates: allowsSelfSignedCertificates, transport: pool)
+        let data = try await playbackData(operation)
+        let reply = try JSONDecoder().decode(Reply<Page>.self, from: data)
+        guard reply.success, let files = reply.data?.files, files.count == 2 else { throw NetworkMediaError.fileStationUnavailable }
+        let paths = try files.map { try DAVPath($0.path) }
+        guard let root = paths.firstIndex(of: version.root), let file = paths.firstIndex(of: version.path) else {
+            throw NetworkMediaPlaybackError.staleFile
+        }
+        let rootInfo = files[root], fileInfo = files[file]
+        let physicalRoot = try realPath(rootInfo), physicalFile = try realPath(fileInfo)
+        let suffix = version.path.encodedSegments.dropFirst(version.root.encodedSegments.count)
+        guard rootInfo.isdir, !fileInfo.isdir, rootInfo.additional?.is_symlink != true, fileInfo.additional?.is_symlink != true,
+              !physicalRoot.encodedSegments.isEmpty, physicalFile.encodedSegments == physicalRoot.encodedSegments + suffix else {
+            throw NetworkMediaError.outsideRoot
+        }
+        guard fileInfo.additional?.size == version.bytes, fileInfo.additional?.time?.mtime == version.modified else {
+            throw NetworkMediaPlaybackError.staleFile
+        }
+        return physicalRoot
+    }
+
+    private func playbackData(_ operation: DAVRequestOperation) async throws -> Data {
+        try Task.checkCancellation()
+        try await validate()
+        let data: Data
+        do {
+            data = try await withTaskCancellationHandler(operation: { try await operation.run() }, onCancel: { operation.cancel() })
+        } catch let error as URLError {
+            // A Foundation error can carry the upstream URL, which contains a session credential.
+            throw URLError(error.code)
+        }
+        try Task.checkCancellation()
+        try await validate()
+        return data
+    }
+
+    private struct PlaybackReader: NetworkMediaByteReader {
+        let source: FileStationSource
+        let version: PlaybackVersion
+        let physicalRoot: DAVPath
+        let infoRequest: URLRequest
+        let downloadURL: URL
+        let pool: DAVPlaybackTransport?
+        var byteCount: Int64 { version.bytes }
+        var fileName: String { version.path.name }
+
+        private func checkVersion() async throws {
+            guard try await source.check(version, request: infoRequest, pool: pool) == physicalRoot else {
+                throw NetworkMediaPlaybackError.staleFile
+            }
+        }
+
+        func read(offset: Int64, count: Int, checkBefore: Bool = true) async throws -> Data {
+            if checkBefore { try await checkVersion() }
+            var request = URLRequest(url: downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.setValue("bytes=\(offset)-\(offset + Int64(count) - 1)", forHTTPHeaderField: "Range")
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            let operation = DAVRequestOperation(request: request, credential: nil, limit: count,
+                status: 206, allowsSelfSignedCertificates: source.allowsSelfSignedCertificates,
+                exactBodyLength: count, transport: pool, validateResponse: { response in
+                    try WebDAVMediaResource.validateByteRange(response, url: downloadURL, offset: offset, count: count, total: byteCount)
+                })
+            let data: Data
+            do {
+                data = try await source.playbackData(operation)
+            } catch NetworkMediaError.http(401) {
+                throw NetworkMediaError.fileStationUnavailable
+            } catch NetworkMediaError.http(403) {
+                throw NetworkMediaError.fileStationUnavailable
+            } catch NetworkMediaError.http(200) {
+                throw NetworkMediaPlaybackError.invalidRangeResponse
+            }
+            // DSM need not send an HTTP version validator on Download. Recheck
+            // the indexed path and version before publishing any of this window.
+            try await checkVersion()
+            try Task.checkCancellation()
+            return data
+        }
+
+        func stream(offset: Int64, count: Int64, deliver: (Data) async throws -> Void) async throws {
+            guard offset >= 0, count > 0, offset < byteCount, count <= byteCount - offset else {
+                throw NetworkMediaPlaybackError.invalidRange
+            }
+            var position = offset
+            let end = offset + count
+            var window = WebDAVMediaResource.firstReadBytes
+            while position < end {
+                let length = Int(min(Int64(window), end - position))
+                try await deliver(try await read(offset: position, count: length))
+                position += Int64(length)
+                window = WebDAVMediaResource.nextReadBytes(after: window)
+            }
+        }
+    }
+
     public func list(_ directory: DAVPath) async throws -> [RemoteMediaEntry] {
         let name = "SYNO.FileStation.List", api = try await api(name)
         let root = directory.encodedSegments.isEmpty

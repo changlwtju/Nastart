@@ -387,14 +387,16 @@ actor PlaybackSessionCoordinator {
     func markStreamInterrupted(
         plan: PlaybackPlan,
         reason: String,
-        fallbackRoute: PlaybackRoute? = nil
+        fallbackPlan: PlaybackPlan? = nil
     ) async {
         await diagnostics.record(
             .streamInterrupted,
             plan: plan,
             metrics: ["reason": reason]
         )
-        guard let fallbackRoute else { return }
+        guard let fallbackPlan else { return }
+        activePlan = fallbackPlan
+        let fallbackRoute = fallbackPlan.primaryRoute
         await diagnostics.record(
             .fallbackSelected,
             plan: plan,
@@ -404,6 +406,15 @@ actor PlaybackSessionCoordinator {
                 PlaybackMetricKeys.playMethod: fallbackRoute.playMethod.rawValue
             ]
         )
+        // Associate subsequent clock, failure and telemetry events with the
+        // installed plan and route, rather than the alternative's old ID.
+        await diagnostics.record(.routeSelected, plan: fallbackPlan, metrics: [
+            PlaybackMetricKeys.routeKind: fallbackRoute.routeKind.rawValue,
+            PlaybackMetricKeys.playMethod: fallbackRoute.playMethod.rawValue,
+            PlaybackMetricKeys.decodeEngine: fallbackPlan.enginePolicy.rawValue,
+            PlaybackMetricKeys.firstFrameTargetMs: String(fallbackPlan.startupPolicy.firstFrameTargetMs),
+            "plannedStartSeconds": String(fallbackPlan.timeline.startTime)
+        ])
     }
 
     private func preloadStartupWindow(

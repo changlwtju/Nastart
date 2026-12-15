@@ -43,6 +43,12 @@ public struct FTPPath: Codable, Hashable, Sendable {
     public func appending(name: String) throws -> FTPPath {
         try FTPPath(components: components + [name])
     }
+    func appending(_ path: DAVPath) throws -> FTPPath {
+        do { return try FTPPath(components: components + path.decodedSegments) }
+        catch ValidationError.limitExceeded { throw FTPReadError.limit }
+        catch { throw FTPReadError.invalidInput }
+    }
+
     public func contains(_ candidate: FTPPath) -> Bool {
         guard components.count <= candidate.components.count else { return false }
         return zip(components, candidate.components).allSatisfy { Data($0.utf8) == Data($1.utf8) }

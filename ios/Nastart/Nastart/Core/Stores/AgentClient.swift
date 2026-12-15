@@ -523,7 +523,11 @@ private final class AgentCertificateTrustDelegate: NSObject, URLSessionTaskDeleg
     ) {
         guard let credential = CertificatePinStore.shared.credential(
             for: challenge,
-            expectedHost: expectedHost
+            expectedHost: expectedHost,
+            context: TLSPinDiagnosticsContext(
+                stage: "agentClient",
+                targetURL: task.currentRequest?.url ?? task.originalRequest?.url
+            )
         ) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return

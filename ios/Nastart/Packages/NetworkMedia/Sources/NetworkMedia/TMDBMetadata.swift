@@ -27,7 +27,11 @@ struct TMDBLookup: Hashable, Codable, Sendable {
 }
 
 struct TMDBMatch: Codable, Equatable, Sendable {
-    struct Person: Codable, Equatable, Sendable { let name: String; let role: String }
+    struct Person: Codable, Equatable, Sendable {
+        let name: String
+        let role: String
+        var profilePath: String? = nil
+    }
     let id: Int
     let kind: TMDBMediaKind
     let title: String
@@ -40,6 +44,7 @@ struct TMDBMatch: Codable, Equatable, Sendable {
     var genres: [String] = []
     var studios: [String] = []
     var directors: [String] = []
+    var directorProfiles: [String: String]?
     var cast: [Person] = []
     var posterPath: String?
     var backdropPath: String?
@@ -54,7 +59,27 @@ struct TMDBMatch: Codable, Equatable, Sendable {
         if result.genres.isEmpty { result.genres = genres }
         if result.studios.isEmpty { result.studios = studios }
         if result.directors.isEmpty { result.directors = directors }
-        if result.people.isEmpty { result.people = cast.map { .init(name: $0.name, role: $0.role) } }
+        if result.directorProfiles == nil, let directorProfiles, !directorProfiles.isEmpty {
+            result.directorProfiles = directorProfiles
+        } else if let directorProfiles, !directorProfiles.isEmpty {
+            var merged = result.directorProfiles ?? [:]
+            for (key, value) in directorProfiles where merged[key] == nil {
+                merged[key] = value
+            }
+            if !merged.isEmpty { result.directorProfiles = merged }
+        }
+        if result.people.isEmpty {
+            result.people = cast.map { .init(name: $0.name, role: $0.role, profilePath: $0.profilePath) }
+        } else if !cast.isEmpty {
+            let profiles = Dictionary(cast.compactMap { person in
+                person.profilePath.map { (person.name.lowercased(), $0) }
+            }, uniquingKeysWith: { first, _ in first })
+            for index in result.people.indices where result.people[index].profilePath == nil {
+                if let profilePath = profiles[result.people[index].name.lowercased()] {
+                    result.people[index].profilePath = profilePath
+                }
+            }
+        }
         return result
     }
 }
@@ -140,15 +165,15 @@ final class URLSessionTMDBTransport: NSObject, TMDBTransport, URLSessionTaskDele
 
 /// Rebuildable local copies, kept no longer than TMDB's terms allow (six months).
 actor TMDBService {
-    enum ImageSize: String, Sendable { case poster = "w500", backdrop = "w1280" }
+    enum ImageSize: String, Sendable { case poster = "w500", backdrop = "w1280", profile = "w185" }
     static let retention: TimeInterval = 180 * 86_400
     static let noMatchRetention: TimeInterval = 30 * 86_400
     private struct Entry: Codable { let fetched: Date; let match: TMDBMatch? }
     private struct Page: Decodable { let results: [TMDBMatcher.Candidate] }
     private struct Named: Decodable { let name: String? }
     private struct Details: Decodable {
-        struct Cast: Decodable { let name: String?; let character: String? }
-        struct Crew: Decodable { let name: String?; let job: String? }
+        struct Cast: Decodable { let name: String?; let character: String?; let profilePath: String? }
+        struct Crew: Decodable { let name: String?; let job: String?; let profilePath: String? }
         struct Credits: Decodable { let cast: [Cast]?; let crew: [Crew]? }
         var title: String?, name: String?, originalTitle: String?, originalName: String?
         var releaseDate: String?, firstAirDate: String?, overview: String?, tagline: String?
@@ -162,6 +187,7 @@ actor TMDBService {
     private let language: String
     private let now: @Sendable () -> Date
     private let maximumBytes: Int
+    private let trace: LocalArtworkTrace.Sink
     private var active = 0
     private var blockedUntil = Date.distantPast
     /// `api.themoviedb.org` times out on some networks, including mainland China, where `api.tmdb.org` still answers.
@@ -169,9 +195,11 @@ actor TMDBService {
     private var apiHosts = ["api.tmdb.org", "api.themoviedb.org"]
     init(directory: URL, transport: any TMDBTransport = URLSessionTMDBTransport(), language: String? = nil,
          maximumBytes: Int = 128 * 1024 * 1024, now: @escaping @Sendable () -> Date = { Date() },
+         trace: @escaping LocalArtworkTrace.Sink = LocalArtworkTrace.sink,
          credential: @escaping @Sendable () -> TMDBCredential?) {
         self.directory = directory; self.transport = transport; self.credential = credential; self.now = now
         self.maximumBytes = max(1, maximumBytes)
+        self.trace = trace
         self.language = language ?? (Locale.preferredLanguages.first?.hasPrefix("en") == true ? "en-US" : "zh-CN")
     }
 
@@ -182,31 +210,45 @@ actor TMDBService {
     /// `nil` means TMDB has nothing certain for this title. Network failures throw and are not remembered.
     func match(_ lookup: TMDBLookup) async throws -> TMDBMatch? {
         try Task.checkCancellation()
-        let file = directory.appendingPathComponent(Self.hash("match|" + language + "|" + lookup.identity) + ".json")
+        let traceID = Self.traceID(lookup)
+        let file = directory.appendingPathComponent(Self.hash("match2|" + language + "|" + lookup.identity) + ".json")
         if let entry = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode(Entry.self, from: $0) }),
            now().timeIntervalSince(entry.fetched) < (entry.match == nil ? Self.noMatchRetention : Self.retention),
-           now() >= entry.fetched { return entry.match }
+           now() >= entry.fetched {
+            trace(traceID, "tmdb", "match-cache", entry.match == nil ? "cached-no-match" : "hit")
+            return entry.match
+        }
         guard let credential = credential() else { throw TMDBError.missingCredential }
         try await acquire(); defer { active -= 1 }
+        let result = try await resolve(lookup, credential: credential, traceID: traceID)
+        write(try JSONEncoder().encode(Entry(fetched: now(), match: result)), to: file)
+        return result
+    }
+
+    private func resolve(_ lookup: TMDBLookup, credential: TMDBCredential, traceID: String) async throws -> TMDBMatch? {
         var id = lookup.knownID
         var result: TMDBMatch?
         if let known = id {
-            do { result = try await details(id: known, kind: lookup.kind, credential: credential) }
+            do { result = try await details(id: known, kind: lookup.kind, credential: credential, traceID: traceID) }
             catch TMDBError.unavailable { id = nil }
         }
         if result == nil, lookup.knownID == nil || id == nil {
             for query in lookup.searchTitles {
                 let data = try await get(path: "/3/search/" + lookup.kind.rawValue, query: [
                     .init(name: "query", value: query), .init(name: "language", value: language),
-                    .init(name: "include_adult", value: "false")], credential: credential)
-                guard let page = try? Self.decoder.decode(Page.self, from: data) else { throw TMDBError.unavailable }
-                if let chosen = TMDBMatcher.choose(page.results, lookup: lookup, query: query) {
-                    result = try await details(id: chosen, kind: lookup.kind, credential: credential)
+                    .init(name: "include_adult", value: "false")], credential: credential, result: requestTrace(traceID, stage: "search"))
+                guard let page = try? Self.decoder.decode(Page.self, from: data) else {
+                    trace(traceID, "tmdb", "search", "decode-failed")
+                    throw TMDBError.unavailable
+                }
+                let chosen = TMDBMatcher.choose(page.results, lookup: lookup, query: query)
+                trace(traceID, "tmdb", "search", "count=\(page.results.count) selected=\(chosen != nil)")
+                if let chosen {
+                    result = try await details(id: chosen, kind: lookup.kind, credential: credential, traceID: traceID)
                     break
                 }
             }
         }
-        write(try JSONEncoder().encode(Entry(fetched: now(), match: result)), to: file)
         return result
     }
 
@@ -225,16 +267,71 @@ actor TMDBService {
 
     func clear() { try? FileManager.default.removeItem(at: directory) }
 
-    private func details(id: Int, kind: TMDBMediaKind, credential: TMDBCredential) async throws -> TMDBMatch {
+    #if DEBUG
+    func inspectUncachedLookup(_ lookup: TMDBLookup) async throws -> Int? {
+        guard let credential = credential() else { throw TMDBError.missingCredential }
+        try await acquire(); defer { active -= 1 }
+        return try await resolve(lookup, credential: credential, traceID: Self.traceID(lookup))?.id
+    }
+
+    func inspectComparisonDetail(_ lookup: TMDBLookup, providerID: Int) async throws {
+        guard providerID > 0 else { throw TMDBError.unavailable }
+        guard let credential = credential() else { throw TMDBError.missingCredential }
+        try await acquire(); defer { active -= 1 }
+        _ = try await details(id: providerID, kind: lookup.kind, credential: credential, traceID: Self.traceID(lookup))
+    }
+
+    /// Explicit image inventory for a diagnostic comparison. Ordinary matches use the detail fields.
+    func inspectImageList(for lookup: TMDBLookup, providerID: Int, includeNeutral: Bool) async throws {
+        struct ImageList: Decodable {
+            struct Image: Decodable { let filePath: String; let iso6391: String? }
+            let posters: [Image]
+            let backdrops: [Image]
+        }
+        guard providerID > 0 else { throw TMDBError.unavailable }
+        guard let credential = credential() else { throw TMDBError.missingCredential }
+        try await acquire(); defer { active -= 1 }
+        let traceID = Self.traceID(lookup)
+        let stage = includeNeutral ? "images-selected-languages" : "images-unfiltered"
+        let query: [URLQueryItem] = includeNeutral ? [.init(name: "include_image_language", value: "zh,en,null")] : []
+        let data = try await get(path: "/3/\(lookup.kind.rawValue)/\(providerID)/images", query: query,
+                                 credential: credential, result: requestTrace(traceID, stage: stage))
+        guard let list = try? Self.decoder.decode(ImageList.self, from: data) else {
+            trace(traceID, "tmdb", stage, "decode-failed")
+            throw TMDBError.unavailable
+        }
+        for (role, images) in [("poster", list.posters), ("backdrop", list.backdrops)] {
+            let valid = images.filter { TMDBMatcher.validImagePath($0.filePath) != nil }
+            trace(traceID, "tmdb-" + role, stage, "count=\(images.count) usable=\(valid.count) neutral=\(valid.filter { $0.iso6391 == nil }.count)")
+        }
+    }
+    #endif
+
+    private func details(id: Int, kind: TMDBMediaKind, credential: TMDBCredential, traceID: String) async throws -> TMDBMatch {
         let path = "/3/\(kind.rawValue)/\(id)"
-        let data = try await get(path: path, query: [.init(name: "language", value: language), .init(name: "append_to_response", value: "credits")], credential: credential)
-        guard let details = try? Self.decoder.decode(Details.self, from: data) else { throw TMDBError.unavailable }
+        let data = try await get(path: path, query: [.init(name: "language", value: language), .init(name: "append_to_response", value: "credits")],
+                                 credential: credential, result: requestTrace(traceID, stage: "details"))
+        guard let details = try? Self.decoder.decode(Details.self, from: data) else {
+            trace(traceID, "tmdb", "details", "decode-failed")
+            throw TMDBError.unavailable
+        }
+        let poster = TMDBMatcher.validImagePath(details.posterPath)
+        let backdrop = TMDBMatcher.validImagePath(details.backdropPath)
+        trace(traceID, "tmdb-poster", "details", poster != nil ? "usable" : details.posterPath == nil ? "absent" : "invalid-path")
+        trace(traceID, "tmdb-backdrop", "details", backdrop != nil ? "usable" : details.backdropPath == nil ? "absent" : "invalid-path")
         var overview = Self.text(details.overview)
         if overview == nil, language != "en-US",
-           let english = try? await get(path: path, query: [.init(name: "language", value: "en-US")], credential: credential),
+           let english = try? await get(path: path, query: [.init(name: "language", value: "en-US")], credential: credential,
+                                        result: requestTrace(traceID, stage: "details-overview-fallback")),
            let fallback = try? Self.decoder.decode(Details.self, from: english) { overview = Self.text(fallback.overview) }
-        var directors = (details.credits?.crew ?? []).filter { $0.job == "Director" }.compactMap { Self.text($0.name) }
+        let crewDirectors = (details.credits?.crew ?? []).filter { $0.job == "Director" }
+        var directors = crewDirectors.compactMap { Self.text($0.name) }
         if directors.isEmpty { directors = (details.createdBy ?? []).compactMap { Self.text($0.name) } }
+        let directorProfiles = Dictionary(crewDirectors.compactMap { crew -> (String, String)? in
+            guard let name = Self.text(crew.name),
+                  let path = TMDBMatcher.validImagePath(crew.profilePath) else { return nil }
+            return (name.lowercased(), path)
+        }, uniquingKeysWith: { first, _ in first })
         return TMDBMatch(id: id, kind: kind, title: Self.text(details.title ?? details.name) ?? "",
             originalTitle: Self.text(details.originalTitle ?? details.originalName),
             year: (details.releaseDate ?? details.firstAirDate).flatMap { Int($0.prefix(4)) },
@@ -244,13 +341,28 @@ actor TMDBService {
             genres: (details.genres ?? []).compactMap { Self.text($0.name) },
             studios: Array((details.productionCompanies ?? []).compactMap { Self.text($0.name) }.prefix(3)),
             directors: Array(directors.prefix(4)),
+            directorProfiles: directorProfiles.isEmpty ? nil : directorProfiles,
             cast: Array((details.credits?.cast ?? []).compactMap { person in
-                Self.text(person.name).map { TMDBMatch.Person(name: $0, role: Self.text(person.character) ?? "演员") }
+                Self.text(person.name).map {
+                    TMDBMatch.Person(
+                        name: $0,
+                        role: Self.text(person.character) ?? "演员",
+                        profilePath: TMDBMatcher.validImagePath(person.profilePath)
+                    )
+                }
             }.prefix(18)),
-            posterPath: TMDBMatcher.validImagePath(details.posterPath), backdropPath: TMDBMatcher.validImagePath(details.backdropPath))
+            posterPath: poster, backdropPath: backdrop)
     }
 
-    private func get(path: String, query: [URLQueryItem], credential: TMDBCredential) async throws -> Data {
+    private static let traceSalt = UUID().uuidString
+    private static func traceID(_ lookup: TMDBLookup) -> String { String(hash(traceSalt + "|" + lookup.identity).prefix(16)) }
+
+    private func requestTrace(_ identity: String, stage: String) -> @Sendable (String) -> Void {
+        { [trace] result in trace(identity, "tmdb", stage, result) }
+    }
+
+    private func get(path: String, query: [URLQueryItem], credential: TMDBCredential,
+                     result: (@Sendable (String) -> Void)? = nil) async throws -> Data {
         var components = URLComponents()
         components.scheme = "https"; components.path = path
         var items = query
@@ -262,7 +374,7 @@ actor TMDBService {
             var request = URLRequest(url: url)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             if !credential.isV3Key { request.setValue("Bearer " + credential.value, forHTTPHeaderField: "Authorization") }
-            do { return try await send(request) }
+            do { return try await send(request, result: result) }
             catch TMDBError.unreachable {
                 try Task.checkCancellation()
                 if apiHosts.first == host { apiHosts.append(apiHosts.removeFirst()) }
@@ -271,14 +383,15 @@ actor TMDBService {
         throw TMDBError.unavailable
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        guard now() >= blockedUntil else { throw TMDBError.rateLimited }
+    private func send(_ request: URLRequest, result: (@Sendable (String) -> Void)? = nil) async throws -> Data {
+        guard now() >= blockedUntil else { result?("rate-limit-active"); throw TMDBError.rateLimited }
         let data: Data, response: HTTPURLResponse
         do { (data, response) = try await transport.response(for: request) }
         catch is CancellationError { throw CancellationError() }
         catch let error as URLError where error.code == .cancelled { throw CancellationError() }
         // System errors can quote the URL, which may hold a v3 key. They stay here.
-        catch { throw TMDBError.unreachable }
+        catch { result?("request-failed"); throw TMDBError.unreachable }
+        result?("http-\(response.statusCode)")
         switch response.statusCode {
         case 200..<300: return data
         case 401: throw TMDBError.invalidCredential

@@ -16,7 +16,7 @@ struct DirectMediaPlayerSetupView: View {
             Section {
                 Text("player.direct.intro")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .fixedSize(horizontal: false, vertical: true)
             }.nastartListSection()
 
@@ -48,9 +48,10 @@ struct DirectMediaPlayerSetupView: View {
                 }
             } footer: {
                 Text("player.direct.footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
         }
-        .nastartReadableWidth().nastartPageTheme()
+        .nastartInlineStackedPageList()
         .navigationTitle("player.open_stream")
         .navigationBarTitleDisplayMode(.inline)
         .alert("player.url.invalid", isPresented: $showValidationError) {

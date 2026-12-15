@@ -8,6 +8,15 @@ public struct MediaCredit: Equatable, Sendable {
     public let role: String
     public let imageID: String?
     public let imageTag: String?
+    public let tmdbProfilePath: String?
+
+    public init(name: String, role: String, imageID: String?, imageTag: String?, tmdbProfilePath: String? = nil) {
+        self.name = name
+        self.role = role
+        self.imageID = imageID
+        self.imageTag = imageTag
+        self.tmdbProfilePath = tmdbProfilePath
+    }
 }
 public struct JellyfinCreditsSource: Sendable {
     public let identity: String

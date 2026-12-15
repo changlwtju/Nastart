@@ -18,10 +18,13 @@ public struct NetworkMediaPlaybackSource: Sendable {
     public let byteCount: Int64
     public let fileExtension: String
     public let stableID: String
+    private let ftpResource: FTPMediaResource?
+    public var playbackFailureMessage: String? { ftpResource?.playbackFailure?.errorDescription }
     /// Ignore a saved position for this one playback. The saved position is overwritten as it plays.
     public var startsFromBeginning = false
 
-    init(library: NetworkLibrary, file: RemoteMediaEntry, playbackURL: URL, title: String) throws {
+    init(library: NetworkLibrary, file: RemoteMediaEntry, playbackURL: URL, title: String,
+         validatedReader: (any NetworkMediaByteReader)? = nil) throws {
         guard playbackURL.scheme == "http", playbackURL.host == "127.0.0.1",
               playbackURL.port != nil, playbackURL.user == nil, playbackURL.password == nil,
               playbackURL.query == nil, playbackURL.fragment == nil else {
@@ -30,23 +33,32 @@ public struct NetworkMediaPlaybackSource: Sendable {
         let scope = try WebDAVScope(storageAddress: library.address)
         // The source's credential stays with the bridge; this only checks the file.
         let bytes: Int64
-        if scope.ftpSecurity != nil { bytes = try FTPMediaResource(library: library, file: file, credential: nil).byteCount }
+        if let validatedReader { bytes = validatedReader.byteCount }
+        else if scope.ftpSecurity != nil { bytes = try FTPMediaResource(library: library, file: file, credential: nil).byteCount }
         else if scope.isSMB { bytes = try SMBMediaResource(library: library, file: file, credential: nil).byteCount }
         else if scope.isSFTP { bytes = try SFTPMediaResource(library: library, file: file, credential: nil).byteCount }
         else { bytes = try WebDAVMediaResource(library: library, file: file).byteCount }
         try self.init(library: library, file: file, transport: .bridge(playbackURL),
-                      title: title, bytes: bytes, origin: scope.baseURL)
+                      title: title, bytes: bytes, origin: scope.baseURL,
+                      ftpResource: validatedReader as? FTPMediaResource)
     }
 
     init(library: NetworkLibrary, file: RemoteMediaEntry, credential: WebDAVCredential?, title: String) throws {
         let reader = try networkMediaReader(library: library, file: file, credential: credential)
+        try self.init(library: library, file: file, reader: reader, title: title)
+    }
+
+    init(library: NetworkLibrary, file: RemoteMediaEntry, reader: any NetworkMediaByteReader, title: String) throws {
         try self.init(library: library, file: file, transport: .reader(reader), title: title, bytes: reader.byteCount,
-                      origin: WebDAVScope(storageAddress: library.address).baseURL)
+                      origin: WebDAVScope(storageAddress: library.address).baseURL, ftpResource: reader as? FTPMediaResource)
     }
 
     private init(library: NetworkLibrary, file: RemoteMediaEntry, transport: Transport, title: String,
-                 bytes: Int64, origin: URL) throws {
+                 bytes: Int64, origin: URL, ftpResource: FTPMediaResource?) throws {
+        guard library.files.contains(file), file.path != library.root, file.path.isWithin(library.root),
+              file.size == bytes, bytes > 0 else { throw NetworkMediaPlaybackError.staleFile }
         self.transport = transport
+        self.ftpResource = ftpResource
         originURL = origin
         self.title = title; byteCount = bytes
         fileExtension = (file.path.name as NSString).pathExtension.lowercased()

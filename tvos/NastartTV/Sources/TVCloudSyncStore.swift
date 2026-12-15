@@ -46,6 +46,9 @@ final class TVCloudSyncStore: ObservableObject {
     private var serviceSynchronization: Task<Void, Never>?
     private var tasksSynchronization: Task<Void, Never>?
 
+    var hasCloudDatabase: Bool { database != nil }
+    var hasPendingChanges: Bool { pending != nil || pendingTasks != nil }
+
     init(
         defaults: UserDefaults = .standard,
         database: (any CloudSyncDatabase)? = nil,

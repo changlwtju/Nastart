@@ -84,12 +84,20 @@
         "A0A0A0A0A0A0A0A0A0A0A006" = { isa = PBXBuildFile; productRef = "A0A0A0A0A0A0A0A0A0A0A002"; };
         "A0A0A0A0A0A0A0A0A0A0A003" = { isa = PBXBuildFile; productRef = "A0A0A0A0A0A0A0A0A0A0A002"; };
         "A0A0A0A0A0A0A0A0A0A0A004" = { isa = PBXBuildFile; productRef = "A0A0A0A0A0A0A0A0A0A0A002"; settings = { ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy); }; };
-        "A0A0A0A0A0A0A0A0A0A0A005" = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ("A0A0A0A0A0A0A0A0A0A0A004"); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0; };
+        "E02612030000000000000001" = { isa = XCLocalSwiftPackageReference; relativePath = "../../ios/Nastart/Packages/UDFRead"; };
+        "E02612030000000000000002" = { isa = XCSwiftPackageProductDependency; package = "E02612030000000000000001"; productName = UDFRead; };
+        "E02612030000000000000003" = { isa = PBXBuildFile; productRef = "E02612030000000000000002"; };
+        "E02612030000000000000004" = { isa = PBXBuildFile; productRef = "E02612030000000000000002"; settings = { ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy); }; };
+        "E02612030000000000000005" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../ios/Nastart/Nastart/Features/Launchpad/ISOPlaybackAdapter.swift"; sourceTree = SOURCE_ROOT; };
+        "E02612030000000000000006" = { isa = PBXBuildFile; fileRef = "E02612030000000000000005"; };
+        "A0A0A0A0A0A0A0A0A0A0A005" = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ("A0A0A0A0A0A0A0A0A0A0A004", "E02612030000000000000004"); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0; };
 
 		"5CB4CA877082BE838906D46F" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVDSMClient.swift"; sourceTree = "<group>"; };
 		"98BB0B3EA7206302396BF073" = { isa = PBXBuildFile; fileRef = "5CB4CA877082BE838906D46F"; };
 		"58589B594EB5FBF9C72EE55B" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVNASViews.swift"; sourceTree = "<group>"; };
+		"A647FF34E304458BA631DC81" = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TVTaskViews.swift"; sourceTree = "<group>"; };
 		"2151F6EEEB448FAFA182A83B" = { isa = PBXBuildFile; fileRef = "58589B594EB5FBF9C72EE55B"; };
+		"A647FF34E304458BA631DC82" = { isa = PBXBuildFile; fileRef = "A647FF34E304458BA631DC81"; };
 		"A011C0A011C0A011C0A011C0" = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
 		"B011C0B011C0B011C0B011C0" = { isa = PBXBuildFile; fileRef = "A011C0A011C0A011C0A011C0"; };
 		"A011C0A011C0A011C0A011C1" = { isa = PBXFileReference; lastKnownFileType = text.xml; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
@@ -159,6 +167,7 @@
 
 				"5CB4CA877082BE838906D46F",
 				"58589B594EB5FBF9C72EE55B",
+				"A647FF34E304458BA631DC81",
 				"C11222030000000000000003",
 				"C11222030000000000000002",
 				"C11222030000000000000001",
@@ -194,6 +203,9 @@
 			"children" = (
 				"39B30539CB2886BD05253E1B",
 				"C11222030000000000000004",
+				"D12040000000000000000001",
+				"D12040000000000000000003",
+				"D12040000000000000000005",
 			);
 			"path" = "Tests";
 			"sourceTree" = "<group>";
@@ -271,6 +283,7 @@
 
 				"98BB0B3EA7206302396BF073",
 				"2151F6EEEB448FAFA182A83B",
+				"A647FF34E304458BA631DC82",
 				"B11222030000000000000003",
 				"B11222030000000000000002",
 				"B11222030000000000000001",
@@ -292,6 +305,7 @@
 				"98B02F47963632BD555C244D",
 				"C58EB8AD6AC5028E0BEE4B86",
 				"D02611300000000000000005",
+				"E02612030000000000000006",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -302,6 +316,7 @@
                 "A0A0A0A0A0A0A0A0A0A0A003",
                 "C02610260000000000000003",
                 "D02611300000000000000003",
+                "E02612030000000000000003",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -311,8 +326,36 @@
 			"files" = (
 				"B011C0B011C0B011C0B011C0",
 				"B011C0B011C0B011C0B011C1",
+				"C0DE20261215000000000004",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"C0DE20261215000000000001" = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = en;
+			path = Resources/en.lproj/P1.strings;
+			sourceTree = SOURCE_ROOT;
+		};
+		"C0DE20261215000000000002" = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = "zh-Hans";
+			path = "Resources/zh-Hans.lproj/P1.strings";
+			sourceTree = SOURCE_ROOT;
+		};
+		"C0DE20261215000000000003" = {
+			isa = PBXVariantGroup;
+			children = (
+				"C0DE20261215000000000001",
+				"C0DE20261215000000000002",
+			);
+			name = P1.strings;
+			sourceTree = "<group>";
+		};
+		"C0DE20261215000000000004" = {
+			isa = PBXBuildFile;
+			fileRef = "C0DE20261215000000000003";
 		};
 		"0621BAEABF7BDBECE77CA9F5" = {
 			"isa" = "XCBuildConfiguration";
@@ -385,7 +428,7 @@
 		};
 		"AFA453D66BD56200F8309211" = {
 			"isa" = "PBXNativeTarget";
-            packageProductDependencies = ("A0A0A0A0A0A0A0A0A0A0A002", "C02610260000000000000002", "D02611300000000000000002");
+            packageProductDependencies = ("A0A0A0A0A0A0A0A0A0A0A002", "C02610260000000000000002", "D02611300000000000000002", "E02612030000000000000002");
 			"buildConfigurationList" = "26C993D45E1364D496B1121A";
 			"buildPhases" = (
 				"85D2836A1C73E754B912DF63",
@@ -434,8 +477,41 @@
 			"isa" = "PBXResourcesBuildPhase";
 			"buildActionMask" = 2147483647;
 			"files" = (
+				"D12040000000000000000002",
+				"D12040000000000000000004",
+				"D12040000000000000000006",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"D12040000000000000000001" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "file";
+			"path" = "Fixtures/paused-pgs.m2ts";
+			"sourceTree" = "<group>";
+		};
+		"D12040000000000000000002" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D12040000000000000000001";
+		};
+		"D12040000000000000000003" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "file";
+			"path" = "Fixtures/audio-switch-intra.m2ts";
+			"sourceTree" = "<group>";
+		};
+		"D12040000000000000000004" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D12040000000000000000003";
+		};
+		"D12040000000000000000005" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "file";
+			"path" = "Fixtures/audio-switch-long-gop.m2ts";
+			"sourceTree" = "<group>";
+		};
+		"D12040000000000000000006" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D12040000000000000000005";
 		};
 		"C5134DBDAEA213BEB8A402E6" = {
 			"isa" = "XCBuildConfiguration";
@@ -672,6 +748,7 @@
 		"F8793245419C1202F976993A" = {
 			"isa" = "PBXGroup";
 			"children" = (
+				"C0DE20261215000000000003",
 				"A011C0A011C0A011C0A011C0",
 				"A011C0A011C0A011C0A011C1",
 				"A011C0A011C0A011C0A011C2",
@@ -714,7 +791,7 @@
 		};
 		"DA75D0EE092E82CC5364D451" = {
 			"isa" = "PBXProject";
-            packageReferences = ("A0A0A0A0A0A0A0A0A0A0A001", "C02610260000000000000001", "D02611300000000000000001");
+            packageReferences = ("A0A0A0A0A0A0A0A0A0A0A001", "C02610260000000000000001", "D02611300000000000000001", "E02612030000000000000001");
 			"attributes" = {
 				"LastUpgradeCheck" = "2700";
 				"TargetAttributes" = {

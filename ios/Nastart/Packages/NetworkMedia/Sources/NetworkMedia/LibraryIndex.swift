@@ -34,6 +34,7 @@ public struct NetworkLibrary: Codable, Identifiable, Equatable, Sendable {
     public var lastCompletedScan: Date?
     public var corrections: [LocalMediaCorrection]?
     public var artworkScanVersion: Int?
+    static let indexedBackdropVersion = 6
     public init(id: UUID = UUID(), name: String, scope: WebDAVScope, root: DAVPath, fileStationAccount: String? = nil, connectionID: UUID? = nil) {
         self.connectionID = connectionID
         self.fileStationAccount = fileStationAccount
@@ -83,117 +84,341 @@ public enum ReadOnlyLibraryScanner {
     public static func scan(source: any ReadOnlyDirectorySource, root: DAVPath,
                             maxEntries: Int = 100_000, maxDirectories: Int = 10_000,
                             maxMetadataBytes: Int = 32 * 1024 * 1024, maxMetadataFiles: Int = 4096,
+                            maxConcurrency: Int = 6,
+                            previousFiles: [RemoteMediaEntry] = [],
+                            artworkLibraryID: UUID? = nil,
                             progress: @Sendable (Int) async -> Void = { _ in }) async throws -> [RemoteMediaEntry] {
-        guard maxEntries > 0, maxDirectories > 0 else { throw NetworkMediaError.limitExceeded }
-        var pending = [root], cursor = 0, seen = Set<String>(), videos: [RemoteMediaEntry] = []
+        try Task.checkCancellation()
+        guard maxEntries > 0, maxDirectories > 0, maxMetadataBytes >= 0 else { throw NetworkMediaError.limitExceeded }
+        let artworkLibraryID = source is WebDAVClient ? artworkLibraryID : nil
+        let workerLimit = max(1, maxConcurrency)
+        let previousVideos = Dictionary(
+            previousFiles.map { ($0.path, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var previousSeries: [DAVPath: LocalSeriesMetadata] = [:]
+        for file in previousFiles {
+            if let series = file.metadata?.series {
+                previousSeries[series.folder] = series
+            }
+        }
+
+        var pending = [root], visitedDirectories = 0, seen = Set<String>(), videos: [RemoteMediaEntry] = []
         var metadataBytes = 0, metadataFiles = 0
         var discMetadata: [DAVPath: LocalMediaMetadata] = [:]
         var seriesMetadata: [DAVPath: LocalSeriesMetadata] = [:]
-        while cursor < pending.count {
+
+        while visitedDirectories < pending.count {
             try Task.checkCancellation()
-            let directory = pending[cursor]; cursor += 1
-            guard cursor <= maxDirectories, directory.encodedSegments.count - root.encodedSegments.count <= 64 else { throw NetworkMediaError.limitExceeded }
-            let entries = try await source.list(directory)
-            try Task.checkCancellation()
-            for item in entries {
-                guard item.path.isWithin(root), item.path.parent == directory, seen.insert(item.id).inserted else { throw NetworkMediaError.incompleteListing }
-                guard seen.count <= maxEntries else { throw NetworkMediaError.limitExceeded }
-                if item.isDirectory { pending.append(item.path) }
-            }
-            let sidecars = NFOSidecarSelection(siblings: entries)
-            let seriesNFO = entries.filter { !$0.isDirectory && $0.path.name.lowercased() == "tvshow.nfo" }
-            if seriesNFO.count == 1, let nfo = seriesNFO.first, (nfo.size ?? 0) <= NFOReader.maxBytes,
-               let reader = source as? any ReadOnlyMetadataSource {
-                metadataFiles += 1
-                guard metadataFiles <= maxMetadataFiles else { throw NetworkMediaError.limitExceeded }
-                do {
-                    let data = try await reader.readNFO(nfo.path, root: root)
-                    try Task.checkCancellation(); metadataBytes += data.count
-                    guard metadataBytes <= maxMetadataBytes else { throw NetworkMediaError.limitExceeded }
-                    seriesMetadata[directory] = try NFOReader.parseSeries(data, folder: directory)
-                } catch NetworkMediaError.invalidMetadata { }
-            }
-            // Existing movie-level TMM output lives above BDMV/STREAM. Read it
-            // once only when that folder was actually visited inside the root.
-            if let proxy = try BluRayLayout.metadataProxy(in: directory, siblings: entries) {
-                let siblings = entries + [proxy]
-                var metadata = MediaFilenameParser.identify(proxy.path)
-                let (nfo, notice) = NFOSidecarSelection(siblings: siblings).candidate(video: proxy)
-                metadata.notice = notice
-                if let nfo, let reader = source as? any ReadOnlyMetadataSource {
-                    if (nfo.size ?? 0) > NFOReader.maxBytes { metadata.notice = .oversizedNFO }
-                    else {
-                        metadataFiles += 1
-                        guard metadataFiles <= maxMetadataFiles else { throw NetworkMediaError.limitExceeded }
-                        do {
-                            let data = try await reader.readNFO(nfo.path, root: root)
-                            try Task.checkCancellation()
-                            metadataBytes += data.count
-                            guard metadataBytes <= maxMetadataBytes else { throw NetworkMediaError.limitExceeded }
-                            metadata = try NFOReader.parse(data, fallback: metadata, path: nfo.path)
-                        } catch NetworkMediaError.invalidMetadata { metadata.notice = .invalidNFO }
-                    }
+            let remainingBudget = maxDirectories - visitedDirectories
+            guard remainingBudget > 0 else { throw NetworkMediaError.limitExceeded }
+            let batchCount = min(workerLimit, remainingBudget, pending.count - visitedDirectories)
+            let end = visitedDirectories + batchCount
+            let batch = Array(pending[visitedDirectories..<end])
+            for directory in batch {
+                guard directory.encodedSegments.count - root.encodedSegments.count <= 64 else {
+                    throw NetworkMediaError.limitExceeded
                 }
-                metadata.artwork = LocalArtworkSelection(siblings: siblings).candidate(video: proxy)
-                discMetadata[directory] = metadata
             }
-            var directoryVideos: [RemoteMediaEntry] = []
-            for var item in entries where item.isVideo {
+            visitedDirectories += batch.count
+
+            let batchEntries = try await listDirectories(batch, source: source)
+
+            for (directory, entries) in zip(batch, batchEntries) {
                 try Task.checkCancellation()
-                var metadata = MediaFilenameParser.identify(item.path)
-                if metadata.details == nil { metadata.details = MediaFilenameParser.technicalDetails(item.path) }
-                let (sidecar, notice) = sidecars.candidate(video: item)
-                metadata.notice = notice
-                if let sidecar, let reader = source as? any ReadOnlyMetadataSource {
-                    if (sidecar.size ?? 0) > NFOReader.maxBytes { metadata.notice = .oversizedNFO }
-                    else {
-                        metadataFiles += 1
-                        guard metadataFiles <= maxMetadataFiles else { throw NetworkMediaError.limitExceeded }
-                        do {
-                            let data = try await reader.readNFO(sidecar.path, root: root)
-                            try Task.checkCancellation()
-                            metadataBytes += data.count
-                            guard metadataBytes <= maxMetadataBytes else { throw NetworkMediaError.limitExceeded }
-                            metadata = try NFOReader.parseOrReleaseNotes(data, fallback: metadata, path: sidecar.path)
-                        } catch NetworkMediaError.invalidMetadata { metadata.notice = .invalidNFO }
-                        // An advertised sidecar that becomes inaccessible is an incomplete scan.
-                        // Do not erase previously good metadata on permission/network failures.
+                for item in entries {
+                    guard item.path.isWithin(root), item.path.parent == directory, seen.insert(item.id).inserted else {
+                        throw NetworkMediaError.incompleteListing
+                    }
+                    guard seen.count <= maxEntries else { throw NetworkMediaError.limitExceeded }
+                    if item.isDirectory {
+                        guard pending.count < maxDirectories else { throw NetworkMediaError.limitExceeded }
+                        pending.append(item.path)
                     }
                 }
-                if let folder = BluRayLayout.movieFolder(for: item.path), let inherited = discMetadata[folder] {
-                    if metadata.origin != .nfo { metadata = inherited }
-                    else if metadata.artwork == nil { metadata.artwork = inherited.artwork }
+
+                let sidecars = NFOSidecarSelection(siblings: entries)
+                let seriesNFOList = entries.filter { !$0.isDirectory && $0.path.name.lowercased() == "tvshow.nfo" }
+                let selectedSeriesNFO = seriesNFOList.count == 1 ? seriesNFOList.first : nil
+
+                // Plan all uncached NFO reads in this directory before fetching them concurrently.
+                var nfoRequests: [RemoteMediaEntry] = []
+                var queuedNFOPaths = Set<DAVPath>()
+                func queueNFO(_ entry: RemoteMediaEntry) throws {
+                    guard queuedNFOPaths.insert(entry.path).inserted else { return }
+                    metadataFiles += 1
+                    guard metadataFiles <= maxMetadataFiles else { throw NetworkMediaError.limitExceeded }
+                    nfoRequests.append(entry)
                 }
-                item.metadata = metadata; directoryVideos.append(item)
-            }
-            // Use resolved NFO identities when deciding whether CD files may
-            // share a generic poster; conflicting movies must stay distinct.
-            let artwork = LocalArtworkSelection(siblings: entries.filter { !$0.isVideo } + directoryVideos)
-            let hasSeasonFolders = entries.contains { $0.isDirectory && SeriesLayout.season($0.path.name) != nil }
-            let episodeNames = Set(directoryVideos.filter { $0.metadata?.kind == .episode }.compactMap { SeriesLayout.explicitTitle($0) })
-            let onlyEpisodes = !directoryVideos.isEmpty && directoryVideos.allSatisfy { $0.metadata?.kind == .episode }
-            let inheritsSeries = seriesMetadata.keys.contains { $0 != directory && directory.isWithin($0) }
-            if seriesMetadata[directory] != nil || (!inheritsSeries && SeriesLayout.season(directory.name) == nil &&
-                ((hasSeasonFolders && directoryVideos.isEmpty) || (onlyEpisodes && episodeNames.count <= 1))) {
-                var info = seriesMetadata[directory] ?? LocalSeriesMetadata(folder: directory, title: episodeNames.first ?? directory.name)
-                if !info.title.isEmpty {
-                    info.artwork = LocalArtworkSelection.seriesCandidate(siblings: entries, folder: directory)
-                    seriesMetadata[directory] = info
+
+                var reusedSeries: LocalSeriesMetadata?
+                if let nfo = selectedSeriesNFO, (nfo.size ?? 0) <= NFOReader.maxBytes,
+                   source is any ReadOnlyMetadataSource {
+                    if let cached = previousSeries[directory],
+                       let fp = LocalMediaMetadata.sidecarFingerprint(for: nfo),
+                       cached.nfoFingerprint == fp {
+                        reusedSeries = cached
+                    } else {
+                        try queueNFO(nfo)
+                    }
                 }
-            }
-            for var item in directoryVideos {
-                if let reference = artwork.candidate(video: item) { item.metadata?.artwork = reference }
-                if item.metadata?.kind == .episode {
-                    item.metadata?.series = seriesMetadata.filter { item.path.isWithin($0.key) }
-                        .max { $0.key.encodedSegments.count < $1.key.encodedSegments.count }?.value
+
+                var blurayProxy: RemoteMediaEntry?
+                var blurayFallback: LocalMediaMetadata?
+                var bluraySidecar: RemoteMediaEntry?
+                if let proxy = try BluRayLayout.metadataProxy(in: directory, siblings: entries) {
+                    let siblings = entries + [proxy]
+                    var metadata = MediaFilenameParser.identify(proxy.path)
+                    let (nfo, notice) = NFOSidecarSelection(siblings: siblings).candidate(video: proxy)
+                    metadata.notice = notice
+                    blurayProxy = proxy
+                    blurayFallback = metadata
+                    if let nfo, source is any ReadOnlyMetadataSource {
+                        if (nfo.size ?? 0) > NFOReader.maxBytes {
+                            blurayFallback?.notice = .oversizedNFO
+                        } else {
+                            bluraySidecar = nfo
+                            try queueNFO(nfo)
+                        }
+                    }
                 }
-                videos.append(item)
+
+                struct PlannedVideo {
+                    var entry: RemoteMediaEntry
+                    var metadata: LocalMediaMetadata
+                    var sidecar: RemoteMediaEntry?
+                    var reusedFromCache: Bool
+                }
+                var plannedVideos: [PlannedVideo] = []
+                for item in entries where item.isVideo {
+                    try Task.checkCancellation()
+                    var metadata = MediaFilenameParser.identify(item.path)
+                    if metadata.details == nil { metadata.details = MediaFilenameParser.technicalDetails(item.path) }
+                    let (sidecar, notice) = sidecars.candidate(video: item)
+                    metadata.notice = notice
+                    var resolvedSidecar: RemoteMediaEntry?
+                    var reused = false
+                    if let sidecar, source is any ReadOnlyMetadataSource {
+                        if (sidecar.size ?? 0) > NFOReader.maxBytes {
+                            metadata.notice = .oversizedNFO
+                        } else if let prev = previousVideos[item.path],
+                                  var prevMeta = prev.metadata,
+                                  prevMeta.origin == .nfo,
+                                  prevMeta.nfoPath == sidecar.path,
+                                  let fp = LocalMediaMetadata.sidecarFingerprint(for: sidecar),
+                                  prevMeta.nfoFingerprint == fp {
+                            prevMeta.artwork = nil
+                            prevMeta.backdrop = nil
+                            prevMeta.seasonArtwork = nil
+                            prevMeta.seasonBackdrop = nil
+                            prevMeta.series = nil
+                            metadata = prevMeta
+                            reused = true
+                        } else {
+                            resolvedSidecar = sidecar
+                            try queueNFO(sidecar)
+                        }
+                    }
+                    plannedVideos.append(PlannedVideo(entry: item, metadata: metadata, sidecar: resolvedSidecar, reusedFromCache: reused))
+                }
+
+                let fetchedNFOs: [DAVPath: Result<Data, NetworkMediaError>]
+                if !nfoRequests.isEmpty, let reader = source as? any ReadOnlyMetadataSource {
+                    let (results, bytes) = try await readNFOs(nfoRequests, reader: reader, root: root,
+                        maxConcurrency: workerLimit, byteBudget: maxMetadataBytes - metadataBytes)
+                    fetchedNFOs = results
+                    metadataBytes += bytes
+                } else {
+                    fetchedNFOs = [:]
+                }
+
+                func consumeNFOData(for path: DAVPath) throws -> Data? {
+                    guard let outcome = fetchedNFOs[path] else { return nil }
+                    switch outcome {
+                    case .success(let data):
+                        return data
+                    case .failure(let error):
+                        throw error
+                    }
+                }
+
+                if let reusedSeries {
+                    seriesMetadata[directory] = reusedSeries
+                } else if let nfo = selectedSeriesNFO,
+                          (nfo.size ?? 0) <= NFOReader.maxBytes,
+                          source is any ReadOnlyMetadataSource {
+                    do {
+                        if let data = try consumeNFOData(for: nfo.path) {
+                            var parsed = try NFOReader.parseSeries(data, folder: directory)
+                            parsed.nfoFingerprint = LocalMediaMetadata.sidecarFingerprint(for: nfo)
+                            seriesMetadata[directory] = parsed
+                        }
+                    } catch NetworkMediaError.invalidMetadata, NetworkMediaError.responseTooLarge { }
+                }
+
+                if let proxy = blurayProxy, var metadata = blurayFallback {
+                    if let nfo = bluraySidecar {
+                        do {
+                            if let data = try consumeNFOData(for: nfo.path) {
+                                metadata = try NFOReader.parse(data, fallback: metadata, path: nfo.path)
+                                metadata.nfoFingerprint = LocalMediaMetadata.sidecarFingerprint(for: nfo)
+                            }
+                        } catch NetworkMediaError.invalidMetadata {
+                            metadata.notice = .invalidNFO
+                        } catch NetworkMediaError.responseTooLarge {
+                            metadata.notice = .oversizedNFO
+                        }
+                    }
+                    let artwork = LocalArtworkSelection(siblings: entries + [proxy])
+                    metadata.artwork = artwork.candidate(video: proxy)
+                    metadata.backdrop = artwork.backdropCandidate(video: proxy)
+                    if let artworkLibraryID {
+                        artwork.traceMatch(metadata.artwork, library: artworkLibraryID, item: directory, role: "disc-poster")
+                        artwork.traceMatch(metadata.backdrop, library: artworkLibraryID, item: directory, role: "disc-backdrop")
+                    }
+                    discMetadata[directory] = metadata
+                }
+
+                var directoryVideos: [RemoteMediaEntry] = []
+                for var planned in plannedVideos {
+                    if !planned.reusedFromCache, let sidecar = planned.sidecar {
+                        do {
+                            if let data = try consumeNFOData(for: sidecar.path) {
+                                planned.metadata = try NFOReader.parseOrReleaseNotes(data, fallback: planned.metadata, path: sidecar.path)
+                                planned.metadata.nfoFingerprint = LocalMediaMetadata.sidecarFingerprint(for: sidecar)
+                            }
+                        } catch NetworkMediaError.invalidMetadata {
+                            planned.metadata.notice = .invalidNFO
+                        } catch NetworkMediaError.responseTooLarge {
+                            planned.metadata.notice = .oversizedNFO
+                        }
+                    }
+                    if let folder = BluRayLayout.movieFolder(for: planned.entry.path), let inherited = discMetadata[folder] {
+                        if planned.metadata.origin != .nfo { planned.metadata = inherited }
+                        else {
+                            planned.metadata.artwork = inherited.artwork
+                            planned.metadata.backdrop = inherited.backdrop
+                        }
+                    }
+                    planned.entry.metadata = planned.metadata
+                    directoryVideos.append(planned.entry)
+                }
+
+                // Use resolved NFO identities when deciding whether CD files may
+                // share a generic poster; conflicting movies must stay distinct.
+                let artwork = LocalArtworkSelection(siblings: entries.filter { !$0.isVideo } + directoryVideos)
+                let hasSeasonFolders = entries.contains { $0.isDirectory && SeriesLayout.season($0.path.name) != nil }
+                let episodeNames = Set(directoryVideos.filter { $0.metadata?.kind == .episode }.compactMap { SeriesLayout.explicitTitle($0) })
+                let onlyEpisodes = !directoryVideos.isEmpty && directoryVideos.allSatisfy { $0.metadata?.kind == .episode }
+                var inheritedSeries: LocalSeriesMetadata?
+                var ancestor = directory.parent
+                while let folder = ancestor, folder.isWithin(root) {
+                    if let info = seriesMetadata[folder] {
+                        inheritedSeries = info
+                        break
+                    }
+                    ancestor = folder.parent
+                }
+                let inheritsSeries = inheritedSeries != nil
+                if seriesMetadata[directory] != nil || (!inheritsSeries && SeriesLayout.season(directory.name) == nil &&
+                    ((hasSeasonFolders && directoryVideos.isEmpty) || (onlyEpisodes && episodeNames.count <= 1))) {
+                    var info = seriesMetadata[directory] ?? LocalSeriesMetadata(folder: directory, title: episodeNames.first ?? directory.name)
+                    if !info.title.isEmpty {
+                        let folder = artwork.folderArtwork(directory)
+                        info.artwork = folder.poster
+                        info.backdrop = folder.backdrop
+                        if let artworkLibraryID {
+                            artwork.traceMatch(folder.poster, library: artworkLibraryID, item: directory, role: "series-poster")
+                            artwork.traceMatch(folder.backdrop, library: artworkLibraryID, item: directory, role: "series-backdrop")
+                        }
+                        seriesMetadata[directory] = info
+                    }
+                }
+                let isSingleSeason = onlyEpisodes && episodeNames.count <= 1 && SeriesLayout.season(directory.name) != nil
+                let season = isSingleSeason ? artwork.folderArtwork(directory) : nil
+                if let artworkLibraryID, let season {
+                    artwork.traceMatch(season.poster, library: artworkLibraryID, item: directory, role: "season-poster")
+                    artwork.traceMatch(season.backdrop, library: artworkLibraryID, item: directory, role: "season-backdrop")
+                }
+                for var item in directoryVideos {
+                    let poster = artwork.candidate(video: item)
+                    let backdrop = artwork.backdropCandidate(video: item)
+                    if let poster { item.metadata?.artwork = poster }
+                    if let backdrop { item.metadata?.backdrop = backdrop }
+                    if let artworkLibraryID {
+                        artwork.traceMatch(poster, library: artworkLibraryID, item: item.path, role: "poster")
+                        artwork.traceMatch(backdrop, library: artworkLibraryID, item: item.path, role: "backdrop")
+                    }
+                    if item.metadata?.kind == .episode {
+                        item.metadata?.series = seriesMetadata[directory] ?? inheritedSeries
+                        item.metadata?.seasonArtwork = season?.poster
+                        item.metadata?.seasonBackdrop = season?.backdrop
+                    }
+                    videos.append(item)
+                }
+                await progress(videos.count)
             }
-            await progress(videos.count)
         }
         try Task.checkCancellation()
         return videos.sorted { $0.path.displayPath.localizedStandardCompare($1.path.displayPath) == .orderedAscending }
     }
+
+    private static func listDirectories(
+        _ batch: [DAVPath], source: any ReadOnlyDirectorySource
+    ) async throws -> [[RemoteMediaEntry]] {
+        if batch.count == 1 { return [try await source.list(batch[0])] }
+        return try await withThrowingTaskGroup(of: (Int, [RemoteMediaEntry]).self) { group in
+            for (index, directory) in batch.enumerated() {
+                group.addTask { (index, try await source.list(directory)) }
+            }
+            var ordered = Array(repeating: [RemoteMediaEntry](), count: batch.count)
+            for try await (index, entries) in group { ordered[index] = entries }
+            return ordered
+        }
+    }
+
+    private static func readNFOs(
+        _ entries: [RemoteMediaEntry],
+        reader: any ReadOnlyMetadataSource,
+        root: DAVPath,
+        maxConcurrency: Int,
+        byteBudget: Int
+    ) async throws -> ([DAVPath: Result<Data, NetworkMediaError>], Int) {
+        typealias Read = (path: DAVPath, outcome: Result<Data, NetworkMediaError>, bytes: Int)
+        func read(_ entry: RemoteMediaEntry) async throws -> Read {
+            do {
+                let data = try await reader.readNFO(entry.path, root: root)
+                try Task.checkCancellation()
+                guard data.count <= NFOReader.maxBytes else {
+                    return (entry.path, .failure(.responseTooLarge), data.count)
+                }
+                guard entry.size.map({ $0 == Int64(data.count) }) ?? true else {
+                    return (entry.path, .failure(.invalidMetadata), data.count)
+                }
+                return (entry.path, .success(data), data.count)
+            } catch let error as NetworkMediaError where error == .invalidMetadata || error == .responseTooLarge {
+                return (entry.path, .failure(error), 0)
+            }
+        }
+
+        return try await withThrowingTaskGroup(of: Read.self) { group in
+            var remaining = entries.makeIterator()
+            for _ in 0..<min(maxConcurrency, entries.count) {
+                if let entry = remaining.next() { group.addTask { try await read(entry) } }
+            }
+            var bytes = 0
+            var results: [DAVPath: Result<Data, NetworkMediaError>] = [:]
+            for try await (path, outcome, downloaded) in group {
+                try Task.checkCancellation()
+                guard downloaded <= byteBudget - bytes else { throw NetworkMediaError.limitExceeded }
+                bytes += downloaded
+                results[path] = outcome
+                if let entry = remaining.next() { group.addTask { try await read(entry) } }
+            }
+            return (results, bytes)
+        }
+    }
+
 }
 
 /// App-private, atomic snapshots. Generation checks also protect against late successful scans.
@@ -276,6 +501,17 @@ public actor NetworkLibraryStore {
         next.libraries.removeAll { $0.id == id }
         try write(next); generations[id] = nil
     }
+    public func removeConnection(_ connection: NetworkStorageConnection, libraryIDs: Set<UUID>) throws {
+        var next = try load()
+        guard let index = next.connections?.firstIndex(of: connection),
+              Set(next.libraries.filter { $0.connectionID == connection.id }.map(\.id)) == libraryIDs else {
+            throw NetworkMediaError.staleCorrection
+        }
+        next.connections?.remove(at: index)
+        next.libraries.removeAll { libraryIDs.contains($0.id) }
+        try write(next)
+        for id in libraryIDs { generations[id] = nil }
+    }
     public func saveCorrection(_ id: UUID, expected: RemoteMediaEntry, values: LocalMediaCorrection.Values) throws {
         try Task.checkCancellation()
         var next = try load()
@@ -310,7 +546,7 @@ public actor NetworkLibraryStore {
         guard files.allSatisfy({ !$0.isDirectory && $0.isVideo && $0.path.isWithin(root) }), Set(files.map(\.id)).count == files.count else { throw NetworkMediaError.incompleteListing }
         next.libraries[index].files = files
         next.libraries[index].lastCompletedScan = Date()
-        next.libraries[index].artworkScanVersion = 5
+        next.libraries[index].artworkScanVersion = NetworkLibrary.indexedBackdropVersion
         try write(next); generations[id] = nil
     }
     public func scan(_ library: NetworkLibrary, source: any ReadOnlyDirectorySource,
@@ -319,7 +555,13 @@ public actor NetworkLibraryStore {
               sameConfiguration(current, library) else { throw NetworkMediaError.staleCorrection }
         let token = try beginScan(library.id)
         do {
-            let files = try await ReadOnlyLibraryScanner.scan(source: source, root: library.root, progress: progress)
+            let files = try await ReadOnlyLibraryScanner.scan(
+                source: source,
+                root: library.root,
+                previousFiles: current.files,
+                artworkLibraryID: library.id,
+                progress: progress
+            )
             try Task.checkCancellation()
             try commit(library.id, token: token, files: files)
         } catch { abort(library.id, token: token); throw error }
@@ -338,7 +580,7 @@ public actor NetworkLibraryStore {
         let root = replacement.root
         let token = try beginScan(library.id)
         do {
-            let files = try await ReadOnlyLibraryScanner.scan(source: source, root: root, progress: progress)
+            let files = try await ReadOnlyLibraryScanner.scan(source: source, root: root, artworkLibraryID: replacement.id, progress: progress)
             try Task.checkCancellation()
             guard generations[library.id] == token else { throw CancellationError() }
             var next = try load()
@@ -347,7 +589,8 @@ public actor NetworkLibraryStore {
             guard files.allSatisfy({ !$0.isDirectory && $0.isVideo && $0.path.isWithin(root) }),
                   Set(files.map(\.id)).count == files.count else { throw NetworkMediaError.incompleteListing }
             var replacement = replacement
-            replacement.files = files; replacement.lastCompletedScan = Date(); replacement.artworkScanVersion = 5
+            replacement.files = files; replacement.lastCompletedScan = Date()
+            replacement.artworkScanVersion = NetworkLibrary.indexedBackdropVersion
             let corrections = (library.address == replacement.address ? next.libraries[index].corrections ?? [] : []).filter { correction in
                 files.contains { $0.path == correction.path && correction.applies(to: $0) }
             }
@@ -380,14 +623,26 @@ public actor NetworkLibraryStore {
         var tokens: [UUID: UUID] = [:]
         for folder in folders { tokens[folder.original.id] = try beginScan(folder.original.id) }
         do {
+            // An account may read its selected WebDAV folders without listing their parent.
+            let scope = try? WebDAVScope(address: replacement.address)
+            if folders.isEmpty || scope?.isSameAddress(as: connection.address) != true {
+                _ = try await source(replacement.credentialLibrary()).list(DAVPath())
+            }
+            try Task.checkCancellation()
             var staged: [UUID: NetworkLibrary] = [:]
             var total = 0
             for folder in folders {
                 var next = folder.replacement
                 let completedCount = total
-                next.files = try await ReadOnlyLibraryScanner.scan(source: source(next), root: next.root) { count in await progress(completedCount + count) }
+                next.files = try await ReadOnlyLibraryScanner.scan(
+                    source: source(next),
+                    root: next.root,
+                    previousFiles: folder.original.files,
+                    artworkLibraryID: next.id
+                ) { count in await progress(completedCount + count) }
                 try Task.checkCancellation()
-                next.lastCompletedScan = Date(); next.artworkScanVersion = 5
+                next.lastCompletedScan = Date()
+                next.artworkScanVersion = NetworkLibrary.indexedBackdropVersion
                 total += next.files.count
                 if preservingCorrections, try WebDAVScope(storageAddress: connection.address).sameOrigin(WebDAVScope(storageAddress: replacement.address).baseURL) {
                     let values = (folder.original.corrections ?? []).filter { correction in next.files.contains { correction.applies(to: $0) } }
@@ -530,6 +785,12 @@ public actor NetworkLibraryStore {
     private func validateCorrections(_ library: NetworkLibrary) throws {
         guard library.files.allSatisfy({ file in
             (file.metadata?.artwork.map { $0.isValid(root: library.root, video: file.path) } ?? true)
+                && (file.metadata?.backdrop.map { $0.isValid(root: library.root, video: file.path) } ?? true)
+                && ([file.metadata?.seasonArtwork, file.metadata?.seasonBackdrop].compactMap { $0 }.allSatisfy {
+                    file.metadata?.kind == .episode && file.path.parent == $0.path.parent
+                        && file.path.parent.flatMap { SeriesLayout.season($0.name) } != nil
+                        && $0.isValid(root: library.root, video: file.path)
+                })
                 && (file.metadata?.series.map { file.metadata?.kind == .episode && $0.isValid(root: library.root, video: file.path) } ?? true)
         }) else { throw NetworkMediaError.localStore }
         let values = library.corrections ?? []

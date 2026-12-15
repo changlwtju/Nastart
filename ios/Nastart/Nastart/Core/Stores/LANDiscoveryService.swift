@@ -14,7 +14,7 @@ final class LANDiscoveryService: NSObject, ObservableObject {
     private var searchGeneration = UUID()
     private var subnetScanTask: Task<Void, Never>?
     private var hadBrowserFailure = false
-    private let discoverySessionDelegate = DSMCertificateTrustDelegate()
+    private let discoverySessionDelegate = DSMCertificateTrustDelegate(stage: "lanDiscovery")
     private lazy var discoverySession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 1.2
@@ -284,7 +284,11 @@ final class LANDiscoveryService: NSObject, ObservableObject {
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         do {
-            let (data, response) = try await discoverySession.data(for: request)
+            let (data, response) = try await DSMClient.data(
+                for: request,
+                on: discoverySession,
+                requestID: DSMClient.makeRequestID()
+            )
             guard
                 let response = response as? HTTPURLResponse,
                 (200..<300).contains(response.statusCode),

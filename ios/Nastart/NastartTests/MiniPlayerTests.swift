@@ -936,11 +936,40 @@ final class VideoPlayerGestureAndPictureTests: XCTestCase {
             "devices.containers.empty_hint",
             "tasks.detail.delete_confirm",
             "launchpad.services.reset.confirm",
-            "service.endpoint.restore_auto.confirm"
+            "service.endpoint.restore_auto.confirm",
+            "mine.licenses.notice_title",
+            "mine.licenses.first_party_summary"
         ] {
             XCTAssertNotNil(enDict[key], "Missing en localization for \(key)")
             XCTAssertNotNil(zhDict[key], "Missing zh-Hans localization for \(key)")
         }
+    }
+
+    func testAcknowledgementNoticeFormatterReflowsProseAndPreservesStructure() {
+        let raw = """
+                          Apache License
+                    Version 2.0, January 2004
+        =================================================
+
+        Copyright (C) 2024 Example Org
+        Copyright (C) 2025 Contributor
+
+          This is a hard-wrapped paragraph that spans
+        across multiple lines at column 72 and should
+        reflow smoothly on mobile screens.
+
+        - First bullet item wrapped
+          onto a second line.
+        - Second bullet item.
+        """
+        let blocks = AcknowledgementNoticeFormatter.blocks(from: raw)
+        XCTAssertEqual(blocks, [
+            .heading("Apache License — Version 2.0, January 2004"),
+            .copyright(["Copyright (C) 2024 Example Org", "Copyright (C) 2025 Contributor"]),
+            .paragraph("This is a hard-wrapped paragraph that spans across multiple lines at column 72 and should reflow smoothly on mobile screens."),
+            .listItem(marker: "•", body: "First bullet item wrapped onto a second line."),
+            .listItem(marker: "•", body: "Second bullet item.")
+        ])
     }
 
     private func waitBriefRunLoopTick() {
