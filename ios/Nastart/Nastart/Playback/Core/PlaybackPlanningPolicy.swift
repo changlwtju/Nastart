@@ -503,9 +503,9 @@ final class PlaybackVODPlaylistCache: @unchecked Sendable {
 }
 
 /// Restrict optional startup work to an already complete, unencrypted TS VOD.
-/// No URI is guessed from a duration, and resumed/nonzero timelines opt out.
+/// Choose only a URI advertised by the same zero-based media playlist.
 enum PlaybackHLSStartupPrimerPolicy {
-    static func candidate(in text: String, playlistURL: URL) -> URL? {
+    static func candidate(in text: String, playlistURL: URL, startSeconds: Double = 0) -> URL? {
         let lines = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard lines.first == "#EXTM3U", lines.contains("#EXT-X-ENDLIST"),
@@ -517,8 +517,8 @@ enum PlaybackHLSStartupPrimerPolicy {
                   }
               }),
               !lines.contains(where: { $0.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") && $0 != "#EXT-X-MEDIA-SEQUENCE:0" }),
-              let first = lines.first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
-              let url = URL(string: first, relativeTo: playlistURL)?.absoluteURL,
+              let segment = segment(in: lines, startsAt: startSeconds),
+              let url = URL(string: segment, relativeTo: playlistURL)?.absoluteURL,
               url.scheme == playlistURL.scheme, url.host == playlistURL.host,
               url.port == playlistURL.port, url.user == nil, url.password == nil,
               url.query == nil, url.fragment == nil,
@@ -527,6 +527,27 @@ enum PlaybackHLSStartupPrimerPolicy {
               url.path.split(separator: "/")[2] == "child",
               url.pathExtension == "ts" else { return nil }
         return url
+    }
+
+    private static func segment(in lines: [String], startsAt seconds: Double) -> String? {
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        var segmentStart = 0.0
+        var duration: Double?
+        for line in lines where !line.isEmpty {
+            if line.hasPrefix("#EXTINF:") {
+                guard duration == nil,
+                      let value = Double(line.dropFirst(8).split(separator: ",").first ?? ""),
+                      value.isFinite, value > 0 else { return nil }
+                duration = value
+            } else if !line.hasPrefix("#") {
+                guard let length = duration else { return nil }
+                let end = segmentStart + length
+                if seconds >= segmentStart && seconds < end { return line }
+                segmentStart = end
+                duration = nil
+            }
+        }
+        return nil
     }
 
     static func accepts(status: Int, contentRange: String?, contentLength: String?) -> Bool {
@@ -571,6 +592,105 @@ enum PlaybackSeekRangeDiagnostics {
 
 /// Reactive downshift only: bandwidth estimates alone must not interrupt a
 /// healthy original stream. Times use monotonic uptime, never playback time.
+/// A fast response header is not evidence that the media body is still
+/// supplying an empty decoder. Use cumulative bytes on the active trace.
+extension PlaybackPlan {
+    /// A named upstream can be a LAN alias or a hairpin. Keep the configured
+    /// origin and let observed body supply decide whether recovery is needed.
+    var usesNamedWiFiJellyfinRoute: Bool {
+        let kind = intent.connectionContext.addressKind
+        return intent.sourceKind == .jellyfin && intent.networkContext.networkClass == .wifi
+            && (kind == .publicDomain || kind == .publicIP || kind == .localDomain)
+    }
+
+    var isPublicWiFiJellyfinOriginal: Bool {
+        usesNamedWiFiJellyfinRoute && isWiFiJellyfinOriginal
+    }
+
+    var isWiFiJellyfinOriginal: Bool {
+        (usesNamedWiFiJellyfinRoute || intent.connectionContext.addressKind == .privateIP)
+            && intent.sourceKind == .jellyfin && intent.networkContext.networkClass == .wifi
+            && intent.contentKind == .video && primaryRoute.playMethod == .directPlay
+            && primaryRoute.routeKind == .localRangeProxy
+    }
+}
+
+struct PlaybackWeakRouteHold {
+    private var holdUntil: TimeInterval = 0
+    private(set) var committed = false
+    private var nextReopenAt: TimeInterval = 0
+
+    mutating func begin(now: TimeInterval) { holdUntil = now + 45 }
+    mutating func commit() { committed = true }
+
+    func allowsDownshift(now: TimeInterval) -> Bool { now >= holdUntil }
+    func allowsUpgradeOrReconnect(now: TimeInterval) -> Bool { !committed && now >= holdUntil }
+
+    mutating func beginReopen(now: TimeInterval) -> Bool {
+        guard allowsUpgradeOrReconnect(now: now), now >= nextReopenAt else { return false }
+        nextReopenAt = now + 45
+        holdUntil = max(holdUntil, now + 24)
+        return true
+    }
+}
+
+struct PlaybackEmptySupplyRecovery {
+    enum Trigger: String { case bodyStopped, bodyBelowDemand, lowReserve }
+    private var previous: (time: TimeInterval, position: Double, bytes: Int64, seek: Int)?
+    private var stoppedSince: TimeInterval?
+    private var constrainedSince: TimeInterval?
+    private var requested = false
+    private(set) var trigger: Trigger?
+    private(set) var measuredBitrate: Double?
+    private(set) var constrainedSeconds: TimeInterval = 0
+    private(set) var stoppedSeconds: TimeInterval = 0
+
+    mutating func sample(now: TimeInterval, eligible: Bool, position: Double, ahead: Double?,
+                         bodyBytes: Int64?, seekGeneration: Int, demandBitrate: Int? = nil,
+                         startup: Bool = false, qualifiedBodyBitrate: Int? = nil) -> Bool {
+        guard eligible, now.isFinite, position.isFinite,
+              let bodyBytes, bodyBytes > 0 else {
+            previous = nil
+            resetWindow()
+            return false
+        }
+        defer { previous = (now, position, bodyBytes, seekGeneration) }
+        guard let previous, previous.seek == seekGeneration, now > previous.time, now - previous.time <= 2.5,
+              bodyBytes >= previous.bytes, (ahead ?? (startup ? 0 : .infinity)) <= 0.45 else {
+            resetWindow()
+            return false
+        }
+        let elapsed = now - previous.time
+        let stalled = abs(position - previous.position) < elapsed * 0.25
+        let stopped = bodyBytes == previous.bytes
+        stoppedSince = stopped && stalled ? stoppedSince ?? previous.time : nil
+        stoppedSeconds = stoppedSince.map { now - $0 } ?? 0
+        let observed = qualifiedBodyBitrate.map(Double.init) ?? Double(bodyBytes - previous.bytes) * 8 / elapsed
+        measuredBitrate = observed
+        // Startup may have no selected-track bitrate yet. The caller supplies
+        // the original file demand and only unpressured body windows here.
+        let belowDemand = demandBitrate.map { $0 > 0 && observed < Double($0) * 0.75 } ?? false
+        constrainedSince = belowDemand && (startup || stalled || (ahead ?? .infinity) < 0.3)
+            ? constrainedSince ?? previous.time : nil
+        constrainedSeconds = constrainedSince.map { now - $0 } ?? 0
+        guard !requested else { return false }
+        if stoppedSeconds >= 4 { trigger = .bodyStopped }
+        else if constrainedSeconds >= (startup && qualifiedBodyBitrate != nil ? 3 : 6) {
+            trigger = stalled ? .bodyBelowDemand : .lowReserve
+        } else { return false }
+        requested = true
+        return true
+    }
+
+    private mutating func resetWindow() {
+        stoppedSince = nil
+        constrainedSince = nil
+        measuredBitrate = nil
+        constrainedSeconds = 0
+        stoppedSeconds = 0
+    }
+}
+
 struct PlaybackStallDownshiftPolicy {
     // A server-backed Jellyfin or verified DSM file rendition may request a
     // lower bitrate. A DSM file with only its original Range route has no
@@ -713,17 +833,69 @@ struct PlaybackClockStartupPolicy {
 struct PlaybackPredictiveGracePolicy {
     private var generation: Int?
     private var normalUntil: TimeInterval = .infinity
-    private var initialBodyUntil: TimeInterval = .infinity
 
     mutating func allows(now: TimeInterval, seekGeneration: Int,
-                         qualifiedBodyWindow: Bool) -> Bool {
+                         qualifiedBodyWindow: Bool = false) -> Bool {
         guard now.isFinite else { return false }
         if generation != seekGeneration {
-            initialBodyUntil = generation == nil ? now + 3 : .infinity
             normalUntil = now + 10
             generation = seekGeneration
         }
-        return now >= normalUntil || qualifiedBodyWindow && now >= initialBodyUntil
+        return now >= normalUntil
+    }
+}
+
+/// Requires sustained static delivery deficit across consecutive samples before
+/// requesting a predictive downshift when no real stall has occurred.
+struct PlaybackStaticDownshiftConfirmationPolicy {
+    private var generation: Int?
+    private var firstConfirmedAt: TimeInterval?
+    private var lastConfirmedAt: TimeInterval?
+    private var consecutiveCount = 0
+
+    mutating func sample(now: TimeInterval,
+                         eligible: Bool,
+                         seekGeneration: Int,
+                         unsustainable: Bool,
+                         aheadSeconds: TimeInterval?,
+                         targetSeconds: TimeInterval?) -> Bool {
+        if generation != seekGeneration {
+            generation = seekGeneration
+            reset()
+        }
+        let reserveHealthy: Bool
+        if let aheadSeconds, aheadSeconds.isFinite,
+           let targetSeconds, targetSeconds.isFinite, targetSeconds > 0 {
+            reserveHealthy = aheadSeconds >= targetSeconds
+        } else {
+            reserveHealthy = false
+        }
+        guard now.isFinite, eligible, unsustainable, !reserveHealthy else {
+            reset()
+            return false
+        }
+        if let lastConfirmedAt {
+            let delta = now - lastConfirmedAt
+            if delta <= 0 || delta > 2.5 {
+                reset()
+            }
+        }
+        if firstConfirmedAt == nil {
+            firstConfirmedAt = now
+        }
+        lastConfirmedAt = now
+        consecutiveCount += 1
+        guard consecutiveCount >= 3,
+              let firstConfirmedAt,
+              now - firstConfirmedAt >= 2 else { return false }
+        reset()
+        return true
+    }
+
+    private mutating func reset() {
+        firstConfirmedAt = nil
+        lastConfirmedAt = nil
+        consecutiveCount = 0
     }
 }
 
@@ -1140,6 +1312,8 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
     private static let routeEvidenceLimit = 16
     private static let routeLimit = 16
     private var traceRoutes: [String: String] = [:]
+    private var unverifiedOriginalTraces: Set<String> = []
+    private var hlsSupplyByTrace: [String: PlaybackHLSSupplyObservation] = [:]
     private var routeSamples: [String: [RouteSample]] = [:]
     private var routeLowerBoundSamples: [String: [RouteSample]] = [:]
 
@@ -1190,13 +1364,37 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
     }
 
     /// Associate a playback trace with the route its bytes come from.
-    func bindRoute(traceID: String?, routeKey: String) {
+    func bindRoute(traceID: String?, routeKey: String, awaitingOriginalValidation: Bool = false) {
         guard let traceID, !traceID.isEmpty, !routeKey.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         traceRoutes[traceID] = Self.storageKey(routeKey)
+        if awaitingOriginalValidation { unverifiedOriginalTraces.insert(traceID) }
+        else { unverifiedOriginalTraces.remove(traceID) }
         if traceRoutes.count > 64, let stale = traceRoutes.keys.first(where: { $0 != traceID }) {
             traceRoutes.removeValue(forKey: stale)
+            unverifiedOriginalTraces.remove(stale)
         }
+    }
+
+    func validateOriginalRoute(traceID: String?) {
+        guard let traceID else { return }
+        lock.lock(); defer { lock.unlock() }
+        unverifiedOriginalTraces.remove(traceID)
+    }
+
+    func hlsSupplyFields(traceID: String?, ordinal: Int, requestedAt: TimeInterval,
+                         firstByteAt: TimeInterval, completedAt: TimeInterval) -> [String: String] {
+        guard let traceID else { return [:] }
+        lock.lock(); defer { lock.unlock() }
+        var supply = hlsSupplyByTrace[traceID] ?? PlaybackHLSSupplyObservation()
+        let fields = supply.observe(ordinal: ordinal, requestedAt: requestedAt,
+            firstByteAt: firstByteAt, completedAt: completedAt)
+        hlsSupplyByTrace[traceID] = supply
+        if hlsSupplyByTrace.count > 32,
+           let oldest = hlsSupplyByTrace.min(by: { $0.value.lastCompletion < $1.value.lastCompletion })?.key {
+            hlsSupplyByTrace.removeValue(forKey: oldest)
+        }
+        return fields
     }
 
     /// Nil for a sample from the caller's future, which cannot be aged.
@@ -1248,7 +1446,7 @@ final class PlaybackRecentThroughputStore: @unchecked Sendable {
 
     private func appendRouteSampleLocked(traceID: String, bitrate: Int, now: TimeInterval,
                                          isLowerBound: Bool = false) {
-        guard let route = traceRoutes[traceID] else { return }
+        guard !unverifiedOriginalTraces.contains(traceID), let route = traceRoutes[traceID] else { return }
         let wallNow = wallClock()
         var list = ((isLowerBound ? routeLowerBoundSamples : routeSamples)[route] ?? []).filter { sample in
             guard let elapsed = Self.elapsed(since: sample, now: now, wallNow: wallNow) else { return false }
@@ -1948,9 +2146,15 @@ enum PlaybackRouteDecisionPolicy {
     }
 
     static func originalVerdict(sourceBitrate: Int?,
-                                assessment: PlaybackRouteCapacityPolicy.Assessment) -> OriginalVerdict {
+                                assessment: PlaybackRouteCapacityPolicy.Assessment,
+                                exploresCellular: Bool = false) -> OriginalVerdict {
         guard let sourceBitrate, sourceBitrate > 0 else { return .unknownDemand }
-        guard let capacity = assessment.capacity, capacity > 0 else { return .noEvidence }
+        guard let capacity = assessment.capacity, capacity > 0 else {
+            return exploresCellular ? .explore : .noEvidence
+        }
+        // A small probe, or delivery bounded by the server encoder, cannot
+        // rule out original playback on cellular.
+        if exploresCellular, !assessment.boundsBothSides { return .explore }
         let source = Double(sourceBitrate)
         if source <= Double(capacity) * sustainMargin { return .fits }
         if assessment.boundsBothSides { return .measuredInsufficient }
@@ -1984,6 +2188,230 @@ enum PlaybackRouteDecisionPolicy {
     /// that stream is getting now, held to the route figure when it is lower.
     static func fallbackCapacity(live: Int?, route: Int?) -> Int? {
         [live, route].compactMap { $0 }.filter { $0 > 0 }.min()
+    }
+
+    static func conservativeWiFiRendition(target: Int, capacity: Int?) -> Int {
+        let ceiling = min(target, 12_000_000)
+        let budget = min(Double(ceiling), capacity.map { Double($0) * 0.45 } ?? 8_000_000)
+        return PlaybackAdaptiveBitratePolicy.ladder.first { Double($0) <= budget }
+            ?? PlaybackAdaptiveBitratePolicy.ladder.last ?? ceiling
+    }
+}
+
+struct PlaybackOriginalExploration {
+    enum Result: String { case advancing, timeLimit, byteLimit }
+    static let deadlineSeconds: TimeInterval = 9
+    static let decisionBytes: Int64 = 64 * 1_024 * 1_024
+
+    static func result(elapsed: TimeInterval, bytes: Int64, advanced: Double,
+                       started: Bool, buffering: Bool) -> Result? {
+        if started, !buffering, advanced >= 2 { return .advancing }
+        if bytes >= decisionBytes { return .byteLimit }
+        if elapsed >= deadlineSeconds { return .timeLimit }
+        return nil
+    }
+}
+
+struct PlaybackSpeculativeDownshiftBudget {
+    enum Phase: String { case startup, steady }
+    private var started: Phase?
+    private var startupRearmAt: TimeInterval?
+    private var steadyStarts = 0
+    private var awaitingSteadyRecovery = false
+    private var healthySince: TimeInterval?
+    private var lastHealthySample: TimeInterval?
+    private var steadyRearmed = false
+
+    mutating func begin(phase: Phase, now: TimeInterval) -> Bool {
+        if let started {
+            guard phase == .steady else { return false }
+            switch started {
+            case .startup:
+                guard let startupRearmAt, now >= startupRearmAt else { return false }
+            case .steady:
+                guard steadyStarts == 1, steadyRearmed else { return false }
+            }
+        }
+        if phase == .steady { steadyStarts += 1 }
+        startupRearmAt = nil
+        awaitingSteadyRecovery = false
+        steadyRearmed = false
+        started = phase
+        return true
+    }
+
+    mutating func supplyRecovered(now: TimeInterval) {
+        if started == .startup { startupRearmAt = now + 20 }
+        if started == .steady, steadyStarts == 1 {
+            awaitingSteadyRecovery = true
+            healthySince = nil
+            lastHealthySample = nil
+        }
+    }
+
+    mutating func observeSteadyRecovery(now: TimeInterval, eligible: Bool, advancing: Bool,
+                                       ahead: Double?, target: Double?) -> Bool {
+        guard awaitingSteadyRecovery else { return false }
+        guard eligible, advancing, now.isFinite, let ahead, ahead.isFinite,
+              ahead >= max(1.5, min(target ?? 4, 4)) else {
+            healthySince = nil
+            lastHealthySample = nil
+            return false
+        }
+        if lastHealthySample.map({ !(0...2.5).contains(now - $0) }) ?? true { healthySince = now }
+        lastHealthySample = now
+        guard let healthySince, now - healthySince >= 20 else { return false }
+        awaitingSteadyRecovery = false
+        steadyRearmed = true
+        return true
+    }
+
+    mutating func invalidateSteadyRecovery() {
+        awaitingSteadyRecovery = false
+        steadyRearmed = false
+        startupRearmAt = nil
+    }
+}
+
+struct PlaybackShadowCapacityResult: Sendable {
+    enum Reason: String, Sendable {
+        case measured, ownerReleased, credentialsOrSessionChanged, pathChanged, originMismatch
+        case responseOriginMismatch, authenticationRejected, cooldown, status, shortBody
+        case missingMetrics, nonNetworkResponse, invalidTiming, timedOut, cancelled, transport
+    }
+
+    let reason: Reason
+    let bitrate: Int?
+    let origin: URL?
+    let statusCode: Int?
+
+    init(_ reason: Reason, bitrate: Int? = nil, origin: URL? = nil, statusCode: Int? = nil) {
+        self.reason = reason
+        self.bitrate = bitrate
+        self.origin = origin
+        self.statusCode = statusCode
+    }
+
+    static func response(status: Int, bytes: Int, fetch: URLSessionTaskMetrics.ResourceFetchType?,
+                         originMatches: Bool, elapsed: TimeInterval, origin: URL) -> Self {
+        if status == 401 || status == 407 { return .init(.authenticationRejected, statusCode: status) }
+        guard status == 200 else { return .init(.status, statusCode: status > 0 ? status : nil) }
+        guard originMatches else { return .init(.responseOriginMismatch) }
+        guard bytes == PlaybackShadowCapacityPolicy.probeBytes else { return .init(.shortBody) }
+        guard let fetch else { return .init(.missingMetrics) }
+        guard fetch == .networkLoad else { return .init(.nonNetworkResponse) }
+        guard let bitrate = PlaybackShadowCapacityPolicy.capacityBitrate(bytes: bytes, elapsed: elapsed)
+        else { return .init(.invalidTiming) }
+        return .init(.measured, bitrate: bitrate, origin: origin)
+    }
+}
+
+struct PlaybackSpeculativeDownshiftPolicy {
+    private var previous: (uptime: TimeInterval, ahead: Double)?
+    private var weakUntil: TimeInterval = -.infinity
+
+    mutating func sample(now: TimeInterval, eligible: Bool, ahead: Double?,
+                         buffering: Bool, demand: Int?, capacity: Int?, evidenceUptime: TimeInterval?) -> Bool {
+        guard eligible, let ahead, ahead.isFinite, ahead >= 0, ahead <= 6 else {
+            self = Self()
+            return false
+        }
+        defer { previous = (now, ahead) }
+        let falling = previous.map {
+            (0.5...2.5).contains(now - $0.uptime) && $0.ahead - ahead >= 0.35
+        } ?? false
+        let freshDeficit: Bool
+        if let demand, let capacity, let evidenceUptime,
+           demand > 0, capacity > 0, (0...5).contains(now - evidenceUptime) {
+            freshDeficit = Double(capacity) * 1.1 < Double(demand)
+        } else {
+            freshDeficit = false
+        }
+        if (ahead <= 4.5 && freshDeficit && (falling || buffering))
+            || (ahead <= 3 && buffering && falling) {
+            weakUntil = now + 5
+        }
+        // Keep a candidate across short refill pulses and gaps between
+        // unpressured transfer samples. A recovered reserve resets it above.
+        return now <= weakUntil
+    }
+}
+
+struct PlaybackShadowCapacityPolicy {
+    static let probeBytes = 8 * 1_024 * 1_024
+    static let deadlineSeconds: TimeInterval = 5
+    private var healthySince: TimeInterval?
+    private var nextProbeAt: TimeInterval = 0
+
+    static func hasReserve(_ ahead: Double?, bufferTarget: Double?, advancing: Bool) -> Bool {
+        guard advancing, let ahead, ahead.isFinite else { return false }
+        // A five-second AV target oscillates below five between HLS segments.
+        // Require a majority of that target even on the downslope.
+        let target = min(max(bufferTarget ?? 5, 3), 5)
+        return ahead >= target * 0.7
+    }
+    private var attempts = 0
+
+    mutating func shouldProbe(now: TimeInterval, healthy: Bool, currentCeiling: Int,
+                              networkCap: Int, renditionCapacity: Int?, canStart: Bool = true) -> Bool {
+        guard healthy else { healthySince = nil; return false }
+        if healthySince == nil { healthySince = now }
+        let closeToCap = Double(max(currentCeiling, renditionCapacity ?? 0)) >= Double(networkCap) * 0.8
+        guard let healthySince, now - healthySince >= (closeToCap ? 12 : 30),
+              canStart, attempts < 3, now >= nextProbeAt else { return false }
+        attempts += 1
+        nextProbeAt = now + 45
+        return true
+    }
+
+    static func capacityBitrate(bytes: Int, elapsed: TimeInterval) -> Int? {
+        guard bytes == probeBytes, elapsed.isFinite, elapsed > 0, elapsed <= deadlineSeconds else { return nil }
+        // A verified network transfer faster than 150 ms is still positive
+        // evidence. Use a conservative floor on time when computing the rate.
+        return Int(Double(bytes) * 8 / max(elapsed, 0.15))
+    }
+
+    static func supportsOriginal(capacity: Int?, source: Int?) -> Bool {
+        guard let capacity, let source, source > 0 else { return false }
+        return Double(capacity) >= Double(source) * 1.35
+    }
+}
+
+enum PlaybackTranscodeSupplyPolicy {
+    // A network budget covers delivery. A separate rung gives the encoder
+    // room to build reserve when an original has just exhausted its buffer.
+    static func reserveRendition(_ ceiling: Int) -> Int {
+        PlaybackAdaptiveBitratePolicy.ladder.first { $0 < ceiling } ?? ceiling
+    }
+}
+
+struct PlaybackHLSSupplyObservation {
+    private var lastOrdinal: Int?
+    private(set) var lastCompletion: TimeInterval = -.infinity
+
+    mutating func observe(ordinal: Int, requestedAt: TimeInterval,
+                          firstByteAt: TimeInterval, completedAt: TimeInterval) -> [String: String] {
+        guard ordinal >= 0, requestedAt.isFinite, requestedAt <= firstByteAt,
+              firstByteAt <= completedAt, completedAt.isFinite, completedAt > lastCompletion
+        else { return [:] }
+        let first = lastOrdinal == nil
+        let adjacent = lastOrdinal.map { ordinal > $0 && ordinal - $0 == 1 } ?? false
+        let interval = completedAt - lastCompletion
+        let idle = requestedAt - lastCompletion
+        lastOrdinal = ordinal
+        lastCompletion = completedAt
+        var fields = ["hlsSegmentRequestToFirstByteMs": String(Int((firstByteAt - requestedAt) * 1_000))]
+        if first { fields["hlsFirstSegmentWaitMs"] = fields["hlsSegmentRequestToFirstByteMs"] }
+        if adjacent, interval <= 60 {
+            fields["hlsSegmentArrivalIntervalMs"] = String(Int(interval * 1_000))
+            // Idle requests describe the player's fetch schedule. Use only
+            // consecutive demand when estimating delivery against media time.
+            if (-0.5...0.5).contains(idle) {
+                fields["hlsAvailabilityToRealtimeRatio"] = String(format: "%.2f", 4 / interval)
+                fields["hlsRatioBasis"] = "nominal4sIncludesNetworkAndServer"
+            }
+        }
+        return fields
     }
 }
 
@@ -2175,24 +2603,42 @@ enum PlaybackBufferedHandoffSeekPolicy {
     }
 }
 
+/// Reserve one exact seek on the same HLS item for an original whose clock has
+/// stopped. Catch-up by playback cannot cross a missing segment in time.
+enum PlaybackStalledHLSHandoffPolicy {
+    static func retarget(candidate: Double, live: Double, advancing: Bool, originalEmpty: Bool,
+                         lagDuration: TimeInterval, timeRemaining: TimeInterval,
+                         ranges: [(start: Double, end: Double)], minimumReserve: Double) -> Double? {
+        guard originalEmpty, !advancing, candidate.isFinite, candidate >= 0, live.isFinite,
+              live - candidate >= 2, lagDuration >= 1, timeRemaining >= 5,
+              (PlaybackBufferedReservePolicy.seconds(at: live, ranges: ranges) ?? 0) < minimumReserve
+        else { return nil }
+        return live
+    }
+}
+
 /// A decoded still frame alone cannot carry a playing replacement.
 enum PlaybackHandoffReadinessPolicy {
     static func canCommit(candidate: Double, live: Double,
-                          ranges: [(start: Double, end: Double)]) -> Bool {
+                          ranges: [(start: Double, end: Double)], recoveringEmptyOriginal: Bool = false,
+                          minimumReserve: Double? = nil) -> Bool {
+        let minimumAhead = minimumReserve ?? (recoveringEmptyOriginal ? 0.2 : 0.5)
         guard candidate.isFinite, live.isFinite, candidate >= 0, live >= 0,
               abs(candidate - live) <= 0.1 else { return false }
         return ranges.contains {
             $0.start.isFinite && $0.end.isFinite && $0.start >= 0
-                && $0.start <= candidate && $0.end >= candidate + 0.5
+                && $0.start <= candidate && $0.end >= candidate + minimumAhead
         }
     }
 
     static func isReady(candidate: Double, live: Double, frame: Double,
-                        ranges: [(start: Double, end: Double)]) -> Bool {
+                        ranges: [(start: Double, end: Double)], recoveringEmptyOriginal: Bool = false,
+                        minimumReserve: Double? = nil) -> Bool {
         guard frame.isFinite, frame >= 0, abs(frame - candidate) <= 0.15 else { return false }
         // Match the candidate's existing half-second forward-buffer request.
         // A disjoint future range is not reserve at the frame being committed.
-        return canCommit(candidate: candidate, live: live, ranges: ranges)
+        return canCommit(candidate: candidate, live: live, ranges: ranges,
+            recoveringEmptyOriginal: recoveringEmptyOriginal, minimumReserve: minimumReserve)
     }
 }
 
@@ -2712,7 +3158,7 @@ enum PlaybackPlanningPolicy {
         upstreamAddressKind: PlaybackConnectionAddressKind,
         startupSeconds: TimeInterval
     ) -> TimeInterval {
-        guard routeKind == .localRangeProxy else { return startupSeconds }
+        guard routeKind == .localRangeProxy || routeKind == .directHTTP else { return startupSeconds }
         switch upstreamAddressKind {
         case .publicDomain, .publicIP, .unknown, .privateIP, .localDomain:
             return max(startupSeconds, 4)

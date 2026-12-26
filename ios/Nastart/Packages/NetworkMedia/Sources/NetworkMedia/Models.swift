@@ -15,7 +15,7 @@ public enum NetworkMediaError: Error, LocalizedError, Equatable {
         case .responseTooLarge, .limitExceeded: return networkL("目录内容超过本次扫描上限，请选择更小的文件夹。")
         case .http(let status):
             switch status {
-            case 401: return networkL("服务器未接受 WebDAV 账号或密码（HTTP 401）。请核对后重试；已保存的连接可在“连接管理”中更新密码。")
+            case 401: return WebDAVPlaybackFailure.unauthorized.errorDescription
             case 403: return networkL("服务器拒绝读取该目录（HTTP 403），请检查 WebDAV 应用和文件夹的读取权限。")
             case 404: return networkL("WebDAV 地址或目录不存在（HTTP 404），请核对协议、端口和路径。")
             case 405: return networkL("该地址不支持目录读取（HTTP 405），请确认使用 WebDAV 服务地址。")

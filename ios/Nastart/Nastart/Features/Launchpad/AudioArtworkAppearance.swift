@@ -177,7 +177,7 @@ struct AudioHomeRoamButton: View {
         Button(action: action) {
             Label("专辑漫游", systemImage: "shuffle")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(AppTheme.accentText)
                 .lineLimit(1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -233,7 +233,7 @@ struct AudioHomeSearchRow: View {
                     .foregroundStyle(AppTheme.accent)
                 Text(prompt)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .multilineTextAlignment(.leading)
                     .lineLimit(fullRow ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
@@ -261,7 +261,7 @@ struct AudioHomeSearchRow: View {
         let button = Button(action: action) {
             Label("专辑漫游", systemImage: "shuffle")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(AppTheme.accentText)
                 .lineLimit(1)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
@@ -337,7 +337,7 @@ struct AudioFeaturedAlbumCarousel<Item: Identifiable, Artwork: View>: View {
                         } label: {
                             Label("换一批", systemImage: "shuffle")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.accentText)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(AppTheme.accent.opacity(0.12), in: Capsule())
@@ -435,7 +435,7 @@ struct AudioFeaturedAlbumCarousel<Item: Identifiable, Artwork: View>: View {
                         if !compact, let sub = subtitle(centerItem), !sub.isEmpty {
                             Text(sub)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                                 .lineLimit(1)
                         }
                     }
@@ -780,7 +780,7 @@ struct AudioStationDiscoveryShelf<Artwork: View>: UIViewRepresentable {
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -864,7 +864,7 @@ struct AudioStatTileCard: View {
                 .minimumScaleFactor(0.8)
             Text(countText)
                 .font(.caption2.weight(.medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DeviceInformationStyle.note)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
@@ -920,7 +920,7 @@ struct AudioVinylAlbumShelfCard<Artwork: View>: View {
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .lineLimit(1)
             }
         }
@@ -953,7 +953,7 @@ struct AudioPlaylistShelfCard<Artwork: View>: View {
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .lineLimit(1)
             }
         }
@@ -1052,7 +1052,7 @@ struct AudioHomeQuickAccessGrid: View {
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                             Text(item.countText)
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
@@ -1130,7 +1130,7 @@ struct AudioHomeCompactCategorySection: View {
                                     .foregroundStyle(.primary)
                                 Text("按目录直读")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
                         } else {
                             Text(folder.title)
@@ -1138,13 +1138,13 @@ struct AudioHomeCompactCategorySection: View {
                                 .foregroundStyle(.primary)
                             Text("按目录直读")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                         Spacer(minLength: 6)
                         if !folder.countText.isEmpty {
                             Text(folder.countText)
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DeviceInformationStyle.note)
                         }
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
@@ -1188,7 +1188,7 @@ struct AudioRealAlbumsShowcase<Item: Identifiable, AllDestination: View, CardDes
                 } label: {
                     Text("全部")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.accentText)
                         .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
@@ -1203,7 +1203,7 @@ struct AudioRealAlbumsShowcase<Item: Identifiable, AllDestination: View, CardDes
             } else if albums.isEmpty {
                 Text("暂无专辑")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .nastartSurface()
@@ -1271,7 +1271,7 @@ struct AudioHomePlaylistsShowcase<Item: Identifiable, AllDestination: View, Card
                 } label: {
                     Text("全部")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.accentText)
                         .frame(minHeight: 32)
                         .contentShape(Rectangle())
                 }
@@ -1281,7 +1281,7 @@ struct AudioHomePlaylistsShowcase<Item: Identifiable, AllDestination: View, Card
             if playlists.isEmpty {
                 Text(isLoading ? "正在加载歌单..." : "暂无歌单")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .nastartSurface()

@@ -40,20 +40,7 @@ public struct MediaPosterCard<Artwork: View>: View {
         7
         #endif
     }
-    private var titleFont: Font {
-        #if os(tvOS)
-        .system(size: 28, weight: .medium)
-        #else
-        widthClass == .compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold)
-        #endif
-    }
-    private var captionFont: Font {
-        #if os(tvOS)
-        .system(size: 24)
-        #else
-        widthClass == .compact ? .caption2 : .caption
-        #endif
-    }
+
     /// 无障碍字号下的 iPhone 窄屏：一列全宽海报一屏只放得下一部作品，改为“小海报 + 右侧文字”的列表行。
     private var listRow: Bool {
         #if os(tvOS)
@@ -108,9 +95,22 @@ public struct MediaPosterCard<Artwork: View>: View {
                 if typeSize.isAccessibilitySize { Text(title).lineLimit(nil) }
                 else { Text(title).lineLimit(2) }
                 #endif
-            }.font(titleFont).foregroundStyle(.primary)
+            }
+            #if os(iOS)
+                .mediaTextRole(.helperStatus, weight: .semibold)
+            #else
+                .font(.system(size: 28, weight: .medium))
+            #endif
+                .foregroundStyle(.primary)
                 .truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-            Text(subtitle.isEmpty ? " " : subtitle).font(captionFont).foregroundStyle(.secondary)
+            Text(subtitle.isEmpty ? " " : subtitle)
+                #if os(iOS)
+                .mediaTextRole(.metadata)
+                .foregroundStyle(MediaReadableInk.secondary)
+                #else
+                .font(.system(size: 24))
+                .foregroundStyle(.secondary)
+                #endif
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(subtitle.isEmpty)
         }
@@ -176,10 +176,12 @@ public struct MediaLibraryEmptyState<Actions: View>: View {
                 #endif
                 .accessibilityAddTraits(.isHeader)
             if let detail {
-                detail.foregroundStyle(Color.primary)
+                detail
                     #if os(tvOS)
+                    .foregroundStyle(Color.primary)
                     .font(.system(size: 24))
                     #else
+                    .foregroundStyle(MediaReadableInk.secondary)
                     .font(.subheadline)
                     #endif
             }
@@ -374,10 +376,7 @@ public struct MediaLibraryMenu<Content: View>: View {
     public var body: some View {
         #if os(tvOS)
         Button { presented = true } label: {
-            Label("更多", systemImage: "ellipsis.circle")
-                .font(.system(size: 26, weight: .medium))
-                .padding(.horizontal, 24)
-                .frame(height: 58)
+            Label("更多", systemImage: "ellipsis")
         }
             .confirmationDialog("媒体库", isPresented: $presented, titleVisibility: .hidden) { content }
         #else
@@ -394,7 +393,7 @@ public struct MediaLibraryToolbar<Content: View>: View {
     }
     private var toolbarSpacing: CGFloat {
         #if os(tvOS)
-        24
+        MediaTVToolbarStyle.spacing
         #else
         20
         #endif
@@ -407,28 +406,6 @@ public struct MediaLibraryToolbar<Content: View>: View {
         #endif
     }
 }
-#if os(tvOS)
-public struct MediaLibraryCapsuleStyle: ButtonStyle {
-    let accent: Color
-    @Environment(\.isFocused) private var focused
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    public init(accent: Color) { self.accent = accent }
-    public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(focused ? Color.black : (enabled ? Color.primary : Color.primary.opacity(0.4)))
-            .background {
-                Capsule().fill(focused ? accent : Color.primary.opacity(0.10))
-            }
-            .overlay {
-                Capsule().stroke(focused ? accent : Color.primary.opacity(0.18), lineWidth: focused ? 3 : 1.5)
-            }
-            .scaleEffect(focused && !reduceMotion ? 1.04 : 1)
-            .opacity(configuration.isPressed ? 0.8 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
-    }
-}
-#endif
 public struct MediaPosterGrid<Content: View>: View {
     let layout: MediaPosterGridLayout
     let content: Content

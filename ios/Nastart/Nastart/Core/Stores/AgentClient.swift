@@ -544,7 +544,8 @@ enum AgentSnapshotMerger {
         health: AgentHealthSnapshot
     ) -> DSMDataSnapshot {
         let agentContainers = agent.containers.map(container(from:))
-        let agentServices = services(from: agent, baseURL: agentBaseURL)
+        let serviceHostBaseURL = dsm.services.first(where: { $0.source == .dsm })?.endpoint ?? agentBaseURL
+        let agentServices = services(from: agent, baseURL: serviceHostBaseURL)
         var mergedServices = dsm.services
         for agentService in agentServices {
             guard let index = mergedServices.firstIndex(where: { matches($0, agentService) }) else {
@@ -636,8 +637,7 @@ enum AgentSnapshotMerger {
                 components.query = nil
                 components.fragment = nil
                 if let candidateURL = components.url,
-                   UserConfiguredServiceURLPolicy.allows(candidateURL),
-                   NetworkHostClassifier.isPrivate(baseURL.host) {
+                   UserConfiguredServiceURLPolicy.allows(candidateURL) {
                     let resolved = ServiceWebUIProber.resolveCandidateEndpoint(
                         baseEndpoint: candidateURL,
                         fallbackHostURL: nil,

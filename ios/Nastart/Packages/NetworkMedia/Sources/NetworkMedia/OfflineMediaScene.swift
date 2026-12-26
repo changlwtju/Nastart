@@ -17,6 +17,9 @@ public struct OfflineMediaScene: View {
             Group {
                 if configuration.scenario == .stackedSeriesPath {
                     OfflineStackedSeriesNavigationHost(appearance: appearance)
+                        #if os(iOS)
+                        .frame(maxWidth: ProcessInfo.processInfo.arguments.contains("--offline-ui-p1-narrow") ? 820 : .infinity)
+                        #endif
                 } else {
                     OfflineMediaNavigationScene(configuration: configuration, appearance: appearance)
                 }
@@ -380,7 +383,7 @@ private struct OfflineMediaNavigationScene: View {
             }
         }.accessibilityIdentifier("offline.failure.action")
         #if os(tvOS)
-        .buttonStyle(NetworkTVCompactStyle())
+        .buttonStyle(MediaTVToolbarStyle())
         #else
         .buttonStyle(.borderless)
         #endif
@@ -406,7 +409,7 @@ private struct OfflineMediaNavigationScene: View {
                         }
                     }.accessibilityIdentifier("offline.empty.action")
                     #if os(tvOS)
-                    .buttonStyle(NetworkTVCompactStyle())
+                    .buttonStyle(MediaTVToolbarStyle())
                     #else
                     .buttonStyle(.borderless)
                     #endif

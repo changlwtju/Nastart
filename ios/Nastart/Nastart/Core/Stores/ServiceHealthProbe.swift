@@ -1,15 +1,33 @@
 import Foundation
+import NetworkMedia
 
 struct ServiceHealthSnapshot: Equatable, Sendable {
     let status: ServiceStatus
     let latencyMilliseconds: Int?
     let checkedAt: Date
+    let httpStatusCode: Int?
+    let certificateUntrusted: Bool
+
+    init(
+        status: ServiceStatus,
+        latencyMilliseconds: Int?,
+        checkedAt: Date,
+        httpStatusCode: Int? = nil,
+        certificateUntrusted: Bool = false
+    ) {
+        self.status = status
+        self.latencyMilliseconds = latencyMilliseconds
+        self.checkedAt = checkedAt
+        self.httpStatusCode = httpStatusCode
+        self.certificateUntrusted = certificateUntrusted
+    }
 }
 
 struct ServiceHealthTarget: Sendable {
     let id: UUID
     let url: URL
     var allowsSelfSignedCertificates = false
+    var checksAuthenticationService = false
 }
 
 enum ServiceHealthProbe {
@@ -23,7 +41,7 @@ enum ServiceHealthProbe {
 
     static func check(_ targets: [ServiceHealthTarget],
                       onResult: (@MainActor @Sendable (UUID, ServiceHealthSnapshot) -> Void)? = nil) async -> [UUID: ServiceHealthSnapshot] {
-        await check(targets, perform: { await probe($0).snapshot }, onResult: onResult)
+        await check(targets, perform: { await probe($0) }, onResult: onResult)
     }
 
     static func check(_ targets: [ServiceHealthTarget],
@@ -52,41 +70,64 @@ enum ServiceHealthProbe {
         }
     }
 
-    private static func probe(_ target: ServiceHealthTarget) async -> Result {
+    static func probe(
+        _ target: ServiceHealthTarget,
+        budget: AuthenticationRequestBudget = .current,
+        response: (@Sendable (URLRequest) async throws -> URLResponse)? = nil
+    ) async -> ServiceHealthSnapshot {
         let startedAt = Date()
         var request = URLRequest(url: target.url)
         request.httpMethod = "HEAD"
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = Self.timeout
-        request.setValue("Nastart-ServiceHealth/1", forHTTPHeaderField: "User-Agent")
+        request.setValue(DSMCertificateTrustDelegate.serviceHealthUserAgent, forHTTPHeaderField: "User-Agent")
 
         let status: ServiceStatus
+        var httpStatusCode: Int?
+        var certificateUntrusted = false
         do {
-            let response = try await DSMClient(
-                baseURL: target.url,
-                allowsSelfSignedCertificates: target.allowsSelfSignedCertificates
-            ).endpointProbeResponse(for: request)
-            if let httpResponse = response as? HTTPURLResponse {
+            let ticket = target.checksAuthenticationService ? try await budget.acquire(.healthCheck) : nil
+            var rejection: AuthenticationRequestBudget.Rejection?
+            defer { if let ticket { budget.complete(ticket, rejection: rejection) } }
+            let liveResponse: URLResponse
+            if let response {
+                liveResponse = try await response(request)
+            } else {
+                liveResponse = try await DSMClient(
+                    baseURL: target.url,
+                    allowsSelfSignedCertificates: target.allowsSelfSignedCertificates
+                ).endpointProbeResponse(for: request)
+            }
+            if let httpResponse = liveResponse as? HTTPURLResponse {
+                // An unauthenticated HEAD can discover a Basic/Digest challenge
+                // without attempting a login. A bare 401 is a terminal rejection.
+                if httpResponse.statusCode == 401,
+                   httpResponse.value(forHTTPHeaderField: "WWW-Authenticate") == nil {
+                    rejection = .httpUnauthorized
+                }
+                httpStatusCode = httpResponse.statusCode
                 status = (200..<400).contains(httpResponse.statusCode) ? .online : .warning
             } else {
                 status = .warning
             }
-        } catch let error as URLError where error.code == .serverCertificateUntrusted {
-            // Do not classify a service with a self-signed certificate as
-            // unreachable. The app's explicit trust flow may still be valid.
+        } catch is AuthenticationRequestBudget.Cooldown {
+            status = .warning
+        } catch let error as URLError where error.code == .serverCertificateUntrusted
+            || (error.code == .cancelled && !Task.isCancelled && target.url.scheme == "https"
+                && CertificatePinStore.shared.hasUntrustedCertificate(host: target.url.host, port: target.url.port)) {
+            certificateUntrusted = true
             status = .warning
         } catch {
             status = .offline
         }
 
         let latency = max(0, Int((Date().timeIntervalSince(startedAt) * 1_000).rounded()))
-        return Result(
-            id: target.id,
-            snapshot: ServiceHealthSnapshot(
-                status: status,
-                latencyMilliseconds: latency,
-                checkedAt: Date()
-            )
+        return ServiceHealthSnapshot(
+            status: status,
+            latencyMilliseconds: latency,
+            checkedAt: Date(),
+            httpStatusCode: httpStatusCode,
+            certificateUntrusted: certificateUntrusted
         )
     }
 }

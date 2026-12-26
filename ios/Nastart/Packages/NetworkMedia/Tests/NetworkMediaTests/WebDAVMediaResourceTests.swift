@@ -60,6 +60,12 @@ final class WebDAVMediaResourceTests: XCTestCase {
         let response = HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": "bytes 0-15/4096", "Last-Modified": date])!
         XCTAssertNoThrow(try resource.validate(response, offset: 0, count: 16))
     }
+    func testSMBStreamChunkScheduleStartsAt256KiBAndGrowsToOneMiB() {
+        XCTAssertEqual(SMBMediaResource.readChunkBytes(sequenceIndex: 0), 256 * 1024)
+        XCTAssertEqual(SMBMediaResource.readChunkBytes(sequenceIndex: 1), 512 * 1024)
+        XCTAssertEqual(SMBMediaResource.readChunkBytes(sequenceIndex: 2), 1 << 20)
+        XCTAssertEqual(SMBMediaResource.readChunkBytes(sequenceIndex: 9), 1 << 20)
+    }
     func testResponseMustMatchExactURLRangeSizeVersionAndRepresentation() throws {
         let (library, file) = try fixture(), resource = try WebDAVMediaResource(library: library, file: file)
         let request = try resource.request(offset: 4, count: 4)

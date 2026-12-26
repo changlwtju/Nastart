@@ -169,7 +169,7 @@ import UIKit
                         Label(supplementsExpanded ? "收起附加视频" : "显示附加视频（\(items.filter { $0.movie?.kind == .supplement }.count)）", systemImage: supplementsExpanded ? "chevron.up" : "chevron.down")
                     }.accessibilityIdentifier("network.library.supplements")
                     #if os(tvOS)
-                    .buttonStyle(NetworkTVCompactStyle())
+                    .buttonStyle(MediaTVToolbarStyle())
                     .focusSection()
                     #endif
                 }
@@ -399,20 +399,14 @@ import UIKit
                 Task { await Task.yield(); searchFocused = true }
             } label: {
                 Label(search.isEmpty ? "搜索" : "搜索中", systemImage: "magnifyingglass")
-                    .font(.system(size: 26, weight: .medium))
-                    .padding(.horizontal, 24)
-                    .frame(height: 58)
             }
-                .buttonStyle(MediaLibraryCapsuleStyle(accent: appearance.accent))
+                .buttonStyle(MediaTVToolbarStyle(accent: appearance.accent))
                 .accessibilityIdentifier("network.library.search.open")
             if !search.isEmpty {
                 Button(action: clearSearch) {
                     Label("清除搜索", systemImage: "xmark.circle")
-                        .font(.system(size: 26, weight: .medium))
-                        .padding(.horizontal, 24)
-                        .frame(height: 58)
                 }
-                    .buttonStyle(MediaLibraryCapsuleStyle(accent: appearance.accent))
+                    .buttonStyle(MediaTVToolbarStyle(accent: appearance.accent))
                     .accessibilityIdentifier("network.library.search.clear")
             }
             MediaLibraryMenu {
@@ -420,7 +414,7 @@ import UIKit
                 editFolderAction
                 tmdbAction
             }
-            .buttonStyle(MediaLibraryCapsuleStyle(accent: appearance.accent))
+            .buttonStyle(MediaTVToolbarStyle(accent: appearance.accent))
             .accessibilityIdentifier("network.library.more")
             #else
             MediaLibraryMenu {
@@ -471,7 +465,7 @@ struct NetworkLibraryWallEmptyState: View {
                         }
                     }.accessibilityIdentifier("network.library.search.clear.empty")
                     #if os(tvOS)
-                    .buttonStyle(NetworkTVCompactStyle())
+                    .buttonStyle(MediaTVToolbarStyle())
                     #else
                     .buttonStyle(.borderless)
                     #endif
@@ -766,10 +760,17 @@ struct NetworkPosterCardStyle: ButtonStyle {
     @State private var resumeSeconds: Double?
     private func refreshResume() {
         let library = model.libraries.first { $0.id == self.library.id } ?? self.library
-        let id = try? current.size.map { try NetworkMediaPlaybackSource.stableID(library: library, file: current, byteCount: $0) }
+        let target = primaryPlayableTarget ?? current
+        let id = try? target.size.map { try NetworkMediaPlaybackSource.stableID(library: library, file: target, byteCount: $0) }
         resumeSeconds = id.flatMap { $0 }.flatMap { model.resumeSeconds?($0) }.flatMap { $0 > 0 ? $0 : nil }
     }
     private var current: RemoteMediaEntry { model.indexedFile(libraryID: library.id, path: file.path) ?? file }
+    private var primaryPlayableTarget: RemoteMediaEntry? {
+        if let group {
+            return group.primaryPlayableFile(canPlay: canPlay)
+        }
+        return canPlay(current) ? current : nil
+    }
     private var correction: LocalMediaCorrection.Values? {
         guard let saved = model.libraries.first(where: { $0.id == library.id })?.correction(for: current), saved.applies(to: current) else { return nil }
         return saved.values
@@ -830,7 +831,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
     }
     private func memberFocusID(_ file: RemoteMediaEntry) -> String { "network.file.member." + file.id }
     private var detailFocusMap: MediaDetailFocusMap {
-        let actions = (canPlay(current) && (group?.files.count ?? 1) == 1 ? ["network.file.play"] + (resumeSeconds == nil ? [] : ["network.file.restart"]) : [])
+        let actions = (primaryPlayableTarget != nil ? ["network.file.play"] + (resumeSeconds == nil ? [] : ["network.file.restart"]) : [])
             + ((plot?.count ?? 0) > 180 ? ["network.file.overview"] : [])
         let members = (group?.files.count ?? 0) > 1 ? (group?.files ?? []).filter { canPlay($0) }.map(memberFocusID) : []
         return .init(actions: actions, people: personFocusIDs, related: [], relatedRetry: nil,
@@ -989,7 +990,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
         let ambient = ambientPalette.primaryColor
         let centered = true
         #endif
-        MediaCinemaDetailHero(ambientColor: ambient) {
+        MediaCinemaDetailHero(ambientColor: ambient, previewPaused: playing != nil) {
             NetworkDetailBackdrop(library: model.libraries.first { $0.id == library.id } ?? library,
                 file: current, model: model, tmdb: tmdbLookup) { palette in
                 #if os(iOS)
@@ -1029,16 +1030,16 @@ struct NetworkPosterCardStyle: ButtonStyle {
     }
     private func actions(focus: MediaDetailFocusContext?) -> some View {
         MediaDetailActionRow {
-            if canPlay(current), (group?.files.count ?? 1) == 1 {
+            if let target = primaryPlayableTarget {
                 #if os(iOS)
-                Button { playsFromBeginning = false; playing = current } label: {
+                Button { playsFromBeginning = false; playing = target } label: {
                     MediaCinemaPlayLabel(Text(resumeSeconds == nil ? "播放" : "继续观看"))
                 }
                 .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: appearance.accent))
                     .accessibilityIdentifier("network.file.play")
                     .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.play"))
                 if resumeSeconds != nil {
-                    Button { playsFromBeginning = true; playing = current } label: {
+                    Button { playsFromBeginning = true; playing = target } label: {
                         VStack(spacing: 2) {
                             Image(systemName: "arrow.counterclockwise")
                                 .font(.system(size: 14, weight: .semibold))
@@ -1051,14 +1052,14 @@ struct NetworkPosterCardStyle: ButtonStyle {
                         .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.restart"))
                 }
                 #else
-                Button { playsFromBeginning = false; playing = current } label: {
+                Button { playsFromBeginning = false; playing = target } label: {
                     Label(resumeSeconds == nil ? "立即播放" : "继续观看", systemImage: "play.fill")
                 }
                     .buttonStyle(MediaCinemaPrimaryButtonStyle(accent: appearance.accent))
                     .accessibilityIdentifier("network.file.play")
                     .modifier(MediaDetailFocusTarget(context: focus, id: "network.file.play"))
                 if resumeSeconds != nil {
-                    Button { playsFromBeginning = true; playing = current } label: {
+                    Button { playsFromBeginning = true; playing = target } label: {
                         Image(systemName: "arrow.counterclockwise")
                     }
                         .buttonStyle(MediaCinemaCircleIconStyle())
@@ -1081,7 +1082,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
         }
     }
     @ViewBuilder private var playbackNotice: some View {
-        if (group?.files.count ?? 1) == 1, let reason = playbackLimitation(current) {
+        if primaryPlayableTarget == nil, let reason = playbackLimitation(current) {
             MediaDetailPlaybackNotice(reason: reason, accent: appearance.accent)
         }
     }
@@ -1166,7 +1167,7 @@ struct NetworkPosterCardStyle: ButtonStyle {
                 ForEach(Array(group.files.enumerated()), id: \.element.id) { index, member in
                     MediaDetailFileRow(name: member.path.name,
                         subtitle: memberDescription(member, segment: group.kind == .segments ? index + 1 : nil),
-                        accent: appearance.accent, select: canPlay(member) ? { playing = member } : nil,
+                        accent: appearance.accent, select: canPlay(member) ? { playsFromBeginning = false; playing = member } : nil,
                         unavailability: playbackLimitation(member) ?? .unsupportedFile,
                         focus: focus?.focus, focusID: memberFocusID(member))
                         .accessibilityIdentifier("network.file.playMember")

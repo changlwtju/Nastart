@@ -1,5 +1,27 @@
 # 播放需求与任务总账
 
+2026-12-26 更新 PX-01／PX-02／PX-03／PX-08／PX-09／PX-21。§26 记录 13 F-06 深段三次 F 与 90 秒 77 秒、iPad LAN AX 三次 F、转码预准备命中但慢窗 50.5 秒、影子触发后证据不足。电视有两轮真机转码供给 P，第三轮与真实退出焦点待重新确认。新源码时延和 18 蜂窝保持待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-SECTION26.md)
+
+2026-12-26 更新 PX-01／PX-02／PX-03／PX-08／PX-09／PX-21。§24／§25 保留 13 F-06 两段首样本及 90 秒推进 F、iPad M-01 内部 P 与 AX 临界 F、TV 转码首会话无供给 F。提前准备、影子测速、四态准备标签、电视启动超时与两片转码换片待新签包。DSM 自然过期和 18 蜂窝按原边界。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-FOLLOWUP.md)
+
+2026-12-26 更新 PX-01／PX-02／PX-03／PX-08／PX-09／PX-21。§23 旧包 13 F-06 00:36 和 M-01 两列均 P，02:05 与 iPad M-01 保持 F 基线。转码供给、D 档字幕/回焦、F-06 退出原因、新包时延和 18 蜂窝仍开放。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-HANDOFF.md)
+
+2026-12-26 更新 PX-01／PX-02／PX-03／PX-21。旧包正式续播超限，已从同启动证据分出精确前滚、解码就绪、起播回填及候选未提交。新源码与离线门槛已验，13／iPad 新包续播、深定位、稳态和电视四档待 Muse，原编号保持开放。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-RESUME-WEAK-LINK-EVIDENCE.md)
+
+2026-12-25 更新 PX-01／PX-02／PX-03／PX-08／PX-09／PX-21。电视多终端水位和自动降档、原画预读、启动诊断、电视退出和字幕依据本批离线/真机边界登记。iPad 三次 M-01 续播保持 F 基线，13 00:36 内部 U，13 证书分类与真实电视画面均待新包。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-MULTI-TERMINAL-AND-TV.md)
+
+2026-12-25 更新 PX-01／PX-02／PX-20／PX-21。e0a103f4 实测 iPad F-10 SMB/DSM、F-06 deep85 及 iPad M-01 deep50 已有防回退证据。续播仍有分段超限：13 F-06 前滚与首包前、iPad M-01 打开至短前滚、13 M-01 首帧后。证据留存进源码，真机新包续播仍待；搜索范围及外部/设备阻塞保持原状态。 [本轮交接](../../docs/archive/handoffs/2026-12/CODEX-2026-12-25-RESUME-RANGE-CERTIFICATE-FOLLOWUP.md)
+
+2026-12-25 更新 PX-01／PX-02／PX-20／PX-21。旧包 `0644ef06…` 的 CTRL/F-07 列举定性完成，搜索范围和别名待产品决定。iPad F-10 SMB 隐藏轨道误触和 Reader 终态证据已进源码，DSM 定位与 M-01 deep50 依旧按旧包实测登记。13 F-06 精确续播读包及首帧后再缓冲需分测，新源码短回填待验。续播、稳态及 iPhone 18、4G、竞品未验项继续开放。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-REVERIFICATION-FOLLOWUP.md)
+
+2026-12-25 更新 PX-01／PX-02／PX-20／PX-21。iPad CTRL/F-07 暂无服务端计数，新源码补目录/搜索关联。F-10 DSM 的 85% 发现旧驱动下取整，SMB 现场需先核 HUD、时长和 touch 边界。iPad M-01 deep50 上界 1.91/1.23/1.65 秒，13 F-06 并发旧断点 13.36/8.36 秒，均保留待本次新源码的 Muse 同口径复测。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-FOLLOWUP.md)
+
+2026-12-25 更新 PX-01／PX-02／PX-20／PX-21 证据。旧包 F-06 两机各两轮无退出、13 M-01 三断点无长缓冲、WebDAV 解封后 3/3 已有记录；新包共享退避、坐标和文件导出待同口径验收。F-10 iPad seek、CTRL/F-07 目录及 F-06/F-01 慢样本保留开放。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-PLAYBACK-AUTH-SEEK-EVIDENCE.md)
+
+2026-12-24 聚焦轮补登记。PX-01／PX-02 的 F-01 及 M-01 缓冲、PX-09 的 F-02 PGS 退出和 F-06 播放中终止保留待验。F-10 设备文件定位用显示总长、接收目标、引擎落点与 Range 对齐；供给和时延门槛等待真机。 [聚焦轮接续](../archive/handoffs/2026-12/CODEX-2026-12-24-LARGE-FILE-FOLLOWUP.md)
+
+2026-12-24 PX-01／PX-02／PX-20／PX-21 补 WebDAV/DSM 登录失败反馈、Jellyfin 续播和定位/切轨策略、空读窗口证据。PX-03 延续自动画质；PX-08／PX-09／PX-10 的字幕弹层滚动区域避开底部时间轴。保留既有需求状态，iPhone 13 解封及 Muse 同条件实片复测待办。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-24-VIDEO-PLAYBACK-FIXES.md)
+
 2026-12-11 **PX-12 iPad 已证跨季保持和快连点仅提交最后目标**。`b7fab678…` 真实双请求从 S02E02 尝试 3 到仅 S02E03 尝试 4 提交，实屏与在播一致。`BCD08220` 已证实屏与控制栏自动隐藏。真人中央单击未确认，独立 VoiceOver 未执行，两项继续待验。真机入口 0.821 秒，模拟器 0.429 秒分记，历史 `153E8DA4` 仍开放。PX-03 的 13 双脉冲和 AX 长窗保留，活动 PGS 同 cue 与真实 SRT 待验。 [Muse 真机回执](../archive/handoffs/2026-12/MUSE-2026-12-11-IPAD-PX12-REOPEN-DEVICE-RETEST.md) · [重开修复](../archive/handoffs/2026-12/CODEX-2026-12-11-IPAD-PX12-EPISODE-REOPEN.md) · [真人输入窗口](../archive/handoffs/2026-12/MUSE-2026-12-11-IPAD-PX12-HUMAN-INPUT-WINDOW.md)
 
 2026-12-10 **PX-03 已通过 iPhone 13 双脉冲锁顶和显式 Off 保持子项**。回 Auto 后四次 AX 查询通过，范围限于当次短窗。PX-03、PX-12、PX-15 整项保持开放，当前缺口见各编号。[真机回执](../archive/handoffs/2026-12/MUSE-2026-12-09-PX03-ORIGINAL-LOCK-DEVICE-RETEST.md)

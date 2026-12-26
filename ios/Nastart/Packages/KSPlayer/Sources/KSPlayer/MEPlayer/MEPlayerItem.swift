@@ -208,9 +208,11 @@ public final class MEPlayerItem: Sendable {
             }
             // 找不到解码器
             if log.hasPrefix("parser not found for codec") {
-                KSLog(level: .error, log)
+                KSLog(level: .error, "FFmpeg parser unavailable")
             }
-            KSLog(level: LogLevel(rawValue: level) ?? .warning, log)
+            // FFmpeg formats URLs, headers and paths into its arguments.
+            // The filter still receives the original message in-process.
+            KSLog(level: LogLevel(rawValue: level) ?? .warning, String(cString: format))
         }
     }()
 
@@ -302,7 +304,7 @@ extension MEPlayerItem {
         }
         let inputFormat = options.forcedInputFormatName.flatMap { av_find_input_format($0) }
         NSLog(
-            "KSPlayer: avformat_open_input started scheme=\(url.scheme ?? "-") host=\(url.host ?? "-") inputFormat=\(options.forcedInputFormatName ?? "-") options=\(options.formatContextOptions)"
+            "KSPlayer: avformat_open_input started localFile=\(url.isFileURL) inputFormat=\(options.forcedInputFormatName ?? "-")"
         )
         var result = avformat_open_input(&self.formatCtx, urlString, inputFormat, &avOptions)
         av_dict_free(&avOptions)
@@ -319,6 +321,7 @@ extension MEPlayerItem {
             return
         }
         options.openTime = CACurrentMediaTime()
+        options.videoStartupTiming.recordInputBytes(.openEnd, bytes: formatCtx.pointee.pb?.pointee.bytes_read)
         formatCtx.pointee.flags |= AVFMT_FLAG_GENPTS
         if options.nobuffer {
             formatCtx.pointee.flags |= AVFMT_FLAG_NOBUFFER
@@ -344,6 +347,7 @@ extension MEPlayerItem {
         let flags = formatCtx.pointee.iformat.pointee.flags
         maxFrameDuration = flags & AVFMT_TS_DISCONT == AVFMT_TS_DISCONT ? 10.0 : 3600.0
         options.findTime = CACurrentMediaTime()
+        options.videoStartupTiming.recordInputBytes(.streamInfoEnd, bytes: formatCtx.pointee.pb?.pointee.bytes_read)
         options.formatName = String(cString: formatCtx.pointee.iformat.pointee.name)
         seekByBytes = Self.usesByteSeeking(formatFlags: flags, formatName: options.formatName,
             accurate: options.isAccurateSeek, prefersTimestampSeeking: options.prefersTimestampSeeking)
@@ -480,7 +484,7 @@ extension MEPlayerItem {
             return nil
         }
         var videoIndex: Int32 = -1
-        if let subtitleID = options.preferredEmbeddedSubtitleTrackID {
+        if let subtitleID = options.initialEmbeddedSubtitleID(tracks: assetTracks.filter { $0.mediaType == .subtitle }) {
             for track in assetTracks where track.mediaType == .subtitle {
                 track.isEnabled = track.trackID == subtitleID
             }
@@ -578,9 +582,11 @@ extension MEPlayerItem {
                     position: options.startPlayTime, accurate: options.isAccurateSeek)
                 let seekStartTime = CACurrentMediaTime()
                 options.initialSeekStartTime = seekStartTime
+                options.videoStartupTiming.recordInputBytes(.initialSeekStart, bytes: formatCtx?.pointee.pb?.pointee.bytes_read)
                 let result = avformat_seek_file(formatCtx, -1, Int64.min,
                     parameters.timestamp, parameters.maximum, parameters.flags)
                 options.initialSeekEndTime = CACurrentMediaTime()
+                options.videoStartupTiming.recordInputBytes(.initialSeekEnd, bytes: formatCtx?.pointee.pb?.pointee.bytes_read)
                 options.initialSeekResult = result
                 audioClock.time = timestamp
                 videoClock.time = timestamp
@@ -594,11 +600,14 @@ extension MEPlayerItem {
             state = .reading
         }
         allPlayerItemTracks.forEach { $0.decode() }
+        var pacer = KSReadAheadPacer()
         while [MESourceState.paused, .seeking, .reading].contains(state) {
             if state == .paused {
+                pacer.reset()
                 condition.wait()
             }
             if state == .seeking {
+                pacer.reset()
                 guard let request = seekLock.withLock({ pendingSeek }) else { continue }
                 let seekToTime = request.time
                 let time = mainClock().time
@@ -718,24 +727,44 @@ extension MEPlayerItem {
                 }
             } else if state == .reading {
                 autoreleasepool {
-                    _ = reading()
+                    _ = reading(pacer: &pacer)
                 }
             }
         }
     }
 
-    private func reading() -> Int32 {
+    private func reading(pacer: inout KSReadAheadPacer) -> Int32 {
         let packet = Packet()
         guard let corePacket = packet.corePacket else {
             return 0
         }
-        let startupGeneration = options.videoStartupTiming.snapshot.generation
+        let startup = options.videoStartupTiming.snapshot
+        let startupGeneration = startup.generation
         let readStart = CACurrentMediaTime()
+        let pacing = (!isFirst && !isSeek) ? options.readAheadBytesPerSecond?() : nil
+        let bytesBefore = pacing == nil ? nil : formatCtx?.pointee.pb?.pointee.bytes_read
         let readResult = av_read_frame(formatCtx, corePacket)
-        options.videoStartupTiming.recordWork(.demuxRead, start: readStart,
-            end: CACurrentMediaTime(), generation: startupGeneration)
+        let readEnd = CACurrentMediaTime()
+        options.videoStartupTiming.recordWork(.demuxRead, start: readStart, end: readEnd, generation: startupGeneration)
         if state == .closed {
             return 0
+        }
+        if startup.samples[.acceptedFrame] == nil {
+            options.videoStartupTiming.recordInputBytes(.preAcceptedRead, bytes: formatCtx?.pointee.pb?.pointee.bytes_read,
+                                                        time: readEnd, generation: startupGeneration)
+        }
+        let bytesAfter = pacing == nil ? nil : formatCtx?.pointee.pb?.pointee.bytes_read
+        let bytes = (bytesAfter ?? 0) - (bytesBefore ?? 0)
+        defer {
+            // Schedule only between packets. The urgent path discards any
+            // outstanding delay as soon as a seek or low-water refill starts.
+            if pacing != nil, readResult == 0, state == .reading {
+                let delay = pacer.delay(bytes: bytes, elapsed: CACurrentMediaTime() - readStart,
+                                        rate: options.readAheadBytesPerSecond?())
+                if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            } else {
+                pacer.reset()
+            }
         }
         if readResult == 0 {
             if let outputFormatCtx, let formatCtx {
@@ -947,6 +976,7 @@ extension MEPlayerItem: MediaPlayback {
         av_packet_free(&outputPacket)
         stopRecord()
         // 故意循环引用。等结束了。才释放
+        let didClose = options.mediaItemDidClose
         let closeOperation = BlockOperation {
             Thread.current.name = (self.operationQueue.name ?? "") + "_close"
             self.allPlayerItemTracks.forEach { $0.shutdown() }
@@ -965,6 +995,7 @@ extension MEPlayerItem: MediaPlayback {
             self.duration = 0
             self.closeOperation = nil
             self.operationQueue.cancelAllOperations()
+            didClose?()
         }
         closeOperation.queuePriority = .veryHigh
         closeOperation.qualityOfService = .userInteractive
@@ -1108,10 +1139,12 @@ extension MEPlayerItem: CodecCapacityDelegate {
         if loadingState.isPlayable {
             isFirst = false
             isSeek = false
-            if loadingState.loadedTime > options.maxBufferDuration {
+            let watermarks = options.readAheadWatermarks?()
+                ?? (high: options.maxBufferDuration, low: options.maxBufferDuration / 2)
+            if loadingState.loadedTime > watermarks.high {
                 adaptableVideo(loadingState: loadingState)
                 pause()
-            } else if loadingState.loadedTime < options.maxBufferDuration / 2 {
+            } else if loadingState.loadedTime < watermarks.low {
                 resume()
             }
         } else {

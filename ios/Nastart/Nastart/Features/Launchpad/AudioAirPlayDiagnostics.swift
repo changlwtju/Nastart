@@ -487,9 +487,26 @@ import SwiftUI
 
     var body: some View {
         Form {
-            Section("同源本地 AAC · 1×") {
+            Section("同源本地音频 · 1×") {
+                Picker("试听素材", selection: Binding(
+                    get: { player.selectedKind },
+                    set: { player.selectKind($0) }
+                )) {
+                    ForEach(AudioAirPlayFixture.Kind.allCases) { kind in
+                        Text(kind.pickerTitle).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(player.run != nil)
+                .accessibilityIdentifier("audio.airplay.comparison.fixtureKind")
+
                 if let fixture = player.fixture {
-                    Text("合成双声道 · 44.1 kHz · 120 秒")
+                    Text(fixture.formatSummary)
+                    if let bandNote = fixture.kind.bandSummary {
+                        Text(bandNote)
+                            .font(.caption)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
                     Text("SHA-256 " + fixture.digest)
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
@@ -515,12 +532,20 @@ import SwiftUI
                     Button(player.isPaused ? "继续" : "暂停") { player.togglePause() }
                         .accessibilityIdentifier("audio.airplay.comparison.pause")
                 }
+                if !player.outputSummary.isEmpty {
+                    Text(player.outputSummary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DeviceInformationStyle.note)
+                        .accessibilityIdentifier("audio.airplay.comparison.output")
+                }
                 Button("停止本轮") { player.stop() }
                     .accessibilityIdentifier("audio.airplay.comparison.stop")
                     .disabled(player.run == nil)
             }
         }
+        .nastartInlineStackedPageList()
         .navigationTitle("AirPlay 音频对照")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             PlaybackAirPlayRouteButton(accessibilityID: "audio.airplay.comparison.route")
                 .frame(width: 44, height: 44)
@@ -542,11 +567,15 @@ import SwiftUI
         let generation: Int
     }
 
+    @Published private(set) var selectedKind: AudioAirPlayFixture.Kind = .lowBandAAC
     @Published private(set) var fixture: AudioAirPlayFixture?
     @Published private(set) var fixtureFailed = false
     @Published private(set) var run: Run?
     @Published private(set) var isPaused = false
     @Published private(set) var elapsed = 0.0
+    @Published private(set) var outputSummary = ""
+    private var preparedFixtures: [AudioAirPlayFixture.Kind: AudioAirPlayFixture] = [:]
+    private var prepareTask: Task<Void, Never>?
     private var vlc: AudioPlaybackSession?
     private var avPlayer: AVPlayer?
     private var avTimeObserver: Any?
@@ -556,13 +585,46 @@ import SwiftUI
     var canStart: Bool { fixture != nil && run == nil }
 
     func prepare() async {
-        guard fixture == nil else { return }
+        await loadFixture(selectedKind)
+    }
+
+    func selectKind(_ kind: AudioAirPlayFixture.Kind) {
+        guard run == nil, kind != selectedKind else { return }
+        selectedKind = kind
+        fixtureFailed = false
+        if let cached = preparedFixtures[kind] {
+            fixture = cached
+            return
+        }
+        fixture = nil
+        prepareTask?.cancel()
+        prepareTask = Task { [weak self] in
+            await self?.loadFixture(kind)
+        }
+    }
+
+    private func loadFixture(_ kind: AudioAirPlayFixture.Kind) async {
+        if let cached = preparedFixtures[kind] {
+            if selectedKind == kind {
+                fixture = cached
+                fixtureFailed = false
+            }
+            return
+        }
         do {
-            let ready = try await Task.detached(priority: .userInitiated) { try AudioAirPlayFixture.create() }.value
+            let ready = try await Task.detached(priority: .userInitiated) {
+                try AudioAirPlayFixture.create(kind)
+            }.value
             guard !Task.isCancelled else { ready.remove(); return }
-            fixture = ready
+            preparedFixtures[kind] = ready
+            if selectedKind == kind {
+                fixture = ready
+                fixtureFailed = false
+            }
         } catch {
-            if !Task.isCancelled { fixtureFailed = true }
+            if !Task.isCancelled, selectedKind == kind {
+                fixtureFailed = true
+            }
         }
     }
 
@@ -571,18 +633,23 @@ import SwiftUI
         switch engine {
         case .vlc:
             let session = AudioPlaybackSession(request: MediaPlaybackRequest(url: fixture.url,
-                title: "AirPlay AAC 合成样本", contentKind: .audio, totalDurationSeconds: 120))
+                title: fixture.kind.requestTitle, contentKind: .audio, totalDurationSeconds: fixture.kind.durationSeconds))
             vlc = session
             run = Run(engine: engine, generation: session.playbackGeneration)
             session.onPlaybackEnded = { [weak self, weak session] in
                 guard let self, self.vlc === session else { return }
                 self.isPaused = true
             }
-            session.$elapsedSeconds.sink { [weak self] in self?.elapsed = $0 }.store(in: &observers)
+            session.$elapsedSeconds.sink { [weak self] in
+                self?.elapsed = $0
+                self?.refreshOutputSummary()
+            }.store(in: &observers)
             session.$isPlaying.sink { [weak self, weak session] _ in
                 if let session { self?.isPaused = session.isPausedIntent }
+                self?.refreshOutputSummary()
             }.store(in: &observers)
             session.play()
+            refreshOutputSummary()
         case .system:
             let player = AVPlayer(url: fixture.url)
             player.allowsExternalPlayback = true
@@ -594,7 +661,16 @@ import SwiftUI
             observeAVPlayer(player, diagnostics: diagnostics)
             diagnostics.configure("start")
             player.playImmediately(atRate: 1)
+            refreshOutputSummary()
         }
+    }
+
+    private func refreshOutputSummary() {
+        let session = AVAudioSession.sharedInstance()
+        let ports = AudioSessionRoutingPolicy.portTypes(from: session.currentRoute)
+        let rateText = String(format: "%.0f Hz", session.sampleRate)
+        let bufferText = String(format: "%.1f ms", session.ioBufferDuration * 1_000)
+        outputSummary = "发送端：\(ports) · \(rateText) · \(session.outputNumberOfChannels) 声道 · 缓冲 \(bufferText)"
     }
 
     private func observeAVPlayer(_ player: AVPlayer, diagnostics: AudioOutputDiagnostics) {
@@ -603,6 +679,7 @@ import SwiftUI
                 guard let self, let player, self.avPlayer === player else { return }
                 self.elapsed = time.seconds
                 if player.rate != 0 { diagnostics.observeWhilePlaying() }
+                self.refreshOutputSummary()
             }
         }
         player.publisher(for: \.isExternalPlaybackActive, options: [.new])
@@ -622,6 +699,7 @@ import SwiftUI
                     self.isPaused = true
                 }
                 diagnostics.routeChanged(previous: previous, reason: reason)
+                self.refreshOutputSummary()
             }.store(in: &observers)
         NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main)
@@ -664,27 +742,113 @@ import SwiftUI
         run = nil
         isPaused = false
         elapsed = 0
+        outputSummary = ""
     }
 
     func close() {
+        prepareTask?.cancel()
+        prepareTask = nil
         stop()
-        fixture?.remove()
+        for cached in preparedFixtures.values {
+            cached.remove()
+        }
+        preparedFixtures.removeAll()
         fixture = nil
     }
 }
 
 struct AudioAirPlayFixture: Sendable {
+    enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case lowBandAAC
+        case multibandFLAC
+
+        var id: String { rawValue }
+
+        var pickerTitle: String {
+            switch self {
+            case .lowBandAAC: return "AAC 低频"
+            case .multibandFLAC: return "FLAC 多频段"
+            }
+        }
+
+        var formatSummary: String {
+            switch self {
+            case .lowBandAAC: return "合成双声道 · 44.1 kHz · AAC · 120 秒"
+            case .multibandFLAC: return "合成双声道 · 48 kHz · 16-bit FLAC · 36 秒"
+            }
+        }
+
+        var bandSummary: String? {
+            switch self {
+            case .lowBandAAC: return "196/392 Hz（左）· 247/494 Hz（右），用于起声与连续性"
+            case .multibandFLAC: return "0–12 秒 500/750 Hz · 12–24 秒 2/2.3 kHz · 24–36 秒 6/6.5 kHz"
+            }
+        }
+
+        var requestTitle: String {
+            switch self {
+            case .lowBandAAC: return "AirPlay AAC 合成样本"
+            case .multibandFLAC: return "AirPlay 多频段 FLAC 样本"
+            }
+        }
+
+        var fileName: String {
+            switch self {
+            case .lowBandAAC: return "synthetic.m4a"
+            case .multibandFLAC: return "synthetic-multiband.flac"
+            }
+        }
+
+        var durationSeconds: Double {
+            switch self {
+            case .lowBandAAC: return 120.0
+            case .multibandFLAC: return 36.0
+            }
+        }
+    }
+
+    let kind: Kind
     let url: URL
     let digest: String
+    let actualFormat: String
 
-    static func create() throws -> Self {
+    var formatSummary: String {
+        switch kind {
+        case .lowBandAAC:
+            return kind.formatSummary
+        case .multibandFLAC:
+            return "合成双声道 · 48 kHz · 16-bit \(actualFormat) · 36 秒"
+        }
+    }
+
+    static func create(_ kind: Kind = .lowBandAAC) throws -> Self {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("audio-airplay-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let url = directory.appendingPathComponent("synthetic.m4a")
         do {
-            try writeAAC(to: url)
-            let digest = SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
-            return Self(url: url, digest: digest)
+            let finalURL: URL
+            let actualFormat: String
+            switch kind {
+            case .lowBandAAC:
+                let url = directory.appendingPathComponent(kind.fileName)
+                try writeAAC(to: url)
+                finalURL = url
+                actualFormat = "AAC"
+            case .multibandFLAC:
+                let flacURL = directory.appendingPathComponent(kind.fileName)
+                do {
+                    try writeMultibandLossless(to: flacURL, formatID: kAudioFormatFLAC)
+                    finalURL = flacURL
+                    actualFormat = "FLAC"
+                } catch {
+                    try? FileManager.default.removeItem(at: flacURL)
+                    let wavURL = directory.appendingPathComponent("synthetic-multiband.wav")
+                    try writeMultibandLossless(to: wavURL, formatID: kAudioFormatLinearPCM)
+                    finalURL = wavURL
+                    actualFormat = "WAV"
+                }
+            }
+            let digest = SHA256.hash(data: try Data(contentsOf: finalURL)).map { String(format: "%02x", $0) }.joined()
+            return Self(kind: kind, url: finalURL, digest: digest, actualFormat: actualFormat)
         } catch {
             try? FileManager.default.removeItem(at: directory)
             throw error
@@ -709,6 +873,46 @@ struct AudioAirPlayFixture: Sendable {
                 let envelope = fade * (0.72 + 0.24 * sin(2 * .pi * 0.75 * t))
                 channels[0][index] = Float(envelope * (0.095 * sin(2 * .pi * 196 * t) + 0.028 * sin(2 * .pi * 392 * t)))
                 channels[1][index] = Float(envelope * (0.095 * sin(2 * .pi * 247 * t) + 0.028 * sin(2 * .pi * 494 * t)))
+            }
+            try file.write(from: buffer)
+        }
+    }
+
+    private static func writeMultibandLossless(to url: URL, formatID: AudioFormatID) throws {
+        let sampleRate = 48_000.0
+        let segmentSeconds = 12.0
+        let totalSeconds = segmentSeconds * 3.0
+        let frameCount = Int(sampleRate * totalSeconds)
+        let bands: [(left: Double, right: Double)] = [
+            (500.0, 750.0),
+            (2_000.0, 2_300.0),
+            (6_000.0, 6_500.0),
+        ]
+        var settings: [String: Any] = [
+            AVFormatIDKey: formatID,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 16,
+        ]
+        if formatID == kAudioFormatLinearPCM {
+            settings[AVLinearPCMIsFloatKey] = false
+            settings[AVLinearPCMIsBigEndianKey] = false
+        }
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4_096),
+              let channels = buffer.floatChannelData else { throw CocoaError(.fileWriteUnknown) }
+        for offset in stride(from: 0, to: frameCount, by: Int(buffer.frameCapacity)) {
+            let count = min(Int(buffer.frameCapacity), frameCount - offset)
+            buffer.frameLength = AVAudioFrameCount(count)
+            for index in 0..<count {
+                let t = Double(offset + index) / sampleRate
+                let segmentIndex = min(bands.count - 1, max(0, Int(t / segmentSeconds)))
+                let localT = t - Double(segmentIndex) * segmentSeconds
+                let fade = max(0, min(1, localT / 0.05, (segmentSeconds - localT) / 0.05))
+                let envelope = fade * 0.18
+                let pair = bands[segmentIndex]
+                channels[0][index] = Float(envelope * sin(2 * .pi * pair.left * localT))
+                channels[1][index] = Float(envelope * sin(2 * .pi * pair.right * localT))
             }
             try file.write(from: buffer)
         }

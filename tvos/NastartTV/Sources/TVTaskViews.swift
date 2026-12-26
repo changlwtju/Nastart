@@ -58,9 +58,7 @@ struct TVTasksView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 HStack(alignment: .bottom, spacing: 18) {
-                    Text("tasks.title", tableName: "P1")
-                        .font(TVType.title)
-                        .accessibilityAddTraits(.isHeader)
+                    Text("tasks.title", tableName: "P1").tvPageTitle()
                     Spacer()
                     TVHeaderActionButton(title: "立即检测", systemImage: "arrow.clockwise") {
                         Task { await runLiveDetection() }
@@ -90,12 +88,13 @@ struct TVTasksView: View {
                                         .font(.system(size: 24, weight: .medium))
                                         .foregroundStyle(TVTheme.accent)
                                         .frame(width: 34)
-                                    Text(entry.title).font(TVType.body.weight(.medium))
+                                    Text(entry.title).font(TVType.rowTitle)
                                     Spacer()
-                                    Text(entry.status).font(TVType.caption).foregroundStyle(.secondary)
+                                    Text(entry.status).font(TVType.caption).foregroundStyle(TVTheme.note)
                                 }
-                                .padding(.horizontal, 24)
-                                .padding(.vertical, 18)
+                                .padding(.horizontal, TVLayout.rowInset)
+                                .padding(.vertical, TVLayout.cardVerticalInset)
+                                .frame(minHeight: TVLayout.stackedRowHeight)
                                 .contentShape(Rectangle())
                                 .accessibilityElement(children: .combine)
                                 .focusable()
@@ -105,7 +104,7 @@ struct TVTasksView: View {
                         .tvStackedGroupSurface()
                         .focusSection()
                     } else {
-                        TVRootFeatureGroup(columns: 3) {
+                        TVRootFeatureGroup {
                             ForEach(monitors, id: \.id) { entry in
                                 TVFeatureTile(title: entry.title, subtitle: entry.status, symbol: entry.symbol)
                                     .tvCardSurface(radius: TVLayout.radius)
@@ -138,7 +137,7 @@ struct TVTasksView: View {
                         }.tvCardSurface(neutralBorder: true).focusSection()
                     }
                 } else if !visible.isEmpty {
-                    LazyVStack(spacing: 16) {
+                    LazyVStack(spacing: TVLayout.gap) {
                         ForEach(visible) { item in
                             taskRow(item, subject: subjects[item.id], order: order)
                                 .buttonStyle(TVTileStyle())
@@ -340,7 +339,7 @@ struct TVTaskEditor: View {
     private var due: Date { Calendar.current.date(byAdding: .day, value: days, to: Date()) ?? Date() }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 HStack { TVPageHeading(title: "添加事项", subtitle: "确认名称和日期，即可保存到待办"); Spacer()
                     MediaNavigationActionButton(Text("取消"), accent: TVTheme.accent) { dismiss() }
                         .accessibilityIdentifier("tv.task.cancel")

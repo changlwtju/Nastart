@@ -16,25 +16,24 @@ struct MetricPill: View {
                 }
 
                 Text(titleKey)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
+                    .nastartTextRole(.metadata)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(value)
-                .font(.headline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.78)
+                .nastartTextRole(.rowTitle, weight: .semibold)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
 
             if let progress {
                 MetricProgressBar(value: progress)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(AppTheme.cardVerticalInset)
         .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous))
     }
 }
 

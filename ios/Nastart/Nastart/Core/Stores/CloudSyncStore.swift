@@ -25,13 +25,14 @@ enum CloudSyncAvailability: Equatable {
 }
 
 enum CloudSyncDomain: String, CaseIterable {
-    case services, tasks, preferences
+    case services, tasks, preferences, photoIndex
 
     var record: CloudSyncRecord {
         switch self {
         case .services: return .services
         case .tasks: return CloudSyncRecord(recordType: "NastartTasks", recordName: "tasks-workspace")
         case .preferences: return CloudSyncRecord(recordType: "NastartPreferences", recordName: "preferences-workspace")
+        case .photoIndex: return CloudSyncRecord(recordType: "NastartPhotoIndex", recordName: "photo-index-workspace")
         }
     }
 
@@ -185,6 +186,7 @@ final class CloudSyncStore: ObservableObject {
     private var synchronizationTask: Task<Void, Never>?
     private var isSyncInFlight = false
     private var needsFollowUpSync = false
+    private var cachedObservations: [CloudSyncDomain: LocalObservation?] = [:]
     private weak var boundDataStore: AppDataStore?
     private weak var boundAppearanceStore: AppearanceStore?
     private var isSyncEntitled: () -> Bool = { true }
@@ -447,6 +449,67 @@ final class CloudSyncStore: ObservableObject {
         }
     }
 
+    enum PhotoIndexSyncError: LocalizedError {
+        case iCloudDisabled
+        case notEntitled
+        case unavailableInDebugBuild
+
+        var errorDescription: String? {
+            switch self {
+            case .iCloudDisabled:
+                return "请先在「我的 → iCloud 同步」中开启 iCloud 同步总开关。"
+            case .notEntitled:
+                return "需要 Nastart Plus 权益才能使用 iCloud 索引同步。"
+            case .unavailableInDebugBuild:
+                return "当前为本地 Debug 测试包（未签入 CloudKit 权限），正式版或 TestFlight 构建可正常使用 iCloud 索引同步。"
+            }
+        }
+    }
+
+    func syncPhotoIndex(
+        readLocal: @MainActor () -> PhotoIndexSyncPayload,
+        applyRemote: @MainActor (PhotoIndexSyncPayload) -> Void
+    ) async -> Result<Date, Error> {
+        if !hasInjectedDatabase {
+#if NASTART_NO_ICLOUD
+            return .failure(PhotoIndexSyncError.unavailableInDebugBuild)
+#endif
+        }
+        guard isSyncEntitled() else {
+            return .failure(PhotoIndexSyncError.notEntitled)
+        }
+        guard isEnabled else {
+            return .failure(PhotoIndexSyncError.iCloudDisabled)
+        }
+        if !hasInjectedDatabase {
+            guard prepareCloudKitIfNeeded() else {
+                return .failure(PhotoIndexSyncError.unavailableInDebugBuild)
+            }
+        }
+        guard let database else {
+            return .failure(CloudSyncError.incompatibleRemoteSnapshot)
+        }
+        defer { refreshPendingChanges() }
+        do {
+            try await syncRecord(
+                .photoIndex,
+                database: database,
+                migration: .success(nil),
+                legacyPayload: { _ in PhotoIndexSyncPayload.empty },
+                merge: { preferred, other in preferred.merging(with: other) },
+                readLocal: readLocal,
+                applyRemote: applyRemote
+            )
+            try checkSynchronization()
+            let now = Date()
+            defaults.set(now, forKey: CloudSyncDomain.photoIndex.successKey)
+            lastSuccessfulSyncAt = max(lastSuccessfulSyncAt ?? .distantPast, now)
+            return .success(now)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     private func loadLegacyMigration(database: any CloudSyncDatabase) async throws -> LegacyMigration? {
         guard !defaults.bool(forKey: Self.migrationCheckedKey) else { return nil }
         let record = try await fetchWithRetry(Self.legacyRecordID, database: database)
@@ -629,12 +692,18 @@ final class CloudSyncStore: ObservableObject {
     }
 
     private func saveObservation(_ observation: LocalObservation, in domain: CloudSyncDomain) {
+        cachedObservations[domain] = observation
         defaults.set(try? JSONEncoder().encode(observation), forKey: domain.observationKey)
     }
 
     private func savedObservation(in domain: CloudSyncDomain) -> LocalObservation? {
-        defaults.data(forKey: domain.observationKey)
+        if let cached = cachedObservations[domain] {
+            return cached
+        }
+        let decoded = defaults.data(forKey: domain.observationKey)
             .flatMap { try? JSONDecoder().decode(LocalObservation.self, from: $0) }
+        cachedObservations[domain] = decoded
+        return decoded
     }
 
     private func refreshPendingChanges() {

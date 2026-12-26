@@ -2,6 +2,9 @@
 "tab.devices" = "设备";
 "tab.tasks" = "事项";
 "tab.mine" = "我的";
+"sidebar.toggle.show" = "展开侧栏";
+"sidebar.toggle.hide" = "收起侧栏";
+"sidebar.title" = "导航";
 
 "status.online" = "在线";
 "status.installed" = "已安装";
@@ -41,6 +44,8 @@
 "action.info" = "更多信息";
 "action.view" = "查看";
 "action.clear" = "清除";
+"action.back" = "返回";
+"action.close" = "关闭";
 "action.cancel" = "取消";
 "action.dismiss" = "关闭提示";
 "action.ok" = "好";
@@ -334,6 +339,52 @@
 "devices.container.agent_required" = "当前版本暂不提供容器日志和控制操作，请前往 DSM Container Manager 执行。";
 "devices.packages.empty" = "DSM 暂未返回可识别的已安装套件。";
 "devices.packages.footer" = "仅显示 DSM 返回且已安装的用户套件；运行状态来自套件服务本身。";
+"devices.files.change.create" = "新建文件夹";
+"devices.files.change.rename" = "重命名";
+"devices.files.change.delete" = "删除文件";
+"devices.files.change.name" = "名称";
+"devices.files.change.save" = "保存";
+"devices.files.change.delete_warning" = "此操作会从 NAS 删除文件。能否恢复取决于共享文件夹的设置。";
+"devices.files.change.invalid_name" = "请输入单个名称，名称不能包含斜杠或冒号，首尾不能留空格。";
+"devices.files.change.invalid" = "名称或文件位置无效。";
+"devices.files.change.unavailable" = "File Station 无法完成操作。请检查连接和权限。";
+"devices.files.change.source_changed" = "NAS 连接已切换。请重新打开目录后再操作。";
+"devices.files.change.item_changed" = "文件已变化。请查看刷新后的目录再操作。";
+"devices.files.change.busy" = "另一项文件操作正在进行。";
+"devices.files.change.unconfirmed" = "NAS 未确认操作结果。请先查看刷新后的目录。";
+"devices.files.change.rejected" = "NAS 拒绝了此操作（DSM %@）。";
+"devices.files.upload.title" = "上传文件";
+"devices.files.upload.description" = "将所选文件上传到下方目录。已有的同名文件会保留。";
+"devices.files.upload.in_progress" = "正在准备或上传文件…";
+"devices.files.upload.cancel" = "取消上传";
+"devices.files.upload.unreadable" = "无法读取或准备要上传的文件。";
+"devices.files.upload.exists" = "该目录已有同名文件，原文件已保留。";
+"devices.files.upload.results" = "上传结果";
+"devices.files.upload.done" = "已上传";
+"devices.files.upload.remaining" = "部分文件尚未尝试上传。请先核对目录，再重新选择。";
+"devices.files.edit.title" = "编辑文本";
+"devices.files.edit.create" = "新建文本文件";
+"devices.files.edit.format" = "格式";
+"devices.files.edit.content" = "文件正文";
+"devices.files.edit.checking" = "正在核对 NAS 写入权限…";
+"devices.files.edit.timeout" = "NAS 响应超时，请重试。";
+"devices.files.edit.file_station_session_required" = "当前连接没有可用的 File Station 会话，暂时无法编辑文本。";
+"devices.files.edit.read_only" = "当前 NAS 账户无法写入此文件或文件夹。";
+"devices.files.edit.unsupported" = "编辑器支持不超过 1 MB 的 UTF-8 文本。其他文件仍可预览。";
+"devices.files.edit.discard" = "放弃未保存的编辑？";
+"devices.files.edit.discard_action" = "放弃更改";
+"devices.files.edit.hint_custom_ext" = "可直接输入扩展名，如 config.yaml、app.ini 或 .env。";
+"devices.files.edit.conflict_title" = "本地草稿已保留";
+"devices.files.edit.conflict_hint" = "为避免覆盖 NAS 上的较新版本或重复提交，原文件保存已锁定。你可以复制草稿，或将当前内容另存为同目录的新副本。";
+"devices.files.edit.copy_draft" = "复制草稿";
+"devices.files.edit.copy_name" = "副本文件名";
+"devices.files.edit.copy_invalid_name" = "请输入与原文件不同且格式受支持的名称。";
+"devices.files.edit.save_copy" = "另存为副本";
+"devices.files.share_or_open" = "共享 / 其他应用打开";
+"devices.files.copy_content" = "复制内容";
+"devices.files.copied" = "已复制";
+"devices.files.quicklook" = "系统预览";
+"devices.files.text_view" = "文本视图";
 "devices.files.favorites" = "文件夹";
 "devices.files.actions" = "操作";
 "devices.files.preview" = "预览";
@@ -561,7 +612,10 @@
 "mine.plus.subtitle" = "解锁更多卡片、多设备、iCloud 同步和高级主题。";
 "mine.plus.action" = "查看 Plus";
 "mine.sign_out.connected_footer %@" = "当前连接：%@。断开后只会移除本设备上的 NAS 会话。";
-"mine.section.settings" = "设置";
+"mine.section.account" = "账户";
+"mine.section.preferences" = "偏好设置";
+"mine.section.support" = "帮助与关于";
+"mine.section.nas_connection" = "NAS 连接";
 "mine.launchpad.title" = "启动台";
 "mine.launchpad.description" = "主题、布局、卡片密度与显示项。";
 "mine.preferences.title" = "偏好设置";
@@ -588,6 +642,7 @@
 "plus.feature.cards" = "更多启动台卡片";
 "plus.feature.icloud" = "自动 iCloud 云同步";
 "plus.feature.themes" = "流光高级外观";
+"plus.feature.photos" = "智能相册索引";
 "plus.feature.reminders" = "更多提醒与监测项";
 "plus.status.free" = "免费版";
 "plus.status.active" = "Plus 已开通";
@@ -600,6 +655,8 @@
 "plus.plan.monthly.display_price %@" = "%@ / 月";
 "plus.plan.yearly.display_price %@" = "%@ / 年";
 "plus.pricing.loading" = "正在加载订阅方案…";
+"plus.overview.member_benefits" = "Plus 专属权益";
+"plus.purchase.subscribe" = "通过 App Store 订阅";
 "plus.purchase.processing" = "正在连接 App Store";
 "plus.purchase.pending" = "购买正在等待批准或付款，完成后将开通 Plus。";
 "plus.action.restore" = "恢复购买";
@@ -741,6 +798,7 @@
 "mine.licenses.unavailable" = "无法加载第三方致谢。";
 "mine.licenses.notice_unavailable" = "许可正文暂不可用。";
 "mine.licenses.notice_title" = "许可与版权声明";
+"mine.licenses.copy_notice" = "复制完整许可";
 "mine.licenses.first_party_summary" = "此组件由 Nastart 项目维护并随应用源码一并分发。";
 "mine.sign_out" = "断开 NAS";
 "mine.sign_out.footer" = "这只会移除本设备上的 NAS 会话。Plus 仍然绑定你的 App Store 购买记录。";
@@ -1019,6 +1077,8 @@
 "diagnostics.snapshot.initial_timeout" = "首次 NAS 数据读取超时，已先进入基础模式";
 "diagnostics.snapshot.completed" = "NAS 快照读取完成";
 "diagnostics.certificate.pin_mismatch" = "受信任的 HTTPS 证书已变化，连接被拒绝";
+"diagnostics.files.folder_inconsistent" = "File Station 返回的目录列表不完整";
+"service.detail.certificate_untrusted" = "HTTPS 证书校验失败，请在服务端核对证书。";
 "diagnostics.package.status_summary" = "套件状态解析完成";
 "diagnostics.refresh.applied" = "刷新快照已应用";
 "diagnostics.refresh.inventory_preserved" = "刷新数据不完整，已保留原服务";
@@ -1323,6 +1383,14 @@
 /* Playback status strip */
 "player.status.time" = "当前时间";
 "player.status.download_speed" = "播放下载速度";
+"player.status.preparing_transcode" = "正在准备转码流…";
+"player.status.weak_link_switching" = "链路供给不足，正在准备较低码率…";
+"player.status.weak_link_switch_failed" = "暂未切换至较低码率，等待原画数据。";
+"player.status.weak_link_rendition" = "已使用较低码率，正在等待数据。";
+"player.status.buffered" = "已缓冲";
+"player.status.mode.direct" = "直连";
+"player.status.mode.transcode" = "转码";
+"player.status.mode.transcode_bitrate" = "转码 %@ Mbps";
 "player.status.battery" = "电量";
 "player.status.charging" = "充电中";
 "player.status.network_unknown" = "网络待确认";
@@ -1401,6 +1469,7 @@
 "plus.overview.cards" = "按需安排常用服务";
 "plus.overview.icloud" = "自动同步已支持的启动台布局、外观偏好与事项，过期保留本机数据";
 "plus.overview.themes" = "解锁通透渐变「流光」界面，「清流」与「栈列」排版永久免费";
+"plus.overview.photos" = "端侧 Vision 人脸聚类命名合并、OCR 与场景关键字搜索，并支持 iCloud 同步索引";
 "plus.overview.reminders" = "集中查看需要关注的事项";
 "plus.overview.scope" = "核心功能（含卡片、连接、提醒与「清流／栈列」主题）永久免费；Plus 到期后自动保留本机数据。";
 "plus.overview.tv_sync" = "此电视当前构建未启用 iCloud 同步，设置与事项保存在本机";
@@ -1456,6 +1525,7 @@
 "devices.files.show_system" = "显示系统文件夹";
 "connect.trust_self_signed.public_warning" = "这是公网地址，跳过验证后密码可能被截获。证书有效时请关闭。";
 "data.refresh.cache_cleared" = "缓存已清理";
+"相册" = "相册";
 
 "emby.authorization" = "授权方式";
 "emby.password" = "密码";
@@ -1486,6 +1556,7 @@
 "player.queue.repeat.one" = "单曲循环";
 "player.queue.shuffle" = "随机播放";
 "player.queue.remove" = "删除";
+"player.queue.remove.item" = "删除 %@";
 "player.queue.clear" = "清空";
 
 "audio.player.minimize" = "收起播放器";
@@ -2084,17 +2155,17 @@
 "mine.theme.sample.scope.favorites" = "常用";
 "mine.theme.sample.scope.resources" = "资源";
 "mine.theme.sample.scope.attention" = "需关注";
-"mine.theme.sample.series" = "港湾灯火";
-"mine.theme.sample.series.detail" = "剧集 · 2 季";
+"mine.theme.sample.series" = "示例项目";
+"mine.theme.sample.series.detail" = "示例分组 · 2 项（仅预览）";
 "mine.theme.sample.storage" = "示例存储";
-"mine.theme.sample.storage.detail" = "剩余 2.9 TB";
-"mine.theme.sample.reminder" = "证书续期";
-"mine.theme.sample.reminder.detail" = "7 天后到期";
-"mine.theme.sample.back" = "返回常用";
-"mine.theme.sample.season %lld" = "第 %lld 季";
-"mine.theme.sample.episode.one" = "抵达港湾";
-"mine.theme.sample.episode.two" = "海边灯塔";
-"mine.theme.sample.episode.detail" = "第 1 集 · 42 分钟";
+"mine.theme.sample.storage.detail" = "示例 · 剩余 2.9 TB";
+"mine.theme.sample.reminder" = "示例提醒";
+"mine.theme.sample.reminder.detail" = "示例 · 7 天后到期";
+"mine.theme.sample.back" = "返回示例列表";
+"mine.theme.sample.season %lld" = "示例组 %lld";
+"mine.theme.sample.episode.one" = "示例条目 1（非真实数据）";
+"mine.theme.sample.episode.two" = "示例条目 2（非真实数据）";
+"mine.theme.sample.episode.detail" = "示例样式行 · 不读取真实库";
 
 "mine.players.audio.cellular_mp3" = "蜂窝转码（MP3）";
 "mine.players.audio.help" = "关于文本显示";
@@ -2107,3 +2178,25 @@
 "connect.validation.port_range" = "端口需填写 1–65535 之间的数字";
 "tasks.watch.auto_help" = "自动监测说明";
 "tasks.watch.auto_help.body" = "系统按连接周期自动巡检证书到期与信任异常、主域名可达性、Agent 心跳状态以及存储空间高水位（≥85%），并在「待处理」与「历史」记录状态变化；点击上方监测项可查看只读详情并按需创建提醒。";
+
+"connect.error.login.cooldown" = "本机鉴权请求已暂停，约 %d 秒后可重试。";
+"connect.error.login.session_expired" = "DSM 会话已失效，请恢复连接后重试。";
+"connect.error.login.webdav_unauthorized" = "WebDAV 拒绝了鉴权请求。请在连接设置中核对账号和密码。";
+"connect.error.login.http_unauthorized" = "服务器返回 HTTP 401。请检查连接设置和验证方式。";
+"connect.error.login.in_progress" = "DSM 正在登录，请稍候。";
+
+"diagnostics.export.recent_playback_evidence" = "最近播放证据";
+"diagnostics.media.webdav_auth" = "WebDAV 播放鉴权";
+"diagnostics.login.source_blocked" = "DSM 拒绝当前来源登录";
+"diagnostics.login.local_cooldown" = "DSM 登录处于本机冷却";
+"diagnostics.media.proxy_transfer_cancelled" = "媒体传输已取消";
+"diagnostics.playback.next.preload_skipped" = "已跳过预加载";
+"diagnostics.playback.next.preload_failed" = "预加载失败";
+
+"WebDAV 服务器先前返回 HTTP 401。本机冷却中，约 %lld 秒后可自动重试。核对连接后可选择重试。" = "WebDAV 服务器先前返回 HTTP 401。本机冷却中，约 %lld 秒后可自动重试。核对连接后可选择重试。";
+"WebDAV 服务器返回 HTTP 401。请在连接管理核对账号和密码。若同一账号在其他网络可用，请管理员检查当前网络来源是否被封锁。" = "WebDAV 服务器返回 HTTP 401。请在连接管理核对账号和密码。若同一账号在其他网络可用，请管理员检查当前网络来源是否被封锁。";
+"当前网络无法连接 WebDAV 服务器。请检查网络与已保存的服务器地址后重试。" = "当前网络无法连接 WebDAV 服务器。请检查网络与已保存的服务器地址后重试。";
+
+"diagnostics.filter.window" = "诊断时间范围";
+"diagnostics.filter.launch" = "本次启动";
+"diagnostics.login.budget" = "鉴权请求预算";

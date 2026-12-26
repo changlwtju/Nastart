@@ -64,9 +64,33 @@ final class LocalPlaybackResumeStore: ObservableObject {
         let durationSeconds: Double
         let audioTrackID: Int?
         let subtitleTrackID: Int?
-        let subtitlesDisabled: Bool
+        private let storedSubtitlesDisabled: Bool?
         let updatedAt: Date
         var recordingWitness: RecordingWitness? = nil
+        var explicitTVSubtitleChoice: Bool? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case positionSeconds, durationSeconds, audioTrackID, subtitleTrackID, updatedAt, recordingWitness
+            case storedSubtitlesDisabled = "subtitlesDisabled"
+            case explicitTVSubtitleChoice
+        }
+
+        init(positionSeconds: Double, durationSeconds: Double, audioTrackID: Int?, subtitleTrackID: Int?,
+             subtitlesDisabled: Bool?, updatedAt: Date) {
+            self.positionSeconds = positionSeconds
+            self.durationSeconds = durationSeconds
+            self.audioTrackID = audioTrackID
+            self.subtitleTrackID = subtitleTrackID
+            self.storedSubtitlesDisabled = subtitlesDisabled
+            self.updatedAt = updatedAt
+        }
+
+        var subtitlesDisabled: Bool { storedSubtitlesDisabled == true }
+
+        var tvSubtitleSelection: Int? {
+            if explicitTVSubtitleChoice == true && subtitlesDisabled { return -1 }
+            return subtitleTrackID.flatMap { $0 >= 0 ? $0 : nil }
+        }
 
         func restoredTrackSelection(audioIDs: [Int], subtitleIDs: [Int],
                                     defaultAudio: Int?, defaultSubtitle: Int?) -> (audio: Int?, subtitle: Int?) {
@@ -92,6 +116,7 @@ final class LocalPlaybackResumeStore: ObservableObject {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private let storageKey = "playback.localResume.v1"
+    private var cachedEntries: [String: Entry]?
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     static func key(server: URL, account: String, path: String, byteLength: Int64?, modifiedAt: Date?) -> String {
@@ -182,6 +207,7 @@ final class LocalPlaybackResumeStore: ObservableObject {
             values[key] = legacy
             if let data = try? JSONEncoder().encode(values) {
                 defaults.set(data, forKey: storageKey)
+                cachedEntries = values
                 migrated = true
             }
         }
@@ -198,8 +224,8 @@ final class LocalPlaybackResumeStore: ObservableObject {
     }
 
     @discardableResult
-    func save(key: String, position: Double, duration: Double, audioTrackID: Int?, subtitleTrackID: Int?, subtitlesDisabled: Bool,
-              observeMemory: Bool = false) -> SaveObservation {
+    func save(key: String, position: Double, duration: Double, audioTrackID: Int?, subtitleTrackID: Int?, subtitlesDisabled: Bool?,
+              observeMemory: Bool = false, explicitTVSubtitleChoice: Bool? = nil) -> SaveObservation {
         guard position.isFinite, position >= 0, duration.isFinite, duration > 0 else {
             return SaveObservation(status: .invalidTimeline, memoryReadbackMatches: nil, entryUpdatedAt: nil)
         }
@@ -216,12 +242,18 @@ final class LocalPlaybackResumeStore: ObservableObject {
                             audioTrackID: audioTrackID, subtitleTrackID: subtitleTrackID,
                             subtitlesDisabled: subtitlesDisabled, updatedAt: Date())
         entry.recordingWitness = recording
+        entry.explicitTVSubtitleChoice = explicitTVSubtitleChoice
         values[key] = entry
         if values.count > 128 {
             for key in values.sorted(by: { $0.value.updatedAt > $1.value.updatedAt }).dropFirst(128).map(\.key) { values.removeValue(forKey: key) }
         }
         let data = try? JSONEncoder().encode(values)
-        if let data { defaults.set(data, forKey: storageKey) }
+        if let data {
+            defaults.set(data, forKey: storageKey)
+            // Readback must observe what UserDefaults actually accepted.
+            // Ordinary saves still keep the decoded entry cache warm.
+            cachedEntries = observeMemory ? nil : values
+        }
         let matches = observeMemory && data != nil ? entries()[key] == entry : nil
         lock.unlock()
         guard data != nil else { return SaveObservation(status: .encodingFailed, memoryReadbackMatches: nil, entryUpdatedAt: nil) }
@@ -232,9 +264,15 @@ final class LocalPlaybackResumeStore: ObservableObject {
     }
 
     private func entries() -> [String: Entry] {
+        if let cachedEntries { return cachedEntries }
         guard let data = defaults.data(forKey: storageKey),
-              let values = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
-        return values.filter { $0.value.positionSeconds.isFinite && $0.value.positionSeconds >= 0
+              let values = try? JSONDecoder().decode([String: Entry].self, from: data) else {
+            cachedEntries = [:]
+            return [:]
+        }
+        let filtered = values.filter { $0.value.positionSeconds.isFinite && $0.value.positionSeconds >= 0
             && $0.value.durationSeconds.isFinite && $0.value.durationSeconds > 0 }
+        cachedEntries = filtered
+        return filtered
     }
 }

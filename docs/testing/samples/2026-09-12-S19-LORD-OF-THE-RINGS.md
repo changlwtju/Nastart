@@ -78,6 +78,12 @@
 - 详情页读取完成后提前调度已有的有界测速，仍复用网络/源码率缓存规则，不提前创建代理或解码器。
 - 39 项播放测试通过：`/tmp/nastart-20260912-tracks-tests.log`；设备构建与 preflight 通过：`/tmp/nastart-20260912-tracks-{device,preflight}.log`。已独立签名验证 app/所有 dylib，并安装 `tmp/playback-20260912/Nastart-Tracks.app`，日志 `install-tracks.log`。真机回归记录在下方追加；当前不将 S19 整组改为通过。
 
+### 2026-12-20 真机抽测补充（同源 Debug `5b801398…`）
+
+- **iPhone 13（`IP-J` / `https://lagransun.cn:8097`）**：`LIB=P`、`FF=P`（`t=3s` `00:01` `6.1 MB/s`）、`ST=F/PART`（`t=10s` 转圈缓冲 `1.7 MB/s`，`t=30s` 恢复 `00:19` `2.0 MB/s`，后推进至 `10:42+`）、`PA=P`（`11:25` 停 3s 后恢复 `11:32`/`11:35`）、`SK=P`（暂停态 `±15s` `11:25 → 11:40 → 11:25`）、`EX=P`（断点 `00:52:13 → 00:13:19 / 03:48:18`）、`V-AP-05=P`（MKV 弹出不支持直接投送文案并正常关闭）、`SUB=PART`（片头与对白 `眼前道路无止尽` 清晰）、`AUD=U`（未现场听音）。证据：`/tmp/nastart-matrix-20261220/s19_ip_j/`。
+- **iPad A16（`P11-J` / LAN `http://192.168.1.64:8096`）**：WDA 重拉恢复，自动同步断点 `00:13:19 / 03:48:18`（字幕状态为 `关闭字幕`）；`LIB=P`、`FF=P`（`t=5s` `13:22` `30.8 MB/s` 无缓冲）、`ST=P`（连续切片跨 13:23–13:26 清晰无转圈，未做 10 分钟长稳）；竖屏窗口模式下 `playback.controls.toggle` 经 WDA 点击仍保持隐藏，`EX/PA/SK/AUD=U`。证据：`/tmp/nastart-matrix-20261220/ipad_a16/`。
+- 详情与全量问题清单见 [GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md](../../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md)。
+
 ### 2026-09-13 继续：入口一致性与压力切轨
 
 用户再次要求以 S19 对齐设备文件/Jellyfin；手动清晰度暂缓，新架构收起入口。续播、首帧分阶段证据和已复现的切轨停钟见 [9 月 13 日修复记录](../../archive/handoffs/2026-09/2026-09-13-ENTRY-PARITY-AND-WEB.md)。原 19×4 未测项不变，不因代码通过标为整组通过。

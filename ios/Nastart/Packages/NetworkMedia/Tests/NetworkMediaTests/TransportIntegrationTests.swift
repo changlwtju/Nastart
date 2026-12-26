@@ -157,7 +157,7 @@ server.serve_forever()
         throw NetworkMediaError.invalidResponse
     }
     override func tearDown() async throws {
-        if process?.isRunning == true { process.terminate(); process.waitUntilExit() }
+        try await process?.terminateFixture()
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
     func testFileStationRealPOSTKeepsSessionOutOfURLAndRejectsRedirect() async throws {
@@ -299,7 +299,9 @@ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(str(root/'owned-
         XCTAssertEqual(Set(try FileManager.default.subpathsOfDirectory(atPath: directory.path)), Set(allFilesBefore + ["artwork-events"]))
         for status in [401, 403] {
             try String(status).write(to: directory.appendingPathComponent("artwork-status"), atomically: true, encoding: .utf8)
-            let denied = try await WebDAVDirectoryDiagnostic.run(source: source, library: library, target: indexed)
+            let denied = try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+                try await WebDAVDirectoryDiagnostic.run(source: source, library: library, target: indexed)
+            }
             XCTAssertEqual(denied.listStatus, status)
             XCTAssertTrue(denied.results.isEmpty)
         }
@@ -421,30 +423,43 @@ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(str(root/'owned-
         XCTAssertEqual(restarted.files, updated.files)
         let restartCache = LocalArtworkCache(directory: cacheDirectory, trace: trace.sink)
         for status in [401, 403] {
-            try String(status).write(to: directory.appendingPathComponent("artwork-status"), atomically: true, encoding: .utf8)
-            do { try await restartStore.scan(restarted, source: source); XCTFail("Expected a rejected scan") }
-            catch { XCTAssertEqual(error as? NetworkMediaError, .http(status)) }
-            let before = try Data(contentsOf: events)
-            let cached = try await artwork(restartCache, library: restarted, source: source)
-            let old = try await restartCache.data(library: restarted, file: old.files[0], source: source)
-            XCTAssertEqual(cached, expected)
-            XCTAssertEqual(hash(old), hash(cachedPoster))
-            XCTAssertEqual(try Data(contentsOf: events), before, "Cache hits must not issue HTTP requests")
-            XCTAssertEqual(hash(try Data(contentsOf: index)), indexDigest)
-            let warmed = trace.events
-            for (role, reference) in movieAssets {
-                let id = LocalArtworkTrace.identity(library: restarted.id, path: reference.path)
-                XCTAssertEqual(warmed.last(where: { $0.id == id && $0.role == role })?.result, "disk-hit-decoded")
-            }
-            let other = NetworkLibrary(name: "unrelated", scope: scope, root: try DAVPath())
-            do { _ = try await restartCache.data(library: other, file: movie, source: source); XCTFail("The other library has no cached image") }
-            catch { XCTAssertEqual(error as? NetworkMediaError, .http(status)) }
-            do { _ = try await restartCache.backdropData(library: other, file: movie, reference: movieBackdrop.reference, source: source); XCTFail("The other library has no cached backdrop") }
-            catch { XCTAssertEqual(error as? NetworkMediaError, .http(status)) }
-            for (role, reference) in movieAssets {
-                let id = LocalArtworkTrace.identity(library: other.id, path: reference.path)
-                let observed = trace.events.filter { $0.id == id && $0.role == role }
-                XCTAssertEqual(observed.map { $0.stage + ":" + $0.result }, ["cache:miss", "http:\(status)", "read:http-\(status)"])
+            try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+                try String(status).write(to: directory.appendingPathComponent("artwork-status"), atomically: true, encoding: .utf8)
+                do { try await restartStore.scan(restarted, source: source); XCTFail("Expected a rejected scan") }
+                catch { XCTAssertEqual(error as? NetworkMediaError, .http(status)) }
+                let before = try Data(contentsOf: events)
+                let cached = try await artwork(restartCache, library: restarted, source: source)
+                let old = try await restartCache.data(library: restarted, file: old.files[0], source: source)
+                XCTAssertEqual(cached, expected)
+                XCTAssertEqual(hash(old), hash(cachedPoster))
+                XCTAssertEqual(try Data(contentsOf: events), before, "Cache hits must not issue HTTP requests")
+                XCTAssertEqual(hash(try Data(contentsOf: index)), indexDigest)
+                let warmed = trace.events
+                for (role, reference) in movieAssets {
+                    let id = LocalArtworkTrace.identity(library: restarted.id, path: reference.path)
+                    XCTAssertEqual(warmed.last(where: { $0.id == id && $0.role == role })?.result, "disk-hit-decoded")
+                }
+                let other = NetworkLibrary(name: "unrelated", scope: scope, root: try DAVPath())
+                let beforeColdRead = try Data(contentsOf: events)
+                do { _ = try await restartCache.data(library: other, file: movie, source: source); XCTFail("The other library has no cached image") }
+                catch {
+                    if status == 401 { XCTAssertTrue(error is AuthenticationRequestBudget.Cooldown) }
+                    else { XCTAssertEqual(error as? NetworkMediaError, .http(status)) }
+                }
+                do { _ = try await restartCache.backdropData(library: other, file: movie, reference: movieBackdrop.reference, source: source); XCTFail("The other library has no cached backdrop") }
+                catch {
+                    if status == 401 { XCTAssertTrue(error is AuthenticationRequestBudget.Cooldown) }
+                    else { XCTAssertEqual(error as? NetworkMediaError, .http(status)) }
+                }
+                if status == 401 {
+                    XCTAssertEqual(try Data(contentsOf: events), beforeColdRead)
+                } else {
+                    for (role, reference) in movieAssets {
+                        let id = LocalArtworkTrace.identity(library: other.id, path: reference.path)
+                        let observed = trace.events.filter { $0.id == id && $0.role == role }
+                        XCTAssertEqual(observed.map { $0.stage + ":" + $0.result }, ["cache:miss", "http:403", "read:http-403"])
+                    }
+                }
             }
         }
         try FileManager.default.removeItem(at: directory.appendingPathComponent("artwork-status"))
@@ -477,7 +492,7 @@ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(str(root/'owned-
         let log = try String(contentsOf: events, encoding: .utf8)
         XCTAssertTrue(log.dropFirst(beforeInvalidDecode.count).contains("GET 200"))
         XCTAssertTrue(log.contains("PROPFIND 207")); XCTAssertTrue(log.contains("GET 200"))
-        XCTAssertTrue(log.contains("GET 401")); XCTAssertTrue(log.contains("GET 403"))
+        XCTAssertTrue(log.contains("PROPFIND 401")); XCTAssertTrue(log.contains("GET 403"))
     }
     func testRealHTTPBasicChallengeAndDepthOne() async throws {
         let entries = try await client("auth", credential: WebDAVCredential(username: "test", password: "test")).list(DAVPath())
@@ -515,14 +530,20 @@ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(str(root/'owned-
         do { _ = try await nfoClient().readNFO(DAVPath("auth.nfo"), root: DAVPath()); XCTFail("Metadata must require authentication") }
         catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
     }
-    func testAuthenticationRejectionAfterWrongCredentialsIsHTTP401() async throws {
-        let credential = WebDAVCredential(username: "test", password: "rejected")
-        do { _ = try await client("auth", credential: credential).list(DAVPath()); XCTFail("Rejected credentials must fail") }
-        catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
-        do { _ = try await nfoClient(credential: credential).readNFO(DAVPath("auth.nfo"), root: DAVPath()); XCTFail("Rejected metadata credentials must fail") }
-        catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
-        let requests = try String(contentsOf: directory.appendingPathComponent("requests"))
-        XCTAssertLessThanOrEqual(requests.split(separator: "\n").count, 4, "Do not repeatedly retry rejected credentials")
+    func testAuthenticationRejectionAfterWrongCredentialsStopsMetadataRequests() async throws {
+        try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+            let credential = WebDAVCredential(username: "test", password: "rejected")
+            do { _ = try await client("auth", credential: credential).list(DAVPath()); XCTFail("Rejected credentials must fail") }
+            catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
+            let trace = directory.appendingPathComponent("requests")
+            let before = try String(contentsOf: trace)
+            do {
+                _ = try await nfoClient(credential: credential).readNFO(DAVPath("auth.nfo"), root: DAVPath())
+                XCTFail("Cooldown must stop metadata requests")
+            } catch is AuthenticationRequestBudget.Cooldown {}
+            XCTAssertEqual(try String(contentsOf: trace), before)
+            XCTAssertLessThanOrEqual(before.split(separator: "\n").count, 2)
+        }
     }
     func testRedirectIsNeverFollowed() async throws {
         do { _ = try await client("redirect").list(DAVPath()); XCTFail() }

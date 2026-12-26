@@ -63,6 +63,11 @@ public struct SMBLibrarySource: ReadOnlyMetadataSource, ReadOnlyArtworkSource, S
     guard reference.isValid(root: root) else { throw NetworkMediaError.outsideRoot }
     return try await read(reference.path, maximum: LocalArtworkReference.maximumBytes)
   }
+
+  internal func readImage(_ path: DAVPath, maximum: Int) async throws -> Data {
+    do { return try await read(path, maximum: maximum) }
+    catch SMBReadError.limit { throw NetworkMediaError.responseTooLarge }
+  }
 }
 
 /// One indexed video on an SMB share, read over a connection of its own.
@@ -95,6 +100,16 @@ public struct SMBMediaResource: NetworkMediaByteReader {
 
   /// Each delivered chunk is one read on the playback connection. `timing`
   /// hears how long that read waited for the connection and how long it took.
+  /// Sequential read sizes for one stream: a small first chunk keeps a
+  /// cancelled short probe cheap, then reads grow to the steady 1 MiB.
+  static func readChunkBytes(sequenceIndex: Int) -> Int {
+    switch sequenceIndex {
+    case 0: return 256 * 1024
+    case 1: return 512 * 1024
+    default: return 1 << 20
+    }
+  }
+
   public func stream(offset: Int64, count: Int64, timing: NetworkMediaReadTimingRecorder?,
                      deliver: (Data) async throws -> Void) async throws {
     guard offset >= 0, count > 0, offset < byteCount, count <= byteCount - offset else {
@@ -109,14 +124,16 @@ public struct SMBMediaResource: NetworkMediaByteReader {
     } else {
       observe = nil
     }
+    var sequenceIndex = 0
     while position < end {
       try Task.checkCancellation()
-      let (start, wanted) = (position, Int(min(end - position, 1 << 20)))
+      let (start, wanted) = (position, Int(min(end - position, Int64(Self.readChunkBytes(sequenceIndex: sequenceIndex)))))
       let data = try await worker.run(timing: observe) {
         try $0.read(path, size: size, modified: modified, offset: start, count: wanted)
       }
       try await deliver(data)
       position += Int64(data.count)
+      sequenceIndex += 1
     }
   }
 }

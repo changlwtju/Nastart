@@ -42,6 +42,8 @@ playlistTargetDurationSeconds playlistFirstSegmentDurationSeconds
 responseStartOffset responseEndOffset upstreamCancelToCallbackMs upstreamIssuedToCallbackMs
 taskIntervalMs transactionCount transportErrorCode dnsMs tcpMs tlsMs
 clientReadBytes clientReadErrorCode requestReceivedToReadEndMs
+windowBytes w0 resumeFirstFrameMs audioTrackRecoveryMs audioTrackRoutePreparationMs
+forwardBufferGateSeconds gateSeconds probeSizeBytes remainingSecondsAtAttempt
 """.split())
 NUMERIC_KEYS.update("""
 videoSeekEpoch videoSeekTargetSeconds videoSeekCallbacks videoSeekDiscardedBeforeTarget
@@ -78,7 +80,9 @@ ENUMS = {
         "timeControlChanged", "playbackTick", "firstFrame", "planReady", "bufferChanged",
         "stateChanged", "stop", "replacement", "ended"},
     "result": {"complete", "cancelled", "failed", "playbackInfoPrepared", "verifiedMatch"},
-    "reason": {"sustainedRebuffering", "deliveryBelowSourceBitrate", "depletingOriginalReserve"},
+    "reason": {"sustainedRebuffering", "deliveryBelowSourceBitrate", "depletingOriginalReserve",
+               "serverUnauthorized", "localCooldown", "loginRejected", "readerDoesNotPreload",
+               "bytesNotMaterialized", "first_frame_priority", "taskCancelled", "readFailed"},
     "deliveryCapacitySource": {"completedTransfer", "bodyWindow", "unknown"},
     "responseKind": {"nonHTTP", "httpFailure", "malformedEnvelope", "apiFailure", "success"},
     "contentType": {"json", "html", "plainText", "other", "unknown"},
@@ -88,7 +92,13 @@ ENUMS = {
     "authenticationStage": {"fileStationAttached", "fileStationUnavailable", "connectionPublished",
                             "sourcePrepared", "logoutStarted", "logoutSucceeded", "logoutFailed"},
     "finishSource": {"clientCancelled", "clientFailed", "clientHeaderSend", "clientBodySend",
-                     "clientTerminalSend", "sendPlaylist()"},
+                     "clientTerminalSend", "sendPlaylist()", "playerClosedRequest",
+                     "manifestPreparationCancelled", "originalPreparationAbandoned"},
+    "terminalKind": {"complete", "failure", "cancelled", "playerClosedRequest", "readerFailure",
+                     "rangeComplete", "idleTimeout", "playerSocketError"},
+    "launchKind": {"resume", "fromBeginning"},
+    "recoveryKind": {"seek", "audioTrack"},
+    "windowClosedBy": {"sampleInterval", "transferEnd"},
     "transportErrorKind": {"none", "posix", "dns", "tls", "other", "unknown"},
     "clientReadErrorKind": {"none", "posix", "dns", "tls", "other", "unknown"},
     "clientReadObservation": {"requestHeader", "afterRequest"},
@@ -100,6 +110,8 @@ for key in ("eligible ready playing buffering pendingSeek changingSource clockAd
             "predictsReserveDepletion predictsUnsustainableDelivery repeatedStalls "
             "recordedForAdaptiveEstimate bodyWindowPressured envelopeSuccess hasData callbackAfterClientFinish upstreamCancellationRequested upstreamCompletionObserved clientReadComplete clientReadAfterFinish startupPrimer").split():
     ENUMS[key] = {"true", "false"}
+for key in ("emptyConsumerDisconnect", "nobuffer"):
+    ENUMS[key] = {"true", "false"}
 ENUMS["bodyWindowIncludesRangeBoundaries"] = {"true", "false"}
 ENUMS["measurementBoundary"] = {"receivedBodyWindow"}
 ENUMS["completed"] = {"true", "false"}
@@ -108,7 +120,13 @@ ENUMS["stage"].add("manifestPreparation")
 for key in ("videoSeekCountsCapped", "videoSeekQueueSnapshotAvailable", "videoSeekProbeTargetMatchesRequest"):
     ENUMS[key] = {"true", "false"}
 ENUMS["stage"].add("upstreamBodyProgress")
-ENUMS["stage"].update({"playlistRewritten", "vodPlaylistCacheHit", "continuationResponse", "upstreamCancellationRequested", "clientReadEnded"})
+ENUMS["stage"].update({"playlistRewritten", "vodPlaylistCacheHit", "continuationResponse", "upstreamCancellationRequested", "clientReadEnded",
+                       "readerTimingWindow", "readerTransferFinished"})
+ENUMS["routeKind"] = {"localRangeProxy", "localHLS", "directURL"}
+ENUMS["connectionAddressKind"] = {"privateIP", "localDomain", "publicIP", "publicDomain", "loopback", "unknown"}
+ENUMS["connectionScheme"] = {"http", "https"}
+ENUMS["finishSource"].add("routeRevoked")
+ENUMS["upstreamHeadersObserved"] = {"true", "false"}
 PREPARATION_STAGES = {
     "playbackContextRequested", "playbackContextDiscarded", "playbackPathSettled",
     "publicCellularPreparationRetained", "preparedFallbackRevalidationStarted",
@@ -176,7 +194,9 @@ def safe_fields(detail):
         if key in NUMERIC_KEYS:
             n = number(value)
             if n is not None:
-                if key in RESPONSE_BYTE_KEYS and (n < 0 or not n.is_integer()):
+                if (key in RESPONSE_BYTE_KEYS or key == "windowBytes") and (n < 0 or not n.is_integer()):
+                    continue
+                if key == "w0" and n not in {0, 1}:
                     continue
                 if key == "responseStatusCode" and (not n.is_integer() or not 100 <= n <= 599):
                     continue
@@ -188,6 +208,9 @@ def safe_fields(detail):
                 len(str(value)) <= 48 and all(c in known for c in codings)) else "unrecognized"
         elif key in ENUMS:
             out[key] = value if value in ENUMS[key] else "unrecognized"
+        elif key == "range":
+            if value == "full" or re.fullmatch(r"bytes=(?:[0-9]{1,19}-[0-9]{0,19}|-[0-9]{1,19})", str(value)):
+                out[key] = value
         elif key == "playlistChildID":
             # PlaybackPlaylistChildren uses a base-36 slot plus safe extension,
             # not a URL, filename, or UUID. Retain only this generated form.
@@ -305,7 +328,7 @@ def candidate_preparation(events):
                     continue
                 headers = next((e for e in group if e["event"] == "proxy_transfer_started"
                                 and "status" in e["fields"]), None)
-                finished = next((e for e in group if e["event"] == "proxy_transfer_finished"
+                finished = next((e for e in group if e["event"] in {"proxy_transfer_finished", "proxy_transfer_cancelled"}
                                  and "result" in e["fields"]), None)
                 item["transfers"].append({"transferID": identity,
                     "proxyKind": began["fields"].get("proxyKind"), "hlsRole": began["fields"].get("hlsRole"),
@@ -314,7 +337,8 @@ def candidate_preparation(events):
                     "headersActionSeconds": headers["actionSeconds"] if headers else None,
                     "issuedToHeadersSeconds": round(headers["actionSeconds"] - began["actionSeconds"], 6) if headers else None,
                     "terminalActionSeconds": finished["actionSeconds"] if finished else None,
-                    "result": finished["fields"]["result"] if finished else "unobserved",
+                    "result": ("cancelled" if finished["event"] == "proxy_transfer_cancelled"
+                               else finished["fields"]["result"]) if finished else "unobserved",
                     "rightCensoredAtActionSeconds": None if finished else events[-1]["actionSeconds"],
                     "evidence": group})
         result.append(item)
@@ -356,7 +380,7 @@ def startup_segment_attempts(events, *, segment_ordinal=0):
         headers = first(lambda e: e["event"] == "proxy_transfer_started"
                         and 100 <= e["fields"].get("status", -1) <= 599)
         read_end, cancel = stage("clientReadEnded"), stage("upstreamCancellationRequested")
-        terminal = first(lambda e: e["event"] == "proxy_transfer_finished"
+        terminal = first(lambda e: e["event"] in {"proxy_transfer_finished", "proxy_transfer_cancelled"}
                          and e["fields"].get("finishSource") is not None)
         metrics = stage("urlSessionTaskMetrics")
         mf = metrics["fields"] if metrics else {}
@@ -407,6 +431,64 @@ def first_observed_segment_attempts(traces):
         evidence = startup_segment_attempts(selected, segment_ordinal=ordinal)
         reports.append({"traceID": trace, "segmentOrdinal": ordinal,
                         "firstIssueActionSeconds": issues[0]["actionSeconds"], **evidence})
+    return reports
+
+
+def startup_range_attempts(traces):
+    """Pair startup requests with their own bounded transfer observations."""
+    reports = []
+    for trace, events in traces.items():
+        ordered = sorted(events, key=lambda e: e["actionSeconds"])
+        routes = [e for e in ordered if e["event"] == "route_selected"]
+        if not routes or routes[0]["actionSeconds"] < 0 or routes[0]["fields"].get("routeKind") != "localRangeProxy":
+            continue
+        route = routes[0]
+        start = route["actionSeconds"]
+        later_route = routes[1]["actionSeconds"] if len(routes) > 1 else float("inf")
+        playback = [e for e in ordered if start <= e["actionSeconds"] < later_route]
+        ready = next((e["actionSeconds"] for e in playback
+                      if e["event"] == "engine_ready" and e["fields"].get("state") == "readyToPlay"), None)
+        end = next((e for e in playback if e["event"] in {"first_frame", "seek_started", "seek_dispatched"}), None)
+        boundary = end["actionSeconds"] if end else later_route
+
+        groups = defaultdict(list)
+        for event in playback:
+            f = event["fields"]
+            if (f.get("proxyKind") == "mediaRange" and f.get("transferID")
+                    and type(f.get("upstreamTaskIndex")) is int and f["upstreamTaskIndex"] > 0):
+                groups[(f["transferID"], f["upstreamTaskIndex"])].append(event)
+        requests = []
+        for group in groups.values():
+            stages = {e["fields"].get("stage"): e for e in reversed(group)}
+            issue = stages.get("upstreamRequestIssued")
+            if not issue or not start <= issue["actionSeconds"] < boundary:
+                continue
+            completed = stages.get("upstreamTaskCompleted", {}).get("fields", {})
+            metrics = stages.get("urlSessionTaskMetrics", {}).get("fields", {})
+            observations = {**completed, **metrics}
+            requests.append({
+                "issuedActionSeconds": issue["actionSeconds"],
+                "range": issue["fields"].get("range"),
+                "firstBodyMs": observations.get("upstreamIssueToFirstBodyCallbackMs"),
+                "requestEndToFirstByteMs": metrics.get("lastRequestEndToFirstByteMs"),
+                "headersObserved": observations.get("upstreamHeadersObserved"),
+                "status": metrics.get("responseStatusCode"),
+                "receivedBodyBytes": completed.get("taskReceivedBytes"),
+                "protocol": metrics.get("protocol"),
+                "connectionReused": metrics.get("connectionReused"),
+                "cancellationObserved": "upstreamCancellationRequested" in stages,
+                "completionErrorCode": completed.get("errorCode"),
+            })
+        reports.append({
+            "traceID": trace,
+            "addressKind": route["fields"].get("connectionAddressKind"),
+            "scheme": route["fields"].get("connectionScheme"),
+            "routeActionSeconds": start,
+            "readyActionSeconds": ready if ready is not None and ready < boundary else None,
+            "firstClockActionSeconds": boundary if end and end["event"] == "first_frame" else None,
+            "requestWindowEnd": end["event"] if end else "routeChanged" if len(routes) > 1 else "captureEnded",
+            "requests": sorted(requests, key=lambda row: row["issuedActionSeconds"]),
+        })
     return reports
 
 
@@ -503,6 +585,7 @@ def analyze(events):
                 "missingMarker": "No engine marker is unknown or censored, never zero startup time.",
             },
             "startupSegmentAttempts": startup_segment_attempts(events),
+            "startupRangeAttempts": startup_range_attempts(traces),
             "firstObservedSegmentAttempts": first_observed_segment_attempts(traces),
             "candidatePreparation": candidate_preparation(events),
             "directoryResponses": [e for e in events if e["event"] == "folder_response"],
@@ -521,7 +604,7 @@ def analyze(events):
                        "Missing metrics remain unknown; no screen, audio, full-frame, cache or competitor acceptance."]}
 
 
-def syslog_capacity_coverage(raw_text, events):
+def syslog_capacity_coverage(raw_log, events):
     """Describe saved log copies, never infer collector lifetime from process exit.
 
     Device log timestamps stay in their own domain. A disconnect marker does
@@ -538,22 +621,24 @@ def syslog_capacity_coverage(raw_text, events):
     wanted = {canonical(f) for f in known}
     traces = {f["playbackTraceID"] for f in known}
     live = set()
-    timestamps = []
+    first_timestamp = last_timestamp = None
     disconnected = False
-    if raw_text is not None:
-        for line in raw_text.splitlines():
+    if raw_log is not None:
+        lines = raw_log.splitlines() if isinstance(raw_log, str) else raw_log
+        for line in lines:
             stamp = re.match(r"([A-Za-z]{3} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}) ", line)
             if stamp:
-                timestamps.append(stamp[1])
+                first_timestamp = first_timestamp or stamp[1]
+                last_timestamp = stamp[1]
             if line.startswith("[disconnected:"):
                 disconnected = True
             marker = "diagnostics.playback.next.seek_capacity_sample | "
             if marker not in line:
                 continue
-            fields = safe_fields(line.split(marker, 1)[1])
+            fields = safe_fields(line.split(marker, 1)[1].rstrip("\r\n"))
             if identified(fields) and fields["playbackTraceID"] in traces:
                 live.add(canonical(fields))
-    available = raw_text is not None
+    available = raw_log is not None
     identity_keys = ("playbackTraceID", "planID", "seekGeneration", "sampleUptimeSeconds")
     identity = lambda f: tuple(f[k] for k in identity_keys)
     persisted_by_identity = defaultdict(list)
@@ -574,8 +659,8 @@ def syslog_capacity_coverage(raw_text, events):
             elif expected:
                 conflicts += 1
     return {"rawLogAvailable": available,
-            "firstDeviceLogTimestamp": timestamps[0] if timestamps else None,
-            "lastDeviceLogTimestamp": timestamps[-1] if timestamps else None,
+            "firstDeviceLogTimestamp": first_timestamp,
+            "lastDeviceLogTimestamp": last_timestamp,
             "collectorDisconnectMarkerSeen": disconnected if available else None,
             "persistentCapacityEvents": len(persisted),
             "unidentifiedPersistentCapacityEvents": len(persisted) - len(known),
@@ -591,6 +676,26 @@ def syslog_capacity_coverage(raw_text, events):
             "scope": "Safe capacity fields only; a partial copy may be truncated and is not a full-field match. A disconnect marker can occur on intentional collector stop. Even exact matches do not prove complete media/log lifetime, screen presentation or sound. Device log time is not a host action clock."}
 
 
+def syslog_capture_boundary(directory):
+    manifest = directory / "syslog-capture.json"
+    if not manifest.exists():
+        return None
+    try:
+        receipt = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        return {"receiptRecognized": False}
+    if not isinstance(receipt, dict) or receipt.get("stopReason") not in (
+            "operatorStopped", "timeLimit", "byteLimit", "collectorExited",
+            "collectorStreamClosed", "captureError"):
+        return {"receiptRecognized": False}
+    recorded_bytes = receipt.get("bytesWritten")
+    log = directory / "syslog-private.log"
+    size_matches = None
+    if type(recorded_bytes) is int and recorded_bytes >= 0 and log.exists():
+        size_matches = log.stat().st_size == recorded_bytes
+    return {"receiptRecognized": True, "stopReason": receipt["stopReason"], "logSizeMatchesReceipt": size_matches}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("window", type=Path)
@@ -599,7 +704,12 @@ def main():
     events, window = load_window(args.window)
     report = {"window": window, **analyze(events)}
     log = args.window / "syslog-private.log"
-    report["syslogCapacityCoverage"] = syslog_capacity_coverage(log.read_text(errors="replace") if log.exists() else None, events)
+    if log.exists():
+        with log.open(errors="replace") as lines:
+            report["syslogCapacityCoverage"] = syslog_capacity_coverage(lines, events)
+    else:
+        report["syslogCapacityCoverage"] = syslog_capacity_coverage(None, events)
+    report["syslogCaptureBoundary"] = syslog_capture_boundary(args.window)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print("Renderer traces:", len(report["rendererTraces"]), "; bounded events:", len(events))
 

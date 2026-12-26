@@ -106,7 +106,7 @@ public struct BoundedWebDAVTransport: WebDAVMetadataTransport, WebDAVArtworkTran
         return try await runWithTransientRetry(url: request.url, credential: credential) { pooledTransport in
             let anchor = pooledTransport == nil ? DAVCertificateAnchor(request.url) : nil
             return DAVRequestOperation(request: request, credential: credential,
-                                       certificateAnchor: anchor, transport: pooledTransport)
+                                       certificateAnchor: anchor, transport: pooledTransport, authenticationPath: .scan)
         }
     }
     public func readNFO(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
@@ -116,7 +116,7 @@ public struct BoundedWebDAVTransport: WebDAVMetadataTransport, WebDAVArtworkTran
         return try await runWithTransientRetry(url: url, credential: credential) { pooledTransport in
             let anchor = pooledTransport == nil ? DAVCertificateAnchor(url) : nil
             return DAVRequestOperation(request: request, credential: credential, limit: NFOReader.maxBytes,
-                                       status: 200, certificateAnchor: anchor, transport: pooledTransport)
+                                       status: 200, certificateAnchor: anchor, transport: pooledTransport, authenticationPath: .scan)
         }
     }
     public func readArtwork(_ request: URLRequest, credential: WebDAVCredential?) async throws -> Data {
@@ -128,7 +128,7 @@ public struct BoundedWebDAVTransport: WebDAVMetadataTransport, WebDAVArtworkTran
             let anchor = pooledTransport == nil ? DAVCertificateAnchor(url) : nil
             return DAVRequestOperation(request: request, credential: credential,
                                        limit: LocalArtworkReference.maximumBytes, status: 200,
-                                       certificateAnchor: anchor, transport: pooledTransport)
+                                       certificateAnchor: anchor, transport: pooledTransport, authenticationPath: .scan)
         }
     }
 
@@ -320,6 +320,9 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
     let request: URLRequest
     let credential: WebDAVCredential?
     private let transport: DAVPlaybackTransport?
+    private let authenticationPath: AuthenticationRequestBudget.Path?
+    private let authenticationBudget = AuthenticationRequestBudget.current
+    private var authenticationTicket: AuthenticationRequestBudget.Ticket?
     let limit: Int
     let status: Int
     let allowsSelfSignedCertificates: Bool
@@ -328,6 +331,7 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
     let exactBodyLength: Int?
     private let lock = NSLock()
     private var cancelled = false
+    private var suppliedCredential = false
     private var usedBasicChallenge = false
     private var sentUpFrontAuth = false
     private var authGeneration: UUID?
@@ -345,54 +349,175 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
     private var task: URLSessionDataTask?
     private var buffer = Data()
     private var failure: Error?
+    private var chunkContinuation: AsyncStream<Data>.Continuation?
+    private var streamReceivedBytes = 0
+    private var streamDeliveredBytes = 0
+    private var streamSuspended = false
+    private var terminalError: Error?
     init(request: URLRequest, credential: WebDAVCredential?, limit: Int = 4 * 1024 * 1024, status: Int = 207, allowsSelfSignedCertificates: Bool = false,
          certificateAnchor: DAVCertificateAnchor? = nil,
-         exactBodyLength: Int? = nil, transport: DAVPlaybackTransport? = nil, validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)? = nil) {
+         exactBodyLength: Int? = nil, transport: DAVPlaybackTransport? = nil,
+         authenticationPath: AuthenticationRequestBudget.Path? = nil, validateResponse: (@Sendable (HTTPURLResponse) throws -> Void)? = nil) {
         self.transport = transport
+        self.authenticationPath = authenticationPath
         self.certificateAnchor = certificateAnchor ?? transport?.certificateAnchor
         self.request = request; self.credential = credential; self.limit = limit; self.status = status; self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
         self.exactBodyLength = exactBodyLength; self.validateResponse = validateResponse
     }
+    /// Builds the data task for the pooled or standalone session. Call with
+    /// `lock` held; resume the returned task after unlocking.
+    private func makeTaskLocked() -> URLSessionDataTask {
+        if let transport {
+            var shared = request
+            let authorization = transport.basicAuthorization(for: authDirectory)
+            authGeneration = authorization.generation
+            if authorization.sendUpFront, let credential {
+                sentUpFrontAuth = true
+                shared.setValue("Basic " + Data((credential.username + ":" + credential.password).utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+            }
+            let task = transport.session.dataTask(with: shared); task.delegate = self; self.task = task
+            return task
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 25
+        config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        self.session = session
+        let task = session.dataTask(with: request); self.task = task
+        return task
+    }
+    private func acquireAuthenticationTicket() async throws -> AuthenticationRequestBudget.Ticket? {
+        guard let authenticationPath else { return nil }
+        return try await authenticationBudget.acquire(authenticationPath)
+    }
+
+    // URLSession calls response and completion on a serial delegate queue.
+    // Release on headers so overlapping media bodies keep flowing.
+    private func finishAuthentication(_ rejection: AuthenticationRequestBudget.Rejection? = nil) {
+        guard let ticket = authenticationTicket else { return }
+        authenticationTicket = nil
+        authenticationBudget.complete(ticket, rejection: rejection)
+    }
+
     func run() async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        let ticket = try await acquireAuthenticationTicket()
+        return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
-            if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
-            self.continuation = continuation
-            if let transport {
-                var shared = request
-                let authorization = transport.basicAuthorization(for: authDirectory)
-                authGeneration = authorization.generation
-                if authorization.sendUpFront, let credential {
-                    sentUpFrontAuth = true
-                    shared.setValue("Basic " + Data((credential.username + ":" + credential.password).utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
-                }
-                let task = transport.session.dataTask(with: shared); task.delegate = self; self.task = task
-                lock.unlock(); task.resume()
+            if cancelled || Task.isCancelled {
+                lock.unlock()
+                if let ticket { authenticationBudget.complete(ticket) }
+                continuation.resume(throwing: CancellationError())
                 return
             }
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForResource = 25
-            config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-            self.session = session
-            let task = session.dataTask(with: request); self.task = task
+            authenticationTicket = ticket
+            self.continuation = continuation
+            let task = makeTaskLocked()
             lock.unlock(); task.resume()
         }
+    }
+    /// Streams each received chunk to `onChunk` as it arrives instead of
+    /// buffering the whole bounded body until completion, so a downstream
+    /// proxy can emit its response head and first bytes immediately. The
+    /// same status, redirect, auth, limit and exact-length validation as
+    /// `run()` applies before success is reported. Returns the delivered
+    /// byte count. A throwing `onChunk` cancels the data task at once.
+    func runStreaming(onChunk: (Data) async throws -> Void) async throws -> Int {
+        let ticket = try await acquireAuthenticationTicket()
+        let stream = AsyncStream<Data> { continuation in
+            lock.lock()
+            if cancelled || Task.isCancelled {
+                cancelled = true
+                lock.unlock()
+                if let ticket { authenticationBudget.complete(ticket) }
+                continuation.finish()
+                return
+            }
+            authenticationTicket = ticket
+            chunkContinuation = continuation
+            let task = makeTaskLocked()
+            lock.unlock()
+            task.resume()
+        }
+        var delivered = 0
+        do {
+            for await chunk in stream {
+                try await onChunk(chunk)
+                delivered += chunk.count
+                noteStreamDelivered(chunk.count)
+            }
+        } catch {
+            cancel()
+            throw error
+        }
+        let (wasCancelled, terminal, received) = streamTerminalState()
+        if wasCancelled { throw CancellationError() }
+        if let terminal {
+            if certificateAnchor != nil, (terminal as? URLError)?.code == .cancelled {
+                throw URLError(.serverCertificateUntrusted)
+            }
+            throw terminal
+        }
+        if let exactBodyLength, received != exactBodyLength {
+            throw NetworkMediaPlaybackError.invalidRangeResponse
+        }
+        if usedBasicChallenge, let authGeneration {
+            transport?.confirmBasic(for: authDirectory, generation: authGeneration)
+        }
+        return delivered
+    }
+    private func streamTerminalState() -> (cancelled: Bool, terminal: Error?, received: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (cancelled, terminalError, streamReceivedBytes)
+    }
+    private func noteStreamDelivered(_ count: Int) {
+        lock.lock()
+        streamDeliveredBytes += count
+        let shouldResume = streamSuspended && streamReceivedBytes - streamDeliveredBytes < 256 * 1024
+        if shouldResume { streamSuspended = false }
+        let task = task
+        lock.unlock()
+        if shouldResume { task?.resume() }
     }
     func cancel() { lock.lock(); cancelled = true; let task = task; lock.unlock(); task?.cancel() }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let response = response as? HTTPURLResponse else { failure = NetworkMediaError.invalidResponse; completionHandler(.cancel); return }
         guard response.statusCode == status else {
-            if response.statusCode == 401 { rejectBasic() }
+            if response.statusCode == 401 {
+                rejectBasic()
+                let challengeOnly = credential == nil && response.value(forHTTPHeaderField: "WWW-Authenticate") != nil
+                finishAuthentication(challengeOnly ? nil : .webDAVUnauthorized)
+            } else {
+                finishAuthentication()
+            }
             if failure == nil { failure = (300..<400).contains(response.statusCode) ? NetworkMediaError.redirect : NetworkMediaError.http(response.statusCode) }
             completionHandler(.cancel); return
         }
+        finishAuthentication()
         do { try validateResponse?(response) }
         catch { failure = error; completionHandler(.cancel); return }
         guard response.expectedContentLength <= Int64(limit) else { failure = NetworkMediaError.responseTooLarge; completionHandler(.cancel); return }
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if let chunkContinuation {
+            streamReceivedBytes += data.count
+            if streamReceivedBytes > limit {
+                if failure == nil { failure = NetworkMediaError.responseTooLarge }
+                lock.unlock()
+                dataTask.cancel()
+                return
+            }
+            // Bound in-flight bytes while the consumer is busy downstream;
+            // the window itself is already capped by `limit`.
+            let shouldSuspend = streamReceivedBytes - streamDeliveredBytes > 1024 * 1024 && !streamSuspended
+            if shouldSuspend { streamSuspended = true }
+            lock.unlock()
+            chunkContinuation.yield(data)
+            if shouldSuspend { dataTask.suspend() }
+            return
+        }
+        lock.unlock()
         guard buffer.count + data.count <= limit else { failure = NetworkMediaError.responseTooLarge; dataTask.cancel(); return }
         buffer.append(data)
     }
@@ -405,14 +530,22 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
         if [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest].contains(space.authenticationMethod) {
             if sentUpFrontAuth { rejectBasic() }
             guard challenge.previousFailureCount == 0,
-                  !(sentUpFrontAuth && space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic),
+                  !sentUpFrontAuth, !suppliedCredential,
                   space.host.lowercased() == url.host?.lowercased(),
                   space.port == (url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)), let credential else {
                 // Foundation reports a cancelled challenge as a URL error on some
                 // OS versions. Preserve the server's authentication failure instead.
                 if failure == nil { failure = NetworkMediaError.http(401) }
+                finishAuthentication(sentUpFrontAuth || suppliedCredential ? .webDAVUnauthorized : nil)
                 completionHandler(.cancelAuthenticationChallenge, nil); return
             }
+            if let cooldown = authenticationBudget.cooldown, authenticationTicket != nil {
+                failure = cooldown
+                finishAuthentication()
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+            suppliedCredential = true
             if space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic { usedBasicChallenge = true }
             completionHandler(.useCredential, URLCredential(user: credential.username, password: credential.password, persistence: .none))
         } else {
@@ -443,8 +576,12 @@ final class DAVRequestOperation: NSObject, URLSessionDataDelegate, @unchecked Se
         completionHandler(.performDefaultHandling, nil)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finishAuthentication()
         lock.lock(); let continuation = continuation; self.continuation = nil
+        let chunkContinuation = chunkContinuation; self.chunkContinuation = nil
+        if chunkContinuation != nil { terminalError = failure ?? error }
         let wasCancelled = cancelled; self.task = nil; self.session = nil; lock.unlock()
+        chunkContinuation?.finish()
         if transport == nil { session.invalidateAndCancel() }
         if wasCancelled { continuation?.resume(throwing: CancellationError()) }
         else if let error = failure ?? error {

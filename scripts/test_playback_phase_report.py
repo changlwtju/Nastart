@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from playback_phase_report import APPLE_EPOCH_OFFSET, analyze, candidate_preparation, load_window, safe_fields, startup_segment_attempts, syslog_capacity_coverage
+from playback_phase_report import APPLE_EPOCH_OFFSET, analyze, candidate_preparation, load_window, safe_fields, startup_segment_attempts, syslog_capacity_coverage, syslog_capture_boundary
 
 
 def event(time, trace="AAAAAAAA", **fields):
@@ -14,6 +14,72 @@ def event(time, trace="AAAAAAAA", **fields):
 
 
 class PhaseReportTests(unittest.TestCase):
+    def test_syslog_capture_receipt_identifies_limits_without_exporting_raw_details(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            self.assertIsNone(syslog_capture_boundary(path))
+            (path / "syslog-capture.json").write_text(json.dumps(
+                {"stopReason": "byteLimit", "bytesWritten": 4, "device": "private"}))
+            (path / "syslog-private.log").write_bytes(b"some")
+            self.assertEqual(syslog_capture_boundary(path),
+                {"receiptRecognized": True, "stopReason": "byteLimit", "logSizeMatchesReceipt": True})
+            (path / "syslog-private.log").write_bytes(b"cut")
+            self.assertFalse(syslog_capture_boundary(path)["logSizeMatchesReceipt"])
+
+    def test_startup_range_joins_task_and_keeps_late_metrics_after_first_clock(self):
+        def row(time, name, **fields):
+            return {"actionSeconds": time, "event": name,
+                    "fields": safe_fields({"playbackTraceID": "AAAAAAAA", **fields})}
+
+        key = {"transferID": "ABCDABCD-ABCD-ABCD-ABCD-ABCDABCDABCD", "proxyKind": "mediaRange"}
+        events = [
+            row(0.1, "route_selected", routeKind="localRangeProxy", connectionScheme="https"),
+            row(0.2, "proxy_transfer_started", **key, stage="upstreamRequestIssued",
+                upstreamTaskIndex=1, range="bytes=0-"),
+            row(0.4, "engine_ready", state="readyToPlay"),
+            row(0.5, "first_frame"),
+            row(0.6, "proxy_transfer_started", **key, stage="upstreamRequestIssued",
+                upstreamTaskIndex=2, range="bytes=200-"),
+            row(0.7, "proxy_transfer_finished", **key, stage="urlSessionTaskMetrics",
+                upstreamTaskIndex=2, upstreamIssueToFirstBodyCallbackMs=99),
+            row(0.8, "proxy_transfer_finished", **key, stage="urlSessionTaskMetrics",
+                upstreamTaskIndex=1, upstreamIssueToFirstBodyCallbackMs=12,
+                connectionReused="yes", responseStatusCode=206),
+        ]
+        report, = analyze(events)["startupRangeAttempts"]
+        original, = report["requests"]
+        self.assertEqual(original["firstBodyMs"], 12)
+        self.assertEqual(original["range"], "bytes=0-")
+        self.assertEqual(original["status"], 206)
+        self.assertEqual(report["readyActionSeconds"], 0.4)
+        self.assertEqual(report["firstClockActionSeconds"], 0.5)
+
+    def test_startup_range_distinguishes_observed_zero_body_from_missing_metrics(self):
+        def row(time, name, **fields):
+            return {"actionSeconds": time, "event": name,
+                    "fields": safe_fields({"playbackTraceID": "AAAAAAAA", **fields})}
+
+        key = {"transferID": "ABCDABCD-ABCD-ABCD-ABCD-ABCDABCDABCD",
+               "proxyKind": "mediaRange", "upstreamTaskIndex": 1}
+        events = [
+            row(0.1, "route_selected", routeKind="localRangeProxy"),
+            row(0.2, "proxy_transfer_started", **key, stage="upstreamRequestIssued",
+                range="bytes=0-3?secret"),
+            row(0.5, "proxy_transfer_finished", **key, stage="upstreamCancellationRequested"),
+            row(0.6, "proxy_transfer_finished", **key, stage="upstreamTaskCompleted",
+                errorCode=-999, upstreamHeadersObserved="false", taskReceivedBytes=0),
+        ]
+        report, = analyze(events)["startupRangeAttempts"]
+        original, = report["requests"]
+        self.assertTrue(original["cancellationObserved"])
+        self.assertEqual(original["completionErrorCode"], -999)
+        self.assertEqual(original["headersObserved"], "false")
+        self.assertEqual(original["receivedBodyBytes"], 0)
+        self.assertIsNone(original["firstBodyMs"])
+        self.assertIsNone(report["firstClockActionSeconds"])
+        self.assertEqual(report["requestWindowEnd"], "captureEnded")
+        self.assertNotIn("secret", json.dumps(report))
+
     def test_manifest_cache_and_failure_stage_remain_separate_from_decode(self):
         self.assertEqual(safe_fields("stage=manifestPreparation, cachedVOD=false, elapsedMs=120, url=https://private/?token=secret"),
                          {"stage": "manifestPreparation", "cachedVOD": "false", "elapsedMs": 120})
@@ -47,6 +113,7 @@ class PhaseReportTests(unittest.TestCase):
         self.assertEqual(report["matchingCapacityCopies"], 1)
         self.assertEqual(report["uniqueLiveCapacityCopiesForObservedTraces"], 1)
         self.assertNotIn("secret", json.dumps(report))
+        self.assertEqual(syslog_capacity_coverage(iter((line, line, other)), [e]), report)
         changed = {**e, "fields": {**e["fields"], "videoSeekDiscardedBeforeTarget": 12}}
         report = syslog_capacity_coverage(line, [changed])
         self.assertFalse(report["allIdentifiedPersistentCapacityCopiesSeen"])
@@ -378,6 +445,23 @@ class PhaseReportTests(unittest.TestCase):
         self.assertEqual(fields["transactionCount"], 0)
         self.assertEqual(fields["transportErrorCode"], 54)
         self.assertNotIn("secret", json.dumps(fields))
+
+    def test_cancelled_proxy_and_reader_window_fields_remain_distinct(self):
+        fields = safe_fields({"stage": "readerTimingWindow", "windowBytes": "0",
+                              "w0": "1", "windowClosedBy": "transferEnd"})
+        self.assertEqual(fields, {"stage": "readerTimingWindow", "windowBytes": 0,
+                                  "w0": 1, "windowClosedBy": "transferEnd"})
+        self.assertEqual(safe_fields({"w0": "2", "windowBytes": "-1"}), {})
+        e = self.preparation_event
+        identity = "12345678-1234-1234-1234-123456789ABC"
+        p = candidate_preparation([e(1, "automatic_downshift_requested"), e(2, "replacement_warmup_started"),
+            e(3, "proxy_transfer_started", trace="BBBBBBBB", transferID=identity,
+              proxyKind="hlsChild", stage="upstreamRequestIssued"),
+            e(4, "proxy_transfer_cancelled", trace="BBBBBBBB", transferID=identity,
+              proxyKind="hlsChild", result="playerClosedRequest", terminalKind="cancelled"),
+            e(5, "replacement_warmup_failed")])[0]
+        self.assertEqual(p["transfers"][0]["result"], "cancelled")
+        self.assertEqual(p["transfers"][0]["terminalActionSeconds"], 4)
 
     def test_late_task_cancel_callback_does_not_replace_client_failure_with_success(self):
         e = self.preparation_event

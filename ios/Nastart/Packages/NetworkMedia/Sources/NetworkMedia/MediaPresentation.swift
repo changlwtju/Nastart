@@ -8,6 +8,21 @@ struct MediaPresentationGroup: Identifiable, Equatable, Sendable {
     let files: [RemoteMediaEntry]
     let folder: DAVPath?
     var representative: RemoteMediaEntry { files.first { $0.metadata?.artwork != nil } ?? files.first { $0.metadata?.origin == .nfo } ?? files[0] }
+    /// Selects the primary playable file for the detail header's Play action.
+    /// For multi-file Blu-ray folders, prefers the largest playable main-feature stream.
+    func primaryPlayableFile(canPlay: (RemoteMediaEntry) -> Bool) -> RemoteMediaEntry? {
+        let playable = files.filter(canPlay)
+        guard !playable.isEmpty else { return nil }
+        if kind == .bluRay {
+            return playable.max { lhs, rhs in
+                let lhsSize = lhs.size ?? -1
+                let rhsSize = rhs.size ?? -1
+                if lhsSize != rhsSize { return lhsSize < rhsSize }
+                return lhs.id > rhs.id
+            }
+        }
+        return playable.first
+    }
     var title: String {
         if kind == .bluRay, representative.metadata?.origin != .nfo { return folder?.name ?? representative.path.name }
         let title = representative.metadata?.title ?? MediaFilenameParser.identify(representative.path).title

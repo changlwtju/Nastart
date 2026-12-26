@@ -3,9 +3,13 @@ import NetworkMedia
 import UIKit
 
 struct AppTabRootView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedSection: AppSection? = .launchpad
-    /// Bumped when the selected tab is tapped again, which returns that tab to its root page.
+    /// Bumped when the selected tab is tapped again on phone, which returns that tab to its root page.
     @State private var tabRootGeneration: [AppSection: Int] = [:]
+    @SceneStorage("ipad.sidebar.expanded") private var isWideSidebarExpanded = true
+    @State private var isNarrowOverlayPresented = false
     @StateObject private var playbackHost: AppPlaybackHost
     @StateObject private var mediaLibraryRouter = MediaLibraryRouter()
     private let sectionOverride: ((AppSection) -> AnyView)?
@@ -22,41 +26,12 @@ struct AppTabRootView: View {
             // A large iPhone becomes regular-width during landscape playback.
             // Replacing its TabView then destroys the selected tab and each
             // NavigationStack, so dismissing the player loses the file detail.
-            // Keep each tab's NavigationStack stable. On iPadOS 18, nesting
-            // those stacks inside NavigationSplitView caused continuous layout
-            // and preference updates, including behind a presented media library.
-            // Adaptive tabs provide the sidebar without a second navigation owner.
-            if UIDevice.current.userInterfaceIdiom == .pad, #available(iOS 18.0, *) {
-                phoneTabs.tabViewStyle(.sidebarAdaptable)
-            } else if UIDevice.current.userInterfaceIdiom == .pad {
-                NavigationSplitView {
-                    List(AppSection.allCases, selection: $selectedSection) { section in
-                        Label(LocalizedStringKey(section.titleKey), systemImage: section.symbolName)
-                            .font(AppTheme.rowTitleFont)
-                            .frame(minHeight: 48)
-                            .tag(section)
-                    }
-                    .scrollContentBackground(.hidden)
-                    .background { NastartThemeBackground() }
-                    .navigationTitle("Nastart")
-                    .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 300)
-                } detail: {
-                    VStack(spacing: 0) {
-                        ZStack {
-                            ForEach(AppSection.allCases) { section in
-                                let isActive = (selectedSection ?? .launchpad) == section
-                                resolvedSectionContent(section)
-                                    .opacity(isActive ? 1 : 0)
-                                    .allowsHitTesting(isActive)
-                                    .accessibilityHidden(!isActive)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        miniPlayer
-                    }
-                }
-                .navigationSplitViewStyle(.balanced)
-                .tint(AppTheme.accent)
+            // Keep iPhone on bottom tabs and Apple TV on TVRootNavigationShell.
+            // On iPad, replace system sidebarAdaptable/NavigationSplitView with a
+            // custom collapsible sidebar whose ZStack keeps all four tabs alive
+            // across sidebar toggles, rotation and Split View width changes.
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                iPadSidebarShell
             } else {
                 phoneTabs
             }
@@ -80,18 +55,186 @@ struct AppTabRootView: View {
         .fullScreenCover(item: $mediaLibraryRouter.presentation) { presentation in
             NavigationStack {
                 MediaLibraryView(service: presentation.service)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            MediaNavigationActionButton(Text("action.done")) {
-                                mediaLibraryRouter.presentation = nil
-                            }
-                        }
+                    .nastartModalClose(identifier: "media.library.close") {
+                        mediaLibraryRouter.presentation = nil
                     }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
             .environment(\.appPlaybackHost, playbackHost)
             .environmentObject(playbackHost)
         }
+    }
+
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.22)
+    }
+
+    private var iPadSidebarShell: some View {
+        GeometryReader { viewport in
+            let isWideWindow = horizontalSizeClass == .regular && viewport.size.width >= 700
+            let persistentWidth = min(276, max(224, viewport.size.width * 0.26))
+            let showsPersistentSidebar = isWideWindow && isWideSidebarExpanded
+            let showsFloatingOverlay = !isWideWindow && isNarrowOverlayPresented
+            let showsTopBarToggle = !showsPersistentSidebar
+            let toggleLabel = showsFloatingOverlay
+                ? NSLocalizedString("sidebar.toggle.hide", comment: "")
+                : NSLocalizedString("sidebar.toggle.show", comment: "")
+            let toggleAction = {
+                withAnimation(sidebarAnimation) {
+                    if isWideWindow {
+                        isWideSidebarExpanded.toggle()
+                    } else {
+                        isNarrowOverlayPresented.toggle()
+                    }
+                }
+            }
+
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    if showsPersistentSidebar {
+                        iPadSidebarPanel(isOverlay: false, onToggleOrClose: {
+                            withAnimation(sidebarAnimation) {
+                                isWideSidebarExpanded = false
+                            }
+                        })
+                        .frame(width: persistentWidth)
+                        .frame(maxHeight: .infinity)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("ipad.sidebar.panel")
+
+                        Divider()
+                    }
+
+                    VStack(spacing: 0) {
+                        ZStack {
+                            ForEach(AppSection.allCases) { section in
+                                let isActive = (selectedSection ?? .launchpad) == section
+                                resolvedSectionContent(section)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .zIndex(isActive ? 1 : 0)
+                                    .opacity(isActive ? 1 : 0)
+                                    .allowsHitTesting(isActive && !showsFloatingOverlay)
+                                    .accessibilityHidden(!isActive || showsFloatingOverlay)
+                                    .environment(\.iPadSectionAccessibilityHidden, !isActive || showsFloatingOverlay)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        miniPlayer
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.iPadSidebarShowsNavButton, showsTopBarToggle)
+                    .environment(\.iPadSidebarButtonTitle, toggleLabel)
+                    .environment(\.iPadSidebarToggleAction, toggleAction)
+                }
+                .frame(width: viewport.size.width, height: viewport.size.height)
+
+                if showsFloatingOverlay {
+                    Color.black.opacity(0.28)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: closeSidebarOverlay)
+                        .accessibilityLabel(Text("action.close"))
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("ipad.sidebar.backdrop")
+                        .transition(.opacity)
+
+                    iPadSidebarPanel(isOverlay: true, onToggleOrClose: closeSidebarOverlay)
+                    .frame(width: min(296, max(248, viewport.size.width * 0.78)))
+                    .frame(maxHeight: .infinity)
+                    .overlay(alignment: .trailing) { Divider() }
+                    .shadow(color: .black.opacity(0.14), radius: 16, x: 4, y: 0)
+                    .transition(.move(edge: .leading))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("ipad.sidebar.overlay")
+                    .accessibilityAction(.escape) { closeSidebarOverlay() }
+                }
+            }
+            .onChange(of: isWideWindow) { wide in
+                if !wide {
+                    isNarrowOverlayPresented = false
+                }
+            }
+        }
+    }
+
+    private func closeSidebarOverlay() {
+        withAnimation(sidebarAnimation) {
+            isNarrowOverlayPresented = false
+        }
+    }
+
+    private func iPadSidebarPanel(isOverlay: Bool, onToggleOrClose: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Nastart")
+                    .nastartTextRole(.navigationTitle)
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button(action: onToggleOrClose) {
+                    Image(systemName: isOverlay ? "xmark" : "sidebar.left")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(isOverlay ? "action.close" : "sidebar.toggle.hide"))
+                .accessibilityIdentifier(isOverlay ? "ipad.sidebar.close" : "ipad.sidebar.collapse")
+            }
+            .padding(.horizontal, AppTheme.cardHorizontalInset)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(AppSection.allCases) { section in
+                        let isSelected = (selectedSection ?? .launchpad) == section
+                        Button {
+                            selectedSection = section
+                            if isOverlay { closeSidebarOverlay() }
+                        } label: {
+                            HStack(spacing: AppTheme.informationRowGap) {
+                                NastartRowIcon(
+                                    symbol: section.symbolName,
+                                    color: isSelected ? AppTheme.accentDeep : AppTheme.secondaryInk,
+                                    boxed: false
+                                )
+                                Text(LocalizedStringKey(section.titleKey))
+                                    .nastartTextRole(.rowTitle, weight: isSelected ? .medium : .regular)
+                                    .foregroundStyle(isSelected ? AppTheme.primaryInk : AppTheme.primaryInk.opacity(0.88))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentDeep)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: AppTheme.cardRowMinHeight, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(AppTheme.selectedRowFill)
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("ipad.sidebar.item." + section.rawValue)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+        }
+        .background { NastartThemeBackground(continuousCanvas: true) }
     }
 
     @ViewBuilder private var miniPlayer: some View {

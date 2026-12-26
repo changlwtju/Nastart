@@ -125,6 +125,12 @@
 		EDD2AEF5B14DC4128B8A2308 /* Pods_Nastart.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F0A427A98EF409A9FC1D1C04 /* Pods_Nastart.framework */; };
 		ABCD00000000000000000001 = {isa = PBXBuildFile; productRef = ABCD00000000000000000003; };
 		ABCD00000000000000000004 = {isa = PBXBuildFile; productRef = ABCD00000000000000000003; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		FA0101010101010101010001 /* PhotoAlbumModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0202020202020202020001 /* PhotoAlbumModels.swift */; };
+		FA0101010101010101010002 /* PhotoVisionIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0202020202020202020002 /* PhotoVisionIndexer.swift */; };
+		FA0101010101010101010003 /* PhotoSourceAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0202020202020202020003 /* PhotoSourceAdapter.swift */; };
+		FA0101010101010101010004 /* PhotoAlbumStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0202020202020202020004 /* PhotoAlbumStore.swift */; };
+		FA0101010101010101010005 /* PhotoAlbumView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0202020202020202020005 /* PhotoAlbumView.swift */; };
+		FA0101010101010101010006 /* PhotoAlbumTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0202020202020202020006 /* PhotoAlbumTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -266,6 +272,12 @@
 		F0A427A98EF409A9FC1D1C04 /* Pods_Nastart.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Nastart.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		FACED7936A7A76ABCAE30CE9 /* Pods_NastartTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_NastartTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		FD1CE5C045A68B1BA71D2F38 /* Pods-NastartTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-NastartTests.release.xcconfig"; path = "Target Support Files/Pods-NastartTests/Pods-NastartTests.release.xcconfig"; sourceTree = "<group>"; };
+		FA0202020202020202020001 /* PhotoAlbumModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoAlbumModels.swift; sourceTree = "<group>"; };
+		FA0202020202020202020002 /* PhotoVisionIndexer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoVisionIndexer.swift; sourceTree = "<group>"; };
+		FA0202020202020202020003 /* PhotoSourceAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSourceAdapter.swift; sourceTree = "<group>"; };
+		FA0202020202020202020004 /* PhotoAlbumStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoAlbumStore.swift; sourceTree = "<group>"; };
+		FA0202020202020202020005 /* PhotoAlbumView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoAlbumView.swift; sourceTree = "<group>"; };
+		FA0202020202020202020006 /* PhotoAlbumTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoAlbumTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -377,6 +389,7 @@
 				050505050505050505050010 /* Devices */,
 				050505050505050505050011 /* Tasks */,
 				050505050505050505050012 /* Mine */,
+				FA0505050505050505050001 /* Photos */,
 			);
 			path = Features;
 			sourceTree = "<group>";
@@ -523,6 +536,7 @@
 				AD1131000000000000000202 /* SFTPTransportTests.swift */,
 				AD1132000000000000000201 /* TaskNotificationTests.swift */,
 				020202020202020202020052 /* PlaybackNextCoreTests.swift */,
+				FA0202020202020202020006 /* PhotoAlbumTests.swift */,
 			);
 			path = NastartTests;
 			sourceTree = "<group>";
@@ -624,6 +638,18 @@
 				FACED7936A7A76ABCAE30CE9 /* Pods_NastartTests.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		FA0505050505050505050001 /* Photos */ = {
+			isa = PBXGroup;
+			children = (
+				FA0202020202020202020001 /* PhotoAlbumModels.swift */,
+				FA0202020202020202020002 /* PhotoVisionIndexer.swift */,
+				FA0202020202020202020003 /* PhotoSourceAdapter.swift */,
+				FA0202020202020202020004 /* PhotoAlbumStore.swift */,
+				FA0202020202020202020005 /* PhotoAlbumView.swift */,
+			);
+			path = Photos;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -932,6 +958,11 @@
 				010101010101010101010057 /* GreenfieldPlaybackBridge.swift in Sources */,
 				010101010101010101010058 /* PlaybackEngineAvailability.swift in Sources */,
 				010101010101010101010059 /* GreenfieldKSPlayerRenderer.swift in Sources */,
+				FA0101010101010101010001 /* PhotoAlbumModels.swift in Sources */,
+				FA0101010101010101010002 /* PhotoVisionIndexer.swift in Sources */,
+				FA0101010101010101010003 /* PhotoSourceAdapter.swift in Sources */,
+				FA0101010101010101010004 /* PhotoAlbumStore.swift in Sources */,
+				FA0101010101010101010005 /* PhotoAlbumView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -947,6 +978,7 @@
 				AD1131000000000000000102 /* SFTPTransportTests.swift in Sources */,
 				AD1132000000000000000101 /* TaskNotificationTests.swift in Sources */,
 				010101010101010101010052 /* PlaybackNextCoreTests.swift in Sources */,
+				FA0101010101010101010006 /* PhotoAlbumTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -173,7 +173,18 @@ public final class WebDAVPlaybackSession: @unchecked Sendable {
         } catch is CancellationError { }
         catch {
             if !sentHeaders {
-                let status = (error as? LocalHTTPError)?.status ?? 502
+                let status: Int
+                if let localError = error as? LocalHTTPError {
+                    status = localError.status
+                } else if case WebDAVPlaybackFailure.coolingDown = error {
+                    status = 429
+                } else if case WebDAVPlaybackFailure.unauthorized = error {
+                    status = 401
+                } else if case NetworkMediaError.http(401) = error {
+                    status = 401
+                } else {
+                    status = 502
+                }
                 let unsatisfied = status == 416 ? "Content-Range: bytes */\(reader.byteCount)\r\n" : ""
                 let fields = "HTTP/1.1 \(status) Error\r\n\(unsatisfied)Content-Length: 0\r\nConnection: close\r\n\r\n"
                 try? await send(Data(fields.utf8), connection, id: id)

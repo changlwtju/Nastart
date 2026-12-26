@@ -2,6 +2,46 @@ import SwiftUI
 import UIKit
 import NetworkMedia
 
+enum SubsonicLibraryEndpointPolicy {
+    /// DSM's primary and alternate URLs belong to the same service record.
+    /// A different record can refer to a separate library on the same host.
+    static func endpoints(for service: LaunchpadService, dsmBaseURL: URL?, override: URL?) -> [URL] {
+        var seen = Set<URL>()
+        return [override, service.preferredEndpoint(for: dsmBaseURL), service.endpoint, service.alternateEndpoint]
+            .compactMap { $0 }
+            .filter { seen.insert($0).inserted }
+    }
+
+    static func serviceDetailEndpoint(
+        for service: LaunchpadService,
+        dsmBaseURL: URL?,
+        override: URL?,
+        hasSavedLogin: (URL) -> Bool
+    ) -> URL? {
+        let discovered = endpoints(for: service, dsmBaseURL: dsmBaseURL, override: nil)
+        if let override, !discovered.contains(where: { MediaServiceEndpoint.matches($0, override) }) {
+            return override
+        }
+        let routes = endpoints(for: service, dsmBaseURL: dsmBaseURL, override: override)
+        // Open the URL that owns the saved login so restoration and all
+        // requests keep the original authentication and certificate scope.
+        return routes.first(where: hasSavedLogin) ?? routes.first
+    }
+
+    static func serviceDetailEndpoint(
+        for service: LaunchpadService, session: DSMSession?, agentConnection: StoredAgentConnection?
+    ) -> URL? {
+        serviceDetailEndpoint(
+            for: service,
+            dsmBaseURL: session?.baseURL,
+            override: ServiceEndpointOverrides.load(
+                service: service, session: session, agentConnection: agentConnection, migrateLegacy: false
+            ),
+            hasSavedLogin: KeychainStore.shared.hasSubsonicSession(endpoint:)
+        )
+    }
+}
+
 struct MediaLibraryView: View {
     let service: LaunchpadService
     @EnvironmentObject private var dataStore: AppDataStore
@@ -28,7 +68,9 @@ struct MediaLibraryView: View {
                     Text("service.detail.endpoint_unavailable").foregroundStyle(DeviceInformationStyle.note)
                 }
             } else if service.isSubsonic {
-                if let endpoint = effectiveEndpoint {
+                if let endpoint = SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                    for: service, session: connectionStore.dsmSession, agentConnection: connectionStore.agentConnection
+                ) {
                     NavidromeLibraryView(
                         title: service.name,
                         endpoint: endpoint,
@@ -183,7 +225,7 @@ struct MediaLibraryView: View {
                     }
 
                 } header: {
-                    Text("media.service.entry")
+                    NastartSectionHeader40(title: "media.service.entry")
                 }.nastartListSection()
             }
 
@@ -204,10 +246,11 @@ struct MediaLibraryView: View {
                     Label("media.search.title", systemImage: "magnifyingglass")
                 }
             } header: {
-                Text("media.library.sections")
+                NastartSectionHeader40(title: "media.library.sections")
             }.nastartListSection()
         }
         .nastartInlineStackedPageList()
+        .nastartFeatureSectionSpacing()
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -437,7 +480,8 @@ private struct MediaItemDetailView: View {
                 LabeledContent("media.item.location", value: item.path)
                 LabeledContent("media.item.meta", value: item.meta)
             } header: {
-                Text("media.item.info")
+                NastartSectionHeader40(title: "media.item.info")
+                    .accessibilityIdentifier("media.item.info")
             }.nastartListSection()
 
             Section {
@@ -452,10 +496,12 @@ private struct MediaItemDetailView: View {
                     Label("service.action.open_external", systemImage: "arrow.up.forward.app")
                 }
             } header: {
-                Text("media.item.actions")
+                NastartSectionHeader40(title: "media.item.actions")
+                    .accessibilityIdentifier("media.item.actions")
             }.nastartListSection()
         }
         .nastartInlineStackedPageList()
+        .nastartFeatureSectionSpacing()
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("service.external.title", isPresented: $showPlayerPicker) {
@@ -512,6 +558,19 @@ private struct MediaItemDetailView: View {
         return url
     }
 }
+
+#if DEBUG
+struct NastartOfflineFallbackMediaDetail: View {
+    var body: some View {
+        MediaItemDetailView(
+            service: LaunchpadService(id: UUID(), name: "离线媒体服务", iconText: "M",
+                                     category: .media, status: .online, subtitle: "", detail: "",
+                                     isMedia: true, cpu: nil, memoryText: nil),
+            item: MediaItem(id: UUID(), title: "合成回退条目", subtitle: "合成示例", meta: "MKV",
+                            path: "/Fixture/Movie.mkv", kind: .video))
+    }
+}
+#endif
 
 private struct MediaSharePayload: Identifiable {
     let id = UUID()

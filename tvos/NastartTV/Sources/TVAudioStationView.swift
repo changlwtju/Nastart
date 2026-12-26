@@ -1105,7 +1105,7 @@ struct TVAudioStationEntry: View {
 
     private var connectPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(
                     title: "Audio Station",
                     subtitle: "验证 Audio Station 套件与权限，开启大屏原声直通播放"
@@ -1184,7 +1184,7 @@ struct TVAudioStationEntry: View {
     private func libraryPage(session: AudioStationSession) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                     HStack(alignment: .center, spacing: 20) {
                         TVPageHeading(title: "Audio Station", subtitle: "")
                         Spacer()

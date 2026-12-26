@@ -39,6 +39,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Nastart uses the camera to scan your Agent pairing QR code. Nastart 使用相机扫描 Agent 配对二维码。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Nastart saves photos downloaded from your NAS to your system photo library. Nastart 需要相册写入权限，以将 NAS 照片保存到系统相册。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 		<string>Nastart uses your local network to discover and connect to your NAS and Nastart Agent. Nastart 使用本地网络发现并连接你的 NAS 与 Nastart Agent。</string>
 	<key>NSAppTransportSecurity</key>

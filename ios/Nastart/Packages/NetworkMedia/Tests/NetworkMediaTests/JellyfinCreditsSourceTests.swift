@@ -117,7 +117,7 @@ server=http.server.ThreadingHTTPServer(('127.0.0.1',0),H);server.daemon_threads=
         throw URLError(.timedOut)
     }
     override func tearDown() async throws {
-        if process?.isRunning == true { process.terminate(); process.waitUntilExit() }
+        try await process?.terminateFixture()
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
     private func source(_ mode: String) throws -> JellyfinCreditsSource {

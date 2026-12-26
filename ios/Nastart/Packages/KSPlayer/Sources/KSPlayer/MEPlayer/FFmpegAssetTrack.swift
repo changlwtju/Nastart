@@ -30,6 +30,8 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
     public let audioDescriptor: AudioDescriptor?
     // subtitle
     public let isImageSubtitle: Bool
+    public private(set) var isForcedSubtitle = false
+    public private(set) var isDefaultSubtitle = false
     public var isPGSSubtitle: Bool { codecpar.codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE }
     public var delay: TimeInterval = 0
     var subtitle: SyncPlayerItemTrack<SubtitleFrame>?
@@ -135,7 +137,9 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
         }
         // AV_DISPOSITION_DEFAULT
         if mediaType == .subtitle {
-            isEnabled = !isImageSubtitle || stream.pointee.disposition & AV_DISPOSITION_FORCED == AV_DISPOSITION_FORCED
+            isForcedSubtitle = stream.pointee.disposition & AV_DISPOSITION_FORCED != 0
+            isDefaultSubtitle = stream.pointee.disposition & AV_DISPOSITION_DEFAULT != 0
+            isEnabled = !isImageSubtitle || isForcedSubtitle
             if stream.pointee.disposition & AV_DISPOSITION_HEARING_IMPAIRED == AV_DISPOSITION_HEARING_IMPAIRED {
                 name += "(hearing impaired)"
             }

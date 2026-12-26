@@ -21,6 +21,7 @@ enum PlaybackReadSource: String, Codable, Sendable {
 
 protocol PlaybackIOContext: AnyObject {
     var route: PlaybackRoute { get }
+    var supportsMaterializedPreload: Bool { get }
 
     func open() async throws
     func read(range: PlaybackByteRange) async throws -> PlaybackReadResult
@@ -33,10 +34,15 @@ protocol PlaybackIOContext: AnyObject {
     func close() async
 }
 
+extension PlaybackIOContext {
+    var supportsMaterializedPreload: Bool { true }
+}
+
 /// Records intent only. The renderer owns its network reads and buffers;
 /// this adapter cannot materialize bytes or claim those buffers as a byte cache.
 final class ObservingPlaybackIOContext: PlaybackIOContext {
     let route: PlaybackRoute
+    var supportsMaterializedPreload: Bool { false }
     private let cacheStore: RangeCacheStore
 
     init(route: PlaybackRoute, cacheStore: RangeCacheStore = RangeCacheStore()) {

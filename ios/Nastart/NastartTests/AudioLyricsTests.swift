@@ -1852,6 +1852,19 @@ extension AudioLyricsTests {
         XCTAssertEqual(store.playedSongArtwork(for: song1.id, authorization: AudioStationSession(baseURL: base, sid: "sid-other", username: "userB")).map { _ in true }, nil)
     }
 
+    func testServiceHealthTLSAttributionKeepsOtherChallengesDistinct() throws {
+        let delegate = DSMCertificateTrustDelegate()
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "https://example.invalid:18444/")))
+        request.httpMethod = "HEAD"
+        XCTAssertEqual(delegate.diagnosticStage(for: request), "dsmClient")
+        request.setValue("Nastart-ServiceHealth/1", forHTTPHeaderField: "User-Agent")
+        XCTAssertEqual(delegate.diagnosticStage(for: request), "serviceHealth")
+        XCTAssertEqual(DSMCertificateTrustDelegate(stage: "media").diagnosticStage(for: request), "media")
+        request.httpMethod = "GET"
+        XCTAssertEqual(delegate.diagnosticStage(for: request), "dsmClient")
+        XCTAssertEqual(delegate.diagnosticStage(for: nil), "dsmClient")
+    }
+
     @MainActor
     func testCertificatePinMismatchLogsRedactedRequestCorrelationWithoutBypass() async throws {
         let store = CertificatePinStore(servicePrefix: "tests.pin.corr.\(UUID().uuidString)")
@@ -4692,6 +4705,60 @@ final class AudioPlaylistRecentsCarPlayTests: XCTestCase {
         let basic = descriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
         XCTAssertEqual(basic?.mSampleRate, 44_100)
         XCTAssertEqual(basic?.mChannelsPerFrame, 2)
+
+        fixture.remove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.deletingLastPathComponent().path))
+    }
+
+    func testAudioAirPlayMultibandFLACFixtureHasHighFrequencyBandAndCleansUp() async throws {
+        let fixture = try AudioAirPlayFixture.create(.multibandFLAC)
+        defer { fixture.remove() }
+
+        XCTAssertEqual(fixture.kind, .multibandFLAC)
+        XCTAssertEqual(fixture.digest.count, 64)
+        XCTAssertTrue(["FLAC", "WAV"].contains(fixture.actualFormat), fixture.actualFormat)
+        XCTAssertTrue(fixture.url.lastPathComponent.hasSuffix("." + fixture.actualFormat.lowercased()))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.url.path))
+
+        let asset = AVURLAsset(url: fixture.url)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 36.0, accuracy: 0.5)
+
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 1)
+        let descriptions = try await tracks[0].load(.formatDescriptions)
+        let basic = descriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
+        XCTAssertEqual(basic?.mSampleRate, 48_000)
+        XCTAssertEqual(basic?.mChannelsPerFrame, 2)
+
+        // Verify the final 24-36 s segment (6 kHz / 6.5 kHz) has substantially higher
+        // high-frequency differential energy than the initial 0-12 s segment (500 / 750 Hz).
+        let file = try AVAudioFile(forReading: fixture.url)
+        let sampleFrames: AVAudioFrameCount = 4_096
+        guard let lowBuf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: sampleFrames),
+              let highBuf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: sampleFrames) else {
+            return XCTFail("Unable to allocate PCM read buffers")
+        }
+        file.framePosition = 48_000 * 6
+        try file.read(into: lowBuf, frameCount: sampleFrames)
+        file.framePosition = 48_000 * 30
+        try file.read(into: highBuf, frameCount: sampleFrames)
+
+        func highFreqDiffRMS(_ buffer: AVAudioPCMBuffer) -> Double {
+            guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 1 else { return 0 }
+            let count = Int(buffer.frameLength)
+            var sumSq = 0.0
+            for i in 1..<count {
+                let diff = Double(samples[i] - samples[i - 1])
+                sumSq += diff * diff
+            }
+            return sqrt(sumSq / Double(count - 1))
+        }
+
+        let lowDiff = highFreqDiffRMS(lowBuf)
+        let highDiff = highFreqDiffRMS(highBuf)
+        XCTAssertGreaterThan(lowDiff, 0.001)
+        XCTAssertGreaterThan(highDiff / lowDiff, 8.0)
 
         fixture.remove()
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.url.deletingLastPathComponent().path))

@@ -215,7 +215,8 @@ extension KSMEPlayer: MEPlayerDelegate {
                 audioOutput.prepare(audioFormat: audioDescriptor.audioFormat)
             }
             if let controlTimebase = videoOutput?.displayLayer.controlTimebase, options.startPlayTime > 1 {
-                CMTimebaseSetTime(controlTimebase, time: CMTimeMake(value: Int64(options.startPlayTime), timescale: 1))
+                CMTimebaseSetTime(controlTimebase,
+                    time: CMTime(seconds: options.startPlayTime, preferredTimescale: 60_000))
             }
             delegate?.readyToPlay(player: self)
         }

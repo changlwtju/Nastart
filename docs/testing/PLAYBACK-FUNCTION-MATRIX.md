@@ -1,5 +1,104 @@
 # Nastart 播放功能验收矩阵（历史76格＋新iPad38格）
 
+2026-12-26 接续 §26 真机结果。按实际回源和同窗测起播与稳态预准备、主／子清单、影子拒绝及恢复，电视先核全屏退出再测原生焦点。F-06 两段、90 秒、iPad M-01 两列与既有定位按同口径独占复测。新真机结果由 Muse 在 §26 后追加。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-SECTION26.md)
+
+2026-12-26 接续全入口矩阵 §24／§25。新签包待验证 F-06 两段各三次及 90 秒推进、iPad 两列时延、13 发夹提前准备与影子测速、TV 至少三轮转码启动和字幕/Menu 回归。准备态 AX、两片转码字幕隔离与 DSM 状态可在合成夹具复跑。Muse 在 §25 后追加真机结果。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-FOLLOWUP.md)
+
+2026-12-26 接续全入口矩阵 §23。保留旧包 13 F-06 02:05 和 iPad M-01 续播 F、TV 转码字幕与 Menu F/U。新源码按 13 发夹、18 蜂窝、iPad LAN、电视 C/D 转码分别取证。Muse 在 §23 后另行登记新真机结果。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-HANDOFF.md)
+
+2026-12-26 接续全入口矩阵 §21／§22。13、iPad 独占续播和电视 B 档仍按旧包失败基线记录；C/D 的电视码率、缓冲和移动端转换留 U。新源码以 13／iPad／TV 模拟器和双端 Release 验证，电视 DSM 自然过期 U/BLOCKED。Muse 签装后在全入口矩阵新增一节登记新结果。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-RESUME-WEAK-LINK-EVIDENCE.md)
+
+2026-12-25 多终端和电视专项。电视 A–G 为旧包，新包 A/B/D/E 播放、自动诊断拉取和弱网退出待遥控。13 F-06 和 M-01、iPad M-01 按同断点独占三次分别记录 AX 和 t4−t0。13 证书导出格式缺失保持 U，iPad 已测 0／0／0。其余回归按交接门槛和历史状态登记。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-MULTI-TERMINAL-AND-TV.md)
+
+2026-12-25 接续 §17。e0a103f4 的 F-10 两入口定位、13 F-06 deep85 与 iPad M-01 deep50 保留基线 P。13 F-06 02:05 续播 2/3 超限、13 M-01 单次内部 8551 ms、iPad M-01 4103 ms，均待新包。13 证书旧口径 4 条，原文仅两条，新包核类数和发生次数。iPhone 18、4G、竞品、13 WebDAV/M-07 等按原状态。 [本轮门槛](../../docs/archive/handoffs/2026-12/CODEX-2026-12-25-RESUME-RANGE-CERTIFICATE-FOLLOWUP.md)
+
+2026-12-25 接续 §15 真机回执。旧包 iPad 的 DSM F-10 定位、M-01 deep50、ISO 二次命中及 CTRL/F-07 列举已定性。SMB 定位、iPad Reader w0、13 F-06 续播按新包复测。F-01/WebDAV 3/3/t0/队列、M-07 稳态、M-01 续播与 90 秒稳态、横屏/大字号、音量回读、4G、竞品、18 和 F-03 样本仍按各自 BLOCKED/U 登记。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-REVERIFICATION-FOLLOWUP.md)
+
+2026-12-25 接续 §13 真机结果。13 已有正常鉴权与 Wi-Fi WebDAV 3/3，iPad F-03 真空／F-10 DSM 嵌套可达。待新源码复测 CTRL/F-07 计数及文件层、F-10 DSM/SMB 实际触点/总长、iPad M-01 与 13 F-06 的非并发窗口及诊断。4G 原画、竞品、BD ISO、诊断缺字段、布局/手势及 18 的旧 BLOCKED/U 项延续。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-FOLLOWUP.md)
+
+2026-12-25 旧包解封后的 13 WebDAV 3/3 首帧 1.42／1.24／3.67 秒，F-03 确属真空样本入口。新源码待复测 iPad CTRL/F-07 列举和 F-10 DSM/SMB tap/drag，以及相关大体积回归。4G 原画、竞品、历史诊断缺字段与 18 继续 BLOCKED。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-PLAYBACK-AUTH-SEEK-EVIDENCE.md)
+
+2026-12-24 聚焦轮后续测试使用新签名包。旧包真机基线已登记在 [全入口矩阵 §9](VIDEO-PLAYBACK-FULL-ENTRY-COMPETITOR-MATRIX-2026-12.md#9-2026-12-24-新包真机复测与大体积聚焦轮登记)。F-06 待系统报告，F-10 dsmFile 历史异常含 44:11 总时长，F-03/CTRL/F-07 文件层待验。4G 原画、竞品自动化、聚焦轮导出字段保持 BLOCKED。 [聚焦轮接续](../archive/handoffs/2026-12/CODEX-2026-12-24-LARGE-FILE-FOLLOWUP.md)
+
+2026-12-24 现场与后续按 [全入口矩阵 §7](VIDEO-PLAYBACK-FULL-ENTRY-COMPETITOR-MATRIX-2026-12.md#7-2026-12-24-实测结果当前包-06c9b574) 记录。13 Wi-Fi WebDAV 0/3、dsmFile 407 BLOCKED 为旧包实况。当前修复已有模拟 401/407、回环续播段和离线 UI 证据，新包真机仍待 Muse。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-24-VIDEO-PLAYBACK-FIXES.md)
+
+## 2026-12-20 全视频入口与视频 AirPlay 投屏真机总表
+
+逐入口源码、历史样片、设备包和本轮阻塞见[媒体入口取证索引](MEDIA-ENTRY-EVIDENCE.md)。
+
+> **说明**：下方历史 `19×4`（`IP-D/IP-J/PD-D/PD-J`）+ 新 `iPad11`（`P11-D/P11-J`）共 **114 格汇总表目前仍全为 `U`**，且未完整覆盖 Emby、Plex、WebDAV、SMB、FTP/FTPS、Apple TV 及全量 AirPlay 投屏场景。本表补齐**全入口真机调试总览**，每格须按「构建哈希 + 设备 + 网络 + 真实画面/实声」单独填证；历史局部切片或离线通过不自动继承为当前构建 `P`。
+
+### 1. 全视频入口真机验收总表
+
+状态口径：`U`=未测、`P`=本构建真机实测通过、`F`=失败、`PART`=仅局部子项/旧包有证据、`N/A`=当前架构不支持。
+
+| 视频入口 | 代码/路由 | 覆盖设备 | 网络必测 | 起播/首帧 | 30s 连续 | 暂停/Seek | 音轨/字幕 | 画中画 | 退出/续播 | AirPlay 投屏 | 当前已知缺口 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **设备文件** (`dsmFile`) | File Station / `AuthenticatedMediaStreamProxy` | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、蜂窝 | PART | PART | PART | PART | PART (AV/13) | PART | U（仅 mp4/m4v/mov） | 114 格未收口；蜂窝大文件/S19 尾段与实声待补 |
+| **File Station 海报墙** | 分段播放入口 | iPhone 13、iPhone 18、iPad A16 | 内网 Wi-Fi、蜂窝 | U | U | U | U | U | U | U（同上） | 2026-12-13 离线通过，iPhone 18 待授权原片实播 |
+| **Jellyfin** | 原流 KS / HLS AV | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、蜂窝、外网 Wi-Fi | PART | PART | PART | PART | PART | PART | U（仅 mp4/m4v/mov） | 蜂窝流畅度、18 外地蜂窝、LAN 无响应窗复验与 PX-03 稳态待补 |
+| **Emby** | 原流 KS / HLS AV | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、蜂窝 | U | U | U | U | U | U | N/A（当前不支持） | 长剧分页、收藏/已看、跨账号隔离与真机实播均待授权库 |
+| **Plex** | 原流 KS / HLS AV | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、蜂窝 | U | U | U | U | U | U | N/A（当前不支持） | 长剧跨页与真机实播待授权库 |
+| **WebDAV** | 只读网络媒体库 | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、公网域名 | PART | U | PART | U | U | PART | N/A（当前不支持） | 大文件吞吐、TV 起播/Menu 退出与实声待补 |
+| **SMB** | 直连 Reader 代理 | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi | PART | F（曾见卡顿） | PART | PART | U | PART | N/A（当前不支持） | iPad S19 Reader 2–3.6s 卡顿与 symlink/reparse point 真机待复验 |
+| **FTP / FTPS** | 直连 Reader 代理 | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi | PART | U | PART | U | PART (iPad) | PART | N/A（当前不支持） | iPhone 18、Apple TV 与连续 30s/实声待补 |
+| **SFTP** | 只读 SSH 子系统 Reader，复用网络媒体视频宿主 | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi | U | U | U | U | U | U | N/A（应用内） | 现有 host-key 策略下的已授权目录与实际出画；既有握手及 Range 证据见[协议回执](../archive/handoffs/2026-11/CODEX-2026-11-30-SFTP-AND-FTP-CLOSURE.md) |
+| **ISO 原盘专项** | UDF / ISO9660 Range | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi | PART | PART | PART | PART | U | PART | N/A（当前不支持） | DVD VOB、切轨 PCM 延迟与实声、暂停 PGS 实帧待补 |
+| **剧集 / 多集队列** | 自动下一集 / 选季选集 / 章节 | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi | PART | U | PART | PART | U | PART | U | PX-12/14/15 跨来源（Emby/Plex/SMB）与 TV 四来源队列实体遥控待补 |
+
+### 2. 视频 AirPlay 投屏真机子矩阵（PX-17 扩展）
+
+> **当前代码边界核实**（[VideoAirPlay.swift](../../ios/Nastart/Nastart/Playback/VideoAirPlay.swift)）：`AirPlayMovie.supports(_:)` 目前**仅放行** `source == .jellyfin || .dsmFile`、扩展名 `mp4 / m4v / mov`、`timelineOffsetSeconds == 0`、`byteLength > 0`（且由 `AuthenticatedMediaStreamProxy.shared.ownsAirPlayOriginal` 持有），并且会**先把整部电影完整下载到 `temporaryDirectory`** 后才开启 `player.allowsExternalPlayback = true`。MKV/ISO/M2TS/AVI 及 Emby/Plex/SMB/WebDAV/FTP 均会显示 `airplay.unsupported`。
+
+| 用例编号 | 发送端 | 接收端 | 入口 / 格式 | 验证步骤与预期 | 证据要求 | 当前状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| V-AP-01 | iPhone 13 / 18 / iPad | Apple TV 4K | 设备文件 · 合格 MP4/M4V/MOV（H.264/AAC） | 触发下载准备 → 投送音画 → 播放 30s → 暂停/Seek → 断开回本机 | 准备耗时、临时文件体积、接收端实画+实声、本机回切位置 | U |
+| V-AP-02 | iPhone 13 / 18 / iPad | MacBook Air | 设备文件 · 合格 MP4/M4V/MOV | 同上，核查 Mac 接收端画面比例与音频清晰度（无爆音/闷音） | 实录/听测 + 发送端 `VideoAirPlaySession` 状态 | U |
+| V-AP-03 | iPhone 13 / 18 / iPad | Apple TV 4K / MacBook | Jellyfin · 合格 MP4/M4V/MOV | 从头与续播分别触发投送、暂停/继续、退出清理临时文件 | `temporaryDirectory` 释放核查、接收端音画与续播落点 | U |
+| V-AP-04 | iPhone 13 / 18 / iPad | 任意 | 设备文件 / Jellyfin · 准备中取消或失败 | 大文件整片下载过程中点击取消 / 断网失败 | 无残留临时文件、本机播放器正常恢复或明确报错 | U |
+| V-AP-05 | iPhone 13 / 18 / iPad | 任意 | MKV/ISO/M2TS/TS 或 Emby/Plex/SMB/WebDAV/FTP | 点击投屏入口 | 明确显示 `airplay.unsupported` 文案，不崩溃、不黑屏、不中断当前播放 | PART（iPhone 13 S19 MKV、《变形金刚》TS、《杀死比尔》TS/LPCM 5.1 已实测文案；弹窗无障碍树存在重复 `完成` 按钮待优化；其余格式/来源待验） |
+| V-AP-06 | iPhone 13 / 18 / iPad | Apple TV 4K / MacBook | 视频播放页投屏 → 切换至音频播放器 | 跨音视频播放器切换端点 | 旧视频会话释放，音频会话不串流或静音卡死 | U |
+
+2026-12-20 **第 25 轮后代码端定向修复落地（仅代码/语法验证，待新签名包真机复测，不改真机矩阵格 `P`）**：① 详情页退出全屏/前后台保持 `< 返回` 纯白；② 字幕面板选「关闭字幕」/字幕轨自动收起并补 `playback.subtitles.off` / `playback.subtitles.track.<id>`；③ DSM 文本编辑冲突保留草稿与「另存为副本」；④ `.directHTTP` 公网直连纳入 4s 稳态缓冲提升；⑤ `playback.controls.toggle` 补 `.ignoresSafeArea()` 且切流期间暂停 HUD 自动隐藏（并核实《玻璃樽》`t=6s` 黑场为片源片头过渡，非 Reader 卡死）。 [代码修复记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-AUDIT-RECONCILIATION-AND-FIXES.md#5-第-25-轮后代码端定向修复与优化待新签名包复测)
+
+2026-12-20 **第二十五轮 `iPad A16` `我的 WebDAV` 实播通过（`fbdc5c17…`）**：确认 iPad「存储与媒体」实际配置 **`我的 WebDAV`（`2,304` 视频）**（无 `media` 入口）；实测《玻璃樽》(1999)（`6.26 GB / HEVC 1080p / MKV`）海报墙正常、`t=16s` 金色麦浪清晰出画零转圈无白条（**`LIB / ST = P`、`FF = PART`**，`AUD = U`）。`iPhone 13`《变形金刚》(2007) 横屏字幕清晰无白条（HUD 自动收起未采清晰度菜单，仍 `U`）。双端进程已停止。 [第二十五轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#23-第二十五轮ipad-a16-我的-webdav-实播通过与-iphone-13变形金刚横屏复核2026-12-20-17041708)
+
+2026-12-20 **第二十四轮 `iPhone 13` `Audio Station` 歌词、切歌与播放队列闭环（`fbdc5c17…`）**：`play_ok=True`、`lyrics_ok=True`、`next_ok=True`（《半岛铁盒》→ **`《暗号》`**，`00:02 / 04:28` 同步歌词）、`queue_ok=True`（「正在播放列表」展示 `编辑 / 清空`、`暗号 04:28` 橙色高亮、各曲时长右对齐；证据 `r24_as_queue_and_ipad_media/`）；实声 `AUD = U`，`iPad A16` `media` 本轮未进入（`U`），双端进程已停止。 [第二十四轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#22-第二十四轮iphone-13-audio-station-歌词切歌与正在播放队列真机闭环2026-12-20-16591700)
+
+2026-12-20 **第二十三轮 `iPhone 13` `Audio Station` 起播时钟与暂停闭环（`fbdc5c17…`）**：《半岛铁盒》（`周杰伦 · 八度空间`）经 `element/click` 起播后，`r23_audio_clock_ipad_media/01_ip_as_t5s.png` 显示 **`00:04 / 05:17`**，`t=12s` 推进至 **`00:12 / 05:17`**，点击 `暂停` 后 `03_ip_as_paused.png` 保持 **`00:12 / 05:17`** 零偷跑（**UI / 封面 / 时钟 / 暂停 = `P`，实声 `AUD = U`**）；双端进程已停止。 [第二十三轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#21-第二十三轮iphone-13-audio-station-起播时钟与暂停真机闭环2026-12-20-16551656)
+
+2026-12-20 **第二十二轮 `iPad A16` `我的 FTP` 实播与 `Audio Station` 最近播放 UI（双端 `fbdc5c17…`）**：① **iPad A16 `我的 FTP`《玻璃樽》(1999)** `LIB / ST = P`、`FF = PART`（`r22_audio_and_ipad_libs/pd_ftp_03_t6s.png` 黑场过渡 → `pd_ftp_04_t16s.png` 金色麦浪清晰出画、零转圈无白条，实声 `AUD = U`）；② **iPhone 13 `Audio Station`「最近播放」** 正常展示 3 首（`半岛铁盒`/`暗号`/`爱的飞行日记`），`tap_node` 未触发起播（时钟待用 `element/click` 复测）；双端进程已停止。 [第二十二轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#20-第二十二轮ipad-a16-我的-ftp-实播通过与-audio-station最近播放-ui-核验2026-12-20-16501652)
+
+2026-12-20 **第二十一轮跨端补测（双端 `fbdc5c17…`）**：① **iPhone 13 `浏览文件 DS918+`（`dsmFile`）** 正常打开根目录（`r21_dsm_audio_ipad/01_ip_dsm_root.png`，`LIB = P`，避开 `interesting`/`downloads`）；② **iPhone 13 `Audio Station`** 首页正常加载（`专辑 29`、`歌曲 200+`、`歌手 10`、`歌单 10`，`02_ip_audio_station_home.png`，实声 `AUD = U`）；③ **iPad A16 `我的 SMB`《百变星君》(1995)** 海报墙正常、`t=6s / t=16s` 清晰推进零转圈无白条（`03b/03d/03e_*.png`，**`LIB / FF / ST = P`**）。双端测试进程已停止。 [第二十一轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#19-第二十一轮跨端补测iphone-13-dsmfile--audio-station--ipad-a16-我的-smb-实播2026-12-20-16431645)
+
+2026-12-20 **第二十轮 iPhone 13 真实 `4G` 弱蜂窝（3/4 格，RSRP/RSRQ/SINR 未知）全功能矩阵闭环（`fbdc5c17…`）**：**《指环王1》（`128.8 GB` 4K MKV）** 实测 `restart`（自动切 **`自动 · 转码`**）、`±15s`（`fwd15 6.14s→00:26` / `back15 5.30s→00:19`）、**清晰度切换 `Q = P`**（`自动 · 转码 → 720p 8M`，`t=4s` 胶囊 → `t=12s` `720p · 转码`）、音轨切换 `3.07s`、关字幕 `3.52s`、**45s 长暂停 `PA = P`**（`00:54→00:54→01:02`）、**蜂窝 PiP `PP = P`（画面）**（`r20_cellular_full_matrix/lotr1_07_pip_t3s/t8s.png` 连续推进）；**《变形金刚》(2007，TS)** 实测 **`V-AP-05 = P`**（`done_id_count=1`、`closed=True`、`1.7 MB/s`）。**收尾恢复**：`finally` 停止 Nastart 并双确认恢复 **`CU_2Cmr`** 与状态栏 **Wi-Fi 图标**（`99_wifi_restored_final.png`，`16:34`）。实声 `AUD` 与 `iPhone 18` 外地蜂窝仍记 `U`。 [第二十轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#18-第二十轮iphone-13-真实-4g-弱蜂窝全功能矩阵闭环2026-12-20-16301634)
+
+2026-12-20 **第十九轮 iPhone 13 真实 `4G` 蜂窝（用户报告弱蜂窝，3/4 格，RSRP/RSRQ/SINR 未知）大文件实测（`fbdc5c17…`）**：① **《指环王1》（`128.8 GB` 4K MKV）** 自动切入 **`自动 · 转码`**（状态栏 `蜂窝`），`t=6.51s` 缓冲 → `t=15.45s` 清晰无转圈；② **《碟中谍3》（`43.34 GB` 1080p MKV）** `自动 · 直连`，`t=7.16s` `00:33` → `t=16.05s` 清晰无转圈；③ **《变形金刚》(2007)（`28.25 GB` 1080p TS）** `t=6.50s` `00:33` → `t=15.74s` 清晰无转圈，`fwd15` 推进至 `01:03`；三片全程无 Home Indicator 遮挡。④ **收尾恢复**：`finally` 停止 Nastart 并自动恢复原生 **`CU_2Cmr`**，`r19_cellular_v2/99b_wifi_icon_confirm.png`（`16:28`）已双确认打勾与状态栏 **Wi-Fi 图标**。实声 `AUD` 与 `iPhone 18` 外地蜂窝仍记 `U`。 [第十九轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#17-第十九轮iphone-13-真实蜂窝网络4g--用户报告弱蜂窝大文件实测与-wi-fi-恢复核验2026-12-20-16241628)
+
+2026-12-20 **第十八轮非 Jellyfin `media` 与 `我的 FTP` 真机全链路实播闭环（iPhone 13 · `fbdc5c17…`）**：同片《玻璃樽》(1999)（`HEVC 1080p / AC3 5.1 / MKV / 6.26 GB`）：① **`media`（`2,292` 视频）** `LIB / FF / SK / EX = P`（`t=6s` 清晰出画 `splendid film`，`前进 15 秒` → `00:35` / `4.0 MB/s`）；② **`我的 FTP`（`2,304` 视频）** `LIB / SK / EX = P`、`FF = PART`（`t=6s` 黑场片头，`前进 15 秒` → `00:36` / `5.8 MB/s`）。两端 Home Indicator 均正常降亮、实声 `AUD = U`。 [第十八轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#16-第十八轮非-jellyfin-media-与-我的-ftp-真机全链路实播闭环2026-12-20-16141615)
+
+2026-12-20 **第十七轮非 Jellyfin `我的 SMB` 真机全链路实播通过（iPhone 13 · `fbdc5c17…`）**：《百变星君》(1995)（`HEVC 1080p / AC3 5.1 / MKV / 5.63 GB`）实测 **`LIB / FF / ST / SK / EX = P`**（`r17_smb_media_ftp/smb_02–04_*.png`）：`t=5s` 即出画（`03:24`，`4.0 MB/s`）、`t=16s` 流畅无转圈无白条、`前进 15 秒` 准确跳帧至 `03:58`（`6.0 MB/s`）并正常退出（实声 `AUD = U`）；`media` 与 `我的 FTP` 实播待下轮补测。 [第十七轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#15-第十七轮非-jellyfin-我的-smb-真机全链路实播闭环2026-12-20-16101611)
+
+2026-12-20 **第十四、十五轮非 Jellyfin 媒体库盘点与字幕关闭切换（iPhone 13 · `fbdc5c17…`）**：① **《指环王1》关闭字幕切换** `ok=True / 2.71s`（`r14_gaps_and_sources/02b_lotr1_sub_off.png` 橙色勾已移至 `关闭字幕`，重开未命中记 `PART`）。② **「存储与媒体」实盘盘点**：`浏览文件 DS918+`、`Audio Station`、`我的 FTP`（`2,304` 视频）、**`我的 SMB`（`2,410` 视频，海报墙实屏 `smb_01_home.png` 正常）**、**`media`（`2,292` 视频，海报墙实屏 `media_01_home.png` 正常）**；严格避开 `interesting`/`downloads`，FTP 点击与 SMB 起播待下轮补测。 [第十四/十五轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#14-第十四十五轮远程盘点非-jellyfin-媒体库与指环王1关闭字幕切换2026-12-20-16051608)
+
+2026-12-20 **第十三轮《指环王1》画中画（PiP）真机闭环（双端 `fbdc5c17…`）**：iPhone 13 点击 `画中画`（`ok=True`）后实屏弹出系统圆角悬浮 PiP 窗，连续三帧（`r13_pip_and_cleanup/01–03_*.png`）画面推进且 **PGSSUB 字幕清晰可见**（`人们心中产生无言的恐惧` → `它即将再度现身`），**`PP = P`（画面/字幕通过，声音 `AUD = U`）**。同时 `04_pd_cleanup.png` 证实 iPad A16《碟中谍5》连续播放超 **7 分钟**（`15:52:41–16:00`）仍清晰零转圈。收尾已停止双端串流进程，保留全部数据。剩余现场项：蜂窝/弱蜂窝对比与实声 `AUD`。 [第十三轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#13-第十三轮指环王1画中画pip真机闭环与双端收尾2026-12-20-15591600)
+
+2026-12-20 **第十二轮双机同秒并发实播闭环（双端 `fbdc5c17…`，`183.9 GB` HDR MKV）**：重拉 iPhone 13 WDA session（`82607809-…`），采集 `15:57:41 / 15:57:54 / 15:58:07` 三组同秒对照图（`r12_both_playing/both_{1,2,3}_{iphone13,ipad}.png`）。**iPad A16《碟中谍5》（`55.09 GB`）**全程 5+ 分钟（`15:52:41–15:58:07`）清晰推进、**零转圈**；**iPhone 13《指环王1》（`128.8 GB` 4K）**在 Pair 2 出现一次 `4.4 MB/s` 短时缓冲转圈并于 Pair 3 自动恢复清晰无白条，双端均无踢线/崩溃（**并发播放 = `P` 附 4K 缓冲观察**）。剩余现场项：蜂窝/弱蜂窝对比、PiP 系统浮窗、实声 `AUD`。 [第十二轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#12-第十二轮双机同秒并发实播闭环iphone-13指环王1--ipad-a16碟中谍52026-12-20-15561558)
+
+2026-12-20 **第十一轮 iPad A16《碟中谍5》实播通过与双机并发采样（双端 `fbdc5c17…`）**：**iPad A16《碟中谍5：神秘国度》**（`55.09 GB / 1080p HEVC HDR / TrueHD 7.1 / MKV`）从断点 `00:59:00` 起播后 `t=6.4s / 16.4s / 28.4s` 连续三帧清晰推进、双语特效 PGSSUB 完整无遮挡、零转圈缓冲（**`FF/ST/SUB = P`**）；**iPhone 13《指环王1》** 在 `15:51:44` 起播后 `t=6s` 见 `4.2 MB/s` 转圈、`t=18s` 清晰无转圈。因 iPad 采样窗内 iPhone 13 WDA session 返回 `404 invalid session id` 未落同秒对照图，双机并发诚实记 `PART/TOOL`。 [第十一轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#11-第十一轮-ipad-a16碟中谍5实播与双机并发采样2026-12-20-15511553)
+
+2026-12-20 **第十轮《指环王1》真机闭环多项核心能力（双端 `fbdc5c17…`）**：iPhone 13 实证 **断点续播首帧** `t=3.95s` 精确恢复至 `00:05`；**反复音轨切换 `AT = P`**（菜单打开 `2.51s`，`轨 1→2` `3.11s`、`轨 2→1` `2.76s`，均 `ok=True`）；**字幕菜单** `2.63s`；**45 秒长时间暂停与恢复续播 `PA = P`**（`00:07 → 静置 45s 仍 00:07 → 恢复 6s 精确推进至 00:13`）。iPad A16 在 `fbdc5c17…` 实屏确认流光启动台与原生 Jellyfin 在线（见 `碟中谍5/6`、`变形金刚`），双机并发起播、蜂窝/弱蜂窝、PiP 系统浮窗与实声 `AUD` 仍记 `U`。 [第十轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#10-第十轮指环王1断点续播反复音轨切换45-秒长暂停与-ipad-a16-实屏就绪2026-12-20-15441547)
+
+2026-12-20 **第九轮修复与《指环王1》真机闭环（双端 `fbdc5c17…`，`CODESIGN_STRICT_OK`）**：`GreenfieldPlaybackHostingController` 补充 `childForHomeIndicatorAutoHidden = nil` 与 `viewDidAppear` 触发 `setNeedsUpdateOfHomeIndicatorAutoHidden()`。iPhone 13 实屏 `r9_lotr1_pass/02a_lotr1_playing_t6s.png` 与 `02b_lotr1_playing_t12s.png`（含 `1.5 MB/s` 缓冲转圈帧）确认**底部白色 Home Indicator 完全自动隐藏，PGSSUB 双行字幕 100% 无遮挡（`P`）**。退出回详情页状态栏纯白、无白条压字，`< 搜索 Jellyfin` 仍为暖棕主题色（`PART`）。 [第九轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#9-第九轮横屏-pgssub-字幕-home-indicator-自动隐藏修复与指环王1实屏闭环2026-12-20-15411543)
+
+2026-12-20 **第八轮三大指定系列真机实测（iPhone 13 · `f7f27452…`，家庭 Wi-Fi）**：① **《指环王1：护戒使者》**（`4K HEVC HDR / 128.8 GB / MKV`）：`restart` `t=3.69s` → `00:01`（`自动 · 直连`），`±15s` `ok=True`（`00:21 → 00:06`），`Q` `1080p 12 Mbps` 弹出 **`正在切换到 1080p (12 Mbps)...`**（`3.6 MB/s`，`t=12.54s` 黑场过渡帧，记 `PART`）；**新发现 PGSSUB 双行字幕第二行被白色 Home Indicator 横穿遮挡**（`r8_three_series/01_lotr1/02_ff_t3s.png`）。② **《碟中谍3》**（`1080p HEVC HDR / 43.34 GB / MKV`）：`restart` `t=3.79s/7.58s` → `00:00/00:03`（`6.1 MB/s`），`±15s` `ok=True`（`00:25 → 00:10`），`Q` `720p 8 Mbps` 弹出切换胶囊（`5.5 MB/s`，`PART`）。③ **《变形金刚》(2007)**（`1080p H.264 / 28.25 GB / TS`）：`restart` `t=3.94s/7.66s` → `00:00/00:03`，`±15s` `ok=True`（`00:25 → 00:13`），**`playback.airplay.done` 唯一 ID 真机通过（`done_id_count=1`、`closed=True`，`4.1 MB/s`，`V-AP-05 = P`）**。④ 蜂窝/弱蜂窝、双机并发、40s 长暂停、反复音字幕切换耗时、PiP 系统浮窗与实声 `AUD` 如实保留 `U`。 [第八轮完整记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#8-第八轮三大指定系列真机全功能实测指环王1碟中谍3变形金刚2026-12-20-15341537)
+
+2026-12-20 **第七轮真机签装与复核（双端 `f7f27452…`，`CODESIGN_STRICT_OK`）**：iPad A16 保数据覆装（`seq: 2112` / PID `8637`，`xml=137KB`），iPhone 13 保数据覆装（PID `60587`）。《杀死比尔》退出回详情页实屏（`r7_final_pass/04_kb_detail_after_exit.png`，断点 `00:37:36 → 00:37:47`）：状态栏纯白、底部白条压 `简介` 已消除；`< Jellyfin` 从系统蓝改善为暖棕主题色（未维持纯白，记 `PART`）。本轮采样窗内 `playback.airplay` 处禁用暗态，`playback.airplay.done` 实弹窗保持 `U`。 [第七轮记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#7-第七轮新包签装双端与退出外观修复实屏复核2026-12-20-15251533)
+
+2026-12-20 **第六轮真机验证（iPhone 13 · 构建 `031fdb0a…`）**：① **清晰度切换 `Q = P` 首次端到端闭环**（《杀死比尔》`TS / 31.61 GB`，`自动 · 转码` 点选 `720p (8 Mbps)` → `t=4.9s/7.78s` 实屏居中 `正在切换到 720p (8 Mbps)...` 胶囊 → `t=12.28s` 胶囊消失且徽章更新为 **`720p`** / `accessibilityValue="720p · 转码"`）。② **三系列片源锁定**：`碟中谍` 7 部（1–7）、`变形金刚` 3 部（1–3）、`指环王` 1 部（`指环王1`）。③ **《杀死比尔》其余子项**：`V-AP-05 = P`、`EX = P`（断点 `00:32:08 → 00:37:36`）、`AT/SUB = PART`（3 条音轨与字幕导入禁用提示实屏核验）、`FF/SK = PART`、`PP = U`（未见系统浮窗）。④ **退出后 UI 回归发现**：横屏全屏播放器关闭返回详情页后，左上 `< 搜索 Jellyfin` 退回系统蓝色、底部白条再次横压 `简介`（待查 `fullScreenCover` 退出时 appearance 重入）。⑤ iPad A16 初检在线（`xml=137KB`），复检休眠 `xml=0B`（`TOOL`）；双机并发、蜂窝/弱蜂窝、长暂停、实声 `AUD` 仍记 `U`。 [第六轮完整记录](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md#6-第六轮清晰度全链路闭环音轨字幕airplay退出与三系列锁定2026-12-20-15111518)
+
+2026-12-20 **双端三轮真机抽测（iPhone 13 `IP-J` + iPad A16 `P11-J`，同源 Debug `5b801398…`）**。① **iPhone 13 S19**（`128.8 GB` MKV / 4K HEVC HDR，`https://lagransun.cn:8097`）：`LIB/FF/PA/SK/EX` 通过（断点 `00:52:13 → 00:13:19`），`V-AP-05` MKV 提示准确；`t=10s` 转圈缓冲（`1.7 MB/s`），`t=30s` 恢复，`SUB=PART`、`AUD=U`。② **iPhone 13 S03**（`43.34 GB` MKV / 1080p HEVC HDR）：`LIB/EX` 通过（`00:22:06 → 00:24:47`），`23:58` 缓冲（`1.0 MB/s`），双语 PGSSUB 清晰，`PA/SK` 缓冲窗点击未响应待复测。③ **iPhone 13 《变形金刚》(2007)**（`28.25 GB` TS / 1080p H.264 / TRUEHD 5.1 非 ISO）：`LIB/PA/SK/EX` 通过（`00:34 → 00:49 → 00:34`，第三轮清理目视确认断点 `00:00:34 / 02:23:27`），`FF/ST=PART`（`t=3s` 缓冲 `2.0 MB/s`，`t=10s/30s` 清晰出画），`V-AP-05` TS 文案准确。④ **iPhone 13 S02《杀死比尔》**（`31.61 GB` TS / 1080p H.264 / **LPCM 5.1**）：`LIB/PA/SK/EX` 通过（`31:49 → 32:04 → 31:49`，断点 `00:28:16 → 00:31:49 / 01:50:43`），`FF/ST=PART`（`t=3s` 起播缓冲 `— KB/s`，`t=10s` `8.8 MB/s` 出画，`t=30s` 流畅），`SUB=PART`（PGSSUB 清晰，片源自带繁简混排），`V-AP-05` 通过，`AUD=U`。⑤ **iPad A16 S19（`P11-J`，LAN `http://192.168.1.64:8096`）**：跨端同步 `00:13:19`（字幕 `关闭字幕`），`t=5s` 达 `30.8 MB/s` 且跨 13:23–13:26 连续清晰出画无转圈；竖屏窗口下 `playback.controls.toggle` 经 WDA 点击仍隐藏，`PA/SK/EX/AUD=U`。⑥ **新增发现**：多部详情页存在顶部状态栏黑字/图标低对比度与底部白 Home Indicator 横压 `简介` 正文现象；`繁花` 详情页显示 `分集 0`；`非诚勿扰` 误匹配为剧集 `Ipartment S4E8`；S01/S08/S11/S18/`无间道`/`奥本海默`/`天空之城`/`好东西`/`爱情神话`/`白日焰火`/`白夜追凶` 均无匹配已跳过。⑦ AirPlay 音频切换与实声仍待用户回到真机现场。 [本轮交接](../archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md)
+
 2026-12-14 **iPad 播放附属面板排版子项**。签名 Debug `150ac863…` 的 Jellyfin 实片确认 820 pt 竖屏、辅助字号 10 下定时五项可读，顶栏按钮互相分离，选中状态可回读。另一回执用实际剧集验证片头／片尾编辑末行与保存值。两份证据归属排版与回程子项，播放矩阵的原格式与路线判定沿用。 [定时与顶栏回执](../archive/handoffs/2026-12/MUSE-2026-12-14-IPAD-820PT-SIZE10-PLAYER-SETTINGS-DEVICE.md) · [剧集编辑回执](../archive/handoffs/2026-12/MUSE-2026-12-14-IPAD-SIZE10-EPISODE-MARKERS-DEVICE.md)
 
 2026-12-14 **播放器附属面板离线回归**。共享视频播放器用合成时钟与字幕、画质和章节数据检查可滚动范围、选中状态与关闭返回。Apple TV 用软件遥控检查面板关闭和回焦。真实解码、画中画、HDMI、音频路由与字幕合成的验收继续采用相应片源与现场窗口。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-14-STACKED-OFFLINE-CLOSEOUT.md)
@@ -189,6 +288,8 @@
 2026-11-29 增加迷你播放器真机覆盖。用短 MP3/FLAC 检查迷你态自然切歌、手动切歌、无封面回落、展开与锁屏，再以文件视频、混合队列和健康 Jellyfin 剧集检查互斥。iPhone 13 与 iPad 待签名覆盖。 [本批回执](../archive/handoffs/2026-11/CODEX-2026-11-29-PLAYER-BASICS-PIECE-03-MINI-PLAYER.md)
 
 2026-11-29 Jellyfin F1 的两个样本在同一服务网页和 NAS 原文件探测中复现容器错误。保留两轮 iPhone 13 失败记录，待健康片源重新具备后核原两集出画和换集。 [本批取证](../archive/handoffs/2026-11/CODEX-2026-11-29-JELLYFIN-ANSWER-ME-1988-F1.md)
+
+2026-12-17 **队列编辑删除增量**。编辑减号和左滑删除共用原队列模型。iPhone 13 与 iPad 音频离线验证了非当前项删除、暂停进度保持和唯一项删除，当前项推进由会话单测覆盖。真机删除待 Muse 复验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-NAVIDROME-ENDPOINT-AND-QUEUE-DELETE.md)
 
 2026-11-28 循环、随机和队列管理待以签名包在 iPhone 13 与 iPad 验收。按 VLC 短音频、KSPlayer 与 AVPlayer 短视频、单文件及 Jellyfin 对照记录；保留第 1 件的 KSPlayer 卡住和 Jellyfin 播放准备失败。 [第 2 件操作表](../archive/handoffs/2026-11/CODEX-2026-11-28-PLAYER-BASICS-PIECE-02-LOOP-SHUFFLE-QUEUE.md)
 
@@ -689,6 +790,10 @@ TV边界补充（2026-10-19）：[照片/现场复核](../archive/handoffs/2026-
 
 ## 当前执行版：2026-10-22
 
+2026-12-18 S19 / Jellyfin / iPhone 13 家庭 Wi-Fi 现装包故障窗待复验。首播实际公网 HTTPS/h2 原画并自动切 LAN HLS。同进程同 LAN 原画窗口重播首个 Range 约 24.8 秒无响应。向后 seek 实屏成立，向前 seek 的目标实屏采集被中断。家中蜂窝和外地蜂窝均无本轮样本，沿用既有格状态。 [现装包证据](../archive/handoffs/2026-12/CODEX-2026-12-18-IPHONE13-JELLYFIN-FIRST-PLAY-REOPEN-SEEK.md)
+
+2026-12-18 晚窗在 `19d2a582…` 上补证同片同进程公网 h2 原画正常首播、重播和前跳实屏。头段首正文改善，尾端与回读变慢。前跳 12.59 秒采到目标画面。早窗 LAN 无响应和 iPhone 18 外地蜂窝继续分开记录。 [配对回执](../archive/handoffs/2026-12/CODEX-2026-12-18-IPHONE13-JELLYFIN-PAIRED-RECHECK.md) · [时序复盘](../archive/handoffs/2026-12/CODEX-2026-12-18-JELLYFIN-RANGE-AND-NAVIGATION-FOLLOWUP.md)
+
 18时协议补证：只读真实源的PGS7/Off首片控制不依赖seek手势，HTTP/1.1 open→头包含建连，不与URLSession requestMs混算；Mac IPv6失败回退已单独举证。14协议首片没有新增真机FF/SK/SUB/AUD/帧时间P，ASS5/6及用户报告弱蜂窝仍待实际覆盖。
 
 本节更新**怎样选样本、比较网络、测量等待及结束一批回归**，不重置后文历史状态、不新增产品需求编号。正式范围仍为 19 部电影 × iPhone/iPad × 设备文件/Jellyfin 的 76 个基础单元；iPhone 13 与 iPhone 18 的结果必须另列，网络/构建/缓存/实际路线也另列，不能把“76”当全部设备及网络组合数。
@@ -1017,3 +1122,14 @@ S01 的历史结果和证据仍以结果表为准。目前不能把 S01 四个�
 
 每个样本复用核心 LIB/FF/ST/PA/SK/AT/SU/Q/PP/EX/MEM，并增加方向进退、双击行为、字幕尺寸/位置/透明背景。大文件增加至少跨多个传输窗口的连续播放；不得把下载/探测成功记作实播通过。
 当前手机 iPhone 13 / iOS 16.3.1，iPad 与外网仍未验证；不下载新的影视内容，不修改 NAS 文件。
+
+### 2026-12-20 第四～五轮补充：《辅佐官》S2E6 实播、详情页 UI 复核与清晰度修复验证
+
+- 设备与入口：iPhone 13（iOS 16.3.1，UDID `00008110-001E543122E0401E`）/ `IP-J`（Jellyfin 公网 `https://lagransun.cn:8097`）。
+- 样本：《辅佐官：改变世界的人们》S2E6《迷宫》（`1080p · H.264`、`E-AC3 · 2.0`、`MKV`、`1.17 GB`、`1:05:14`）。
+- 第四轮结果：`LIB=P`、`FF=P`（`t=3s` `00:02` `3.3 MB/s`）、`ST=PART`（`t=10s/25s` 连续无转圈）、`PA=PART`（`00:32` `0 KB/s`）、`V-AP-05=P`、`Q=F`（档位硬编码高于原画码率 + 切换无状态反馈）、`SK/EX/SUB/AUD=U`。
+- 第五轮详情页 UI 复核（构建 SHA-256 `21938df301377259ec30a3bdff43b85acccf65baf56f96e77d80a7d2212fa02e`）：`MediaDetailPresentation.swift` 的 `mediaCinemaDetailChrome()` 已在《辅佐官》剧集/S2E6 单集与《杀死比尔》电影详情页实屏通过——顶部状态栏与白色返回按钮在深/亮海报上均高对比，底部 Home Indicator 未压住正文（证据 `/tmp/nastart-matrix-20261220/r5_verify/`）。
+- 第五轮清晰度修复验证（构建 SHA-256 `031fdb0ac715b54de1c416ab17b71bd7c38f5d70a834fbca5cd5534fa4733d3c`）：
+  - `LaunchpadView.swift` 已按片源分辨率与码率过滤档位、替换静态 `4k.tv` 为动态文本胶囊徽章、增加 `当前：<档位> · <直连/转码>` 状态行及 `playback.quality.banner` 切换提示。
+  - 真机实测 **`Q=PART`**：《迷宫》（`1080p · 2.4 Mbps`）仅显示 `自动` / `原画 (1080p · 2.4 Mbps)` / `480p (2 Mbps)` 且标示 `自动 · 直连`；《杀死比尔》（`1080p · 38 Mbps`）去除 `4K 30 Mbps` 并标示 `自动 · 转码`。切档瞬间 Banner 提示与切后徽章更新因弹窗折叠未命中点击，待滚动弹窗补测。
+- 证据：`/tmp/nastart-matrix-20261220/r4_tv08_ep/`、`/tmp/nastart-matrix-20261220/r4_tv08_quality_v3/`、`/tmp/nastart-matrix-20261220/r4_tv08_quality_v4/`、`/tmp/nastart-matrix-20261220/r5_verify/`、`/tmp/nastart-matrix-20261220/r5_quality_fix/`；详述见 `docs/archive/handoffs/2026-12/GEMINI-2026-12-20-REAL-DEVICE-VIDEO-MATRIX-RUN.md` 2.7 及第 5 节。

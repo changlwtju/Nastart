@@ -24,13 +24,21 @@ import SwiftUI
     @StateObject private var owner = NetworkPlaybackOwner()
     @State private var source: NetworkMediaPlaybackSource?
     @State private var error: String?
+    @State private var retry = 0
+    @State private var allowsRetry = false
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let source { destination(source, close) }
             else {
                 VStack(spacing: 24) {
-                    if let error { Text(error).multilineTextAlignment(.center) }
+                    if let error {
+                        Text(error).multilineTextAlignment(.center)
+                        if allowsRetry {
+                            Button("重试") { retry += 1 }
+                                .accessibilityIdentifier("network.player.retry")
+                        }
+                    }
                     else { ProgressView("正在准备播放") }
                     Button(error == nil ? "取消" : "返回") { close() }
                         .buttonStyle(.borderedProminent)
@@ -39,7 +47,9 @@ import SwiftUI
                 }.padding(40).foregroundStyle(.white)
             }
         }.preferredColorScheme(.dark)
-            .task {
+            .task(id: retry) {
+                error = nil
+                allowsRetry = false
                 do {
                     guard let prepared = try await owner.preparation.prepare(operation: { checkCurrent in
                         guard let library = try await store.libraries().first(where: { $0.id == libraryID }) else {
@@ -59,6 +69,9 @@ import SwiftUI
                             let credential = try NetworkCredentialVault.load(library)
                             reader = try networkMediaReader(library: library, file: expected, credential: credential)
                             if let ftp = reader as? FTPMediaResource { try await ftp.prepareForPlayback() }
+                            if let dav = reader as? WebDAVMediaByteReader {
+                                try await dav.prepareForPlayback()
+                            }
                         }
                         try checkCurrent()
                         #if os(iOS)
@@ -85,7 +98,12 @@ import SwiftUI
                     ready.startsFromBeginning = fromBeginning
                     source = ready
                 } catch {
-                    if let error = error as? NetworkMediaPlaybackError { self.error = error.errorDescription }
+                    guard !Task.isCancelled, !(error is CancellationError) else { return }
+                    if let failure = error as? WebDAVPlaybackFailure {
+                        self.error = failure.errorDescription
+                        allowsRetry = true
+                    }
+                    else if let error = error as? NetworkMediaPlaybackError { self.error = error.errorDescription }
                     else if let error = error as? FTPReadError { self.error = error.errorDescription }
                     else if let error = error as? SMBReadError { self.error = error.errorDescription }
                     else if let error = error as? SFTPError { self.error = error.errorDescription }

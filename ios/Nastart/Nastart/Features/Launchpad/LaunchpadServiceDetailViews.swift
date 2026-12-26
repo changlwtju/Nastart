@@ -18,18 +18,24 @@ struct LaunchpadServiceManagementView: View {
             let otherHidden = hiddenServices.filter {
                 !LaunchpadDefaultVisibilityPolicy.isManuallyHidden($0, overrides: dataStore.serviceVisibilityOverrides)
             }
+            let visibleServices = filteredServices.filter(dataStore.isServiceVisibleOnLaunchpad)
+            let hasManuallyHidden = !manuallyHidden.isEmpty
+            let hasVisible = !visibleServices.isEmpty
             serviceSection(
                 titleKey: "launchpad.services.manually_hidden",
                 services: manuallyHidden,
-                marksManuallyHidden: true
+                marksManuallyHidden: true,
+                isFirstSection: true
             )
             serviceSection(
                 titleKey: "launchpad.services.visible",
-                services: filteredServices.filter(dataStore.isServiceVisibleOnLaunchpad)
+                services: visibleServices,
+                isFirstSection: !hasManuallyHidden
             )
             serviceSection(
                 titleKey: "launchpad.services.hidden",
-                services: otherHidden
+                services: otherHidden,
+                isFirstSection: !hasManuallyHidden && !hasVisible
             )
 
             Section {
@@ -64,7 +70,8 @@ struct LaunchpadServiceManagementView: View {
     private func serviceSection(
         titleKey: LocalizedStringKey,
         services: [LaunchpadService],
-        marksManuallyHidden: Bool = false
+        marksManuallyHidden: Bool = false,
+        isFirstSection: Bool = false
     ) -> some View {
         if !services.isEmpty {
             Section {
@@ -94,7 +101,7 @@ struct LaunchpadServiceManagementView: View {
                     }
                 }
             } header: {
-                Text(titleKey)
+                NastartSectionHeader40(title: titleKey, isFirstSection: isFirstSection)
             }.nastartListSection()
         }
     }
@@ -160,19 +167,13 @@ struct LaunchpadSearchView: View {
                         }
                     }
                 } header: {
-                    Text("search.services")
+                    NastartSectionHeader40(title: "search.services")
                 }.nastartListSection()
             }
             .nastartInlineStackedPageList()
             .navigationTitle("search.title")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    MediaNavigationActionButton(Text("action.cancel")) {
-                        dismiss()
-                    }
-                }
-            }
+            .nastartModalClose("action.cancel", identifier: "launchpad.search.cancel") { dismiss() }
         }
     }
 }
@@ -185,9 +186,9 @@ private struct ServiceSearchRow: View {
             ServiceIconView(service: service, size: 36)
             VStack(alignment: .leading, spacing: 3) {
                 Text(service.name)
-                    .font(.body.weight(.medium))
+                    .nastartTextRole(.rowTitle, weight: .medium)
                 Text(LocalizedStringKey(service.subtitle))
-                    .font(.caption)
+                    .nastartTextRole(.helperStatus)
                     .foregroundStyle(DeviceInformationStyle.note)
             }
         }
@@ -219,11 +220,11 @@ struct ServiceDetailView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 8) {
                                 Text(service.name)
-                                    .font(.title2.weight(.bold))
+                                    .nastartTextRole(.rowTitle)
                                 StatusDot(status: dataStore.displayedStatus(for: service))
                             }
                             Text(LocalizedStringKey(serviceDescriptionKey))
-                                .font(.subheadline)
+                                .nastartTextRole(.helperStatus)
                                 .foregroundStyle(DeviceInformationStyle.note)
                         }
                     }
@@ -241,7 +242,7 @@ struct ServiceDetailView: View {
                     NavigationLink {
                         DeviceStatusView(device: dataStore.device)
                     } label: {
-                        Label("service.action.device_control", systemImage: "server.rack")
+                        NastartIconRowLabel("service.action.device_control", symbol: "server.rack")
                     }
                 }
 
@@ -255,37 +256,30 @@ struct ServiceDetailView: View {
                             )
                             systemBrowserPresentation = SystemBrowserPresentation(url: endpoint)
                         } label: {
-                            Label {
-                                Text(LocalizedStringKey(service.isDeveloperConsole ? "service.action.open_console" : "service.action.open_web"))
-                            } icon: {
-                                Image(systemName: service.isDeveloperConsole ? "terminal" : "safari")
-                            }
+                            NastartIconRowLabel(
+                                LocalizedStringKey(service.isDeveloperConsole ? "service.action.open_console" : "service.action.open_web"),
+                                symbol: service.isDeveloperConsole ? "terminal" : "safari"
+                            )
                         }
                     } else {
                         Button {
                             recordServiceRouteRequest(action: "web", endpoint: endpoint, engine: "WKWebView")
                             webBrowserPresentation = SystemBrowserPresentation(url: endpoint)
                         } label: {
-                            Label {
-                                Text(LocalizedStringKey(service.isDeveloperConsole ? "service.action.open_console" : "service.action.open_web"))
-                            } icon: {
-                                Image(systemName: service.isDeveloperConsole ? "terminal" : "safari")
-                            }
+                            NastartIconRowLabel(
+                                LocalizedStringKey(service.isDeveloperConsole ? "service.action.open_console" : "service.action.open_web"),
+                                symbol: service.isDeveloperConsole ? "terminal" : "safari"
+                            )
                         }
                     }
                 } else {
-                    Label {
-                        Text("service.action.open_unavailable")
-                    } icon: {
-                        Image(systemName: "link.badge.plus")
-                    }
-                    .foregroundStyle(.secondary)
+                    NastartIconRowLabel("service.action.open_unavailable", symbol: "link.badge.plus", color: DeviceInformationStyle.note)
                 }
 
                 Button {
                     openExternal(.safari)
                 } label: {
-                    Label("service.action.open_service_external", systemImage: "arrow.up.forward.app")
+                    NastartIconRowLabel("service.action.open_service_external", symbol: "arrow.up.forward.app")
                 }
 
                 if service.isMedia || service.isEmby || service.isAudioStation || service.isSubsonic || service.isPlex {
@@ -296,28 +290,37 @@ struct ServiceDetailView: View {
                             }
                         )
                     } label: {
-                        Label("player.open_stream", systemImage: "play.rectangle")
+                        NastartIconRowLabel("player.open_stream", symbol: "play.rectangle")
                     }
 
                     Button {
+                        let libraryEndpoint = service.isSubsonic
+                            ? SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                                for: service, session: connectionStore.dsmSession,
+                                agentConnection: connectionStore.agentConnection
+                            )
+                            : effectiveEndpoint
                         recordServiceRouteRequest(
                             action: "mediaLibrary",
-                            endpoint: effectiveEndpoint,
+                            endpoint: libraryEndpoint,
                             engine: service.isJellyfin ? "JellyfinLibraryView" : (service.isSubsonic ? "NavidromeLibraryView" : (service.isPlex ? "PlexLibraryView" : "MediaLibraryView"))
                         )
                         mediaLibraryRouter.open(service)
                     } label: {
-                        Label("service.action.media_library", systemImage: service.isSubsonic ? "music.note.list" : (service.isPlex ? "play.circle" : "play.rectangle"))
+                        NastartIconRowLabel(
+                            "service.action.media_library",
+                            symbol: service.isSubsonic ? "music.note.list" : (service.isPlex ? "play.circle" : "play.rectangle")
+                        )
                     }
                 }
             } header: {
-                Text("service.detail.actions")
+                NastartSectionHeader40(title: "service.detail.actions")
             }.nastartListSection()
 
             Section {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("service.detail.endpoint")
-                        .font(.caption)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                     Text(effectiveEndpoint?.absoluteString
                         ?? NSLocalizedString("service.detail.endpoint_unavailable", comment: ""))
@@ -326,7 +329,7 @@ struct ServiceDetailView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: AppTheme.twoLineRowContentMinHeight, alignment: .leading)
                 NastartIconValueRow("service.detail.status", symbol: "circle.dashed.inset.filled") {
                     Text(LocalizedStringKey(dataStore.displayedStatusTitleKey(for: service)))
                 }
@@ -337,6 +340,11 @@ struct ServiceDetailView: View {
                     }
                 }
                 if let health = dataStore.healthSnapshot(for: service) {
+                    if health.certificateUntrusted {
+                        Label("service.detail.certificate_untrusted", systemImage: "lock.trianglebadge.exclamationmark")
+                            .nastartTextRole(.helperStatus)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
                     if let latency = health.latencyMilliseconds {
                         NastartIconValueRow("service.detail.latency", symbol: "speedometer") {
                             Text("\(latency) ms")
@@ -347,12 +355,14 @@ struct ServiceDetailView: View {
                     }
                 }
                 if service.usesLANOnlyEndpoint(for: connectionStore.dsmSession?.baseURL) {
-                    HStack(spacing: 12) {
-                        NastartRowIcon(symbol: "house.and.flag", color: .secondary)
+                    HStack(spacing: AppTheme.informationRowGap) {
+                        NastartRowIcon(symbol: "house.and.flag", color: DeviceInformationStyle.note)
                         Text("service.endpoint.lan_only")
-                            .font(.subheadline)
+                            .nastartTextRole(.helperStatus)
                             .foregroundStyle(DeviceInformationStyle.note)
                     }
+                    .frame(minHeight: AppTheme.standardRowContentMinHeight, alignment: .leading)
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in AppTheme.informationTitleOffset }
                 }
                 Button {
                     showEndpointEditor = true
@@ -386,7 +396,7 @@ struct ServiceDetailView: View {
                     )
                 }
             } header: {
-                Text("service.detail.connection")
+                NastartSectionHeader40(title: "service.detail.connection")
             }.nastartListSection()
 
             if service.source == .manual {
@@ -419,7 +429,8 @@ struct ServiceDetailView: View {
             endpointOverride = ServiceEndpointOverrides.load(
                 service: service,
                 session: connectionStore.dsmSession,
-                agentConnection: connectionStore.agentConnection
+                agentConnection: connectionStore.agentConnection,
+                migrateLegacy: !service.isSubsonic
             )
         }
         .sheet(isPresented: $showEndpointEditor) {
@@ -455,12 +466,8 @@ struct ServiceDetailView: View {
                     dsmSession: service.source == .dsm || service.source == .package
                         ? connectionStore.dsmSession : nil
                 )
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        MediaNavigationActionButton(Text("web.back"), systemImage: "chevron.backward") {
-                            webBrowserPresentation = nil
-                        }
-                    }
+                .nastartModalClose(identifier: "service.web.close") {
+                    webBrowserPresentation = nil
                 }
             }
         }
@@ -610,12 +617,14 @@ enum ServiceEndpointOverrides {
         service: LaunchpadService,
         session: DSMSession?,
         agentConnection: StoredAgentConnection? = nil,
+        migrateLegacy: Bool = true,
         defaults: UserDefaults = .standard
     ) -> URL? {
         load(
             service: service,
             deviceScope: scope(session: session, agentConnection: agentConnection),
             legacyHosts: legacyHosts(session: session),
+            migrateLegacy: migrateLegacy,
             defaults: defaults
         )
     }
@@ -670,6 +679,7 @@ enum ServiceEndpointOverrides {
         service: LaunchpadService,
         deviceScope: String?,
         legacyHosts: [String] = [],
+        migrateLegacy: Bool = true,
         defaults: UserDefaults = .standard
     ) -> URL? {
         guard let scope = normalizedIdentifier(deviceScope) else { return nil }
@@ -683,8 +693,10 @@ enum ServiceEndpointOverrides {
                                  legacyNameKey(service: service, deviceHost: legacyHost)] {
                 if let value = defaults.string(forKey: candidateKey),
                    let normalized = UserConfiguredServiceURLPolicy.normalizedURL(from: value) {
-                    defaults.set(normalized.absoluteString, forKey: storageKey)
-                    defaults.removeObject(forKey: candidateKey)
+                    if migrateLegacy {
+                        defaults.set(normalized.absoluteString, forKey: storageKey)
+                        defaults.removeObject(forKey: candidateKey)
+                    }
                     return normalized
                 }
             }
@@ -889,11 +901,33 @@ enum ExternalOpenTarget: String, CaseIterable, Identifiable {
     }
 
     @MainActor
+    private static var cachedInstalledPlayers: [ExternalOpenTarget]?
+    @MainActor
+    private static var didRegisterActiveObserver = false
+
+    @MainActor
     static var installedPlayers: [ExternalOpenTarget] {
-        allCases.filter { target in
+        if !didRegisterActiveObserver {
+            didRegisterActiveObserver = true
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    cachedInstalledPlayers = nil
+                }
+            }
+        }
+        if let cachedInstalledPlayers {
+            return cachedInstalledPlayers
+        }
+        let resolved = allCases.filter { target in
             guard target != .safari, let probeURL = target.probeURL else { return false }
             return UIApplication.shared.canOpenURL(probeURL)
         }
+        cachedInstalledPlayers = resolved
+        return resolved
     }
 
     private var probeURL: URL? {
@@ -1137,6 +1171,7 @@ struct ServiceWebUIView: View {
     @State private var canGoForward = false
     @State private var sharePayload: ServiceSharePayload?
     @State private var showStreamSetup = false
+    @State private var streamDraftIsEdited = false
     @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
     @State private var downloadedFileURL: URL?
 
@@ -1274,14 +1309,18 @@ struct ServiceWebUIView: View {
                     if !service.forcesMobileWebMode {
                         Picker(selection: $selectedMode) {
                             ForEach(ServiceWebMode.allCases) { mode in
-                                Text(LocalizedStringKey(mode.titleKey)).tag(mode)
+                                Label(LocalizedStringKey(mode.titleKey), systemImage: mode.symbolName).tag(mode)
                             }
                         } label: {
                             Text("web.mode.title")
                         }
                     }
                     Toggle("web.compact_browsing", isOn: $compactBrowsing)
-                    Button("web.mode.help") { showModeHelp = true }
+                    Button {
+                        showModeHelp = true
+                    } label: {
+                        Label("web.mode.help", systemImage: "questionmark.circle")
+                    }
                     Divider()
                     Button {
                         sendBrowserCommand(.back)
@@ -1386,19 +1425,19 @@ struct ServiceWebUIView: View {
         .sheet(item: $sharePayload) { payload in
             SystemShareView(items: [payload.url])
         }
-        .sheet(isPresented: $showStreamSetup) {
+        .sheet(isPresented: $showStreamSetup, onDismiss: {
+            streamDraftIsEdited = false
+        }) {
             NavigationStack {
                 DirectMediaPlayerSetupView(
-                    suggestedURL: DirectMediaURLPolicy.isLikelyMediaURL(currentURL) ? currentURL : nil
+                    suggestedURL: DirectMediaURLPolicy.isLikelyMediaURL(currentURL) ? currentURL : nil,
+                    onDraftChanged: { streamDraftIsEdited = $0 }
                 )
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        MediaNavigationActionButton(Text("action.done")) {
-                            showStreamSetup = false
-                        }
-                    }
+                .nastartModalClose("action.cancel", identifier: "service.web.stream.cancel") {
+                    showStreamSetup = false
                 }
             }
+            .interactiveDismissDisabled(streamDraftIsEdited)
         }
         .greenfieldPlaybackCover(item: $greenfieldPlaybackRequest)
     }

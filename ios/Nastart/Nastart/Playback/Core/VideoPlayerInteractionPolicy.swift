@@ -97,6 +97,13 @@ enum VideoDoubleTapAction: Equatable, Sendable {
 enum VideoPlayerGesturePolicy {
     static let edgeSystemInset: CGFloat = 24
 
+    static func timelineFraction(at x: CGFloat, width: CGFloat, rightToLeft: Bool) -> Double? {
+        guard x.isFinite, width.isFinite, width > 0 else { return nil }
+        let fraction = x / width
+        let physical = min(1, max(0, Double(fraction)))
+        return rightToLeft ? 1 - physical : physical
+    }
+
     static func doubleTapAction(
         at locationX: CGFloat,
         playerWidth: CGFloat,
@@ -123,9 +130,10 @@ enum VideoPlayerGesturePolicy {
         controlsVisible: Bool,
         topBarExclusion: CGFloat,
         bottomBarExclusion: CGFloat,
-        edgeInset: CGFloat = edgeSystemInset
+        edgeInset: CGFloat = edgeSystemInset,
+        panelOpen: Bool = false
     ) -> Bool {
-        guard playerSize.width.isFinite, playerSize.height.isFinite,
+        guard !panelOpen, playerSize.width.isFinite, playerSize.height.isFinite,
               playerSize.width > 0, playerSize.height > 0,
               location.x.isFinite, location.y.isFinite,
               location.x >= 0, location.x <= playerSize.width,
@@ -168,6 +176,17 @@ enum VideoPlayerGesturePolicy {
         let dragRange = Double(max(playerHeight * 0.7, 180))
         let normalized = min(max(startValue, 0), 1)
         return min(max(normalized - Double(translationHeight) / dragRange, 0), 1)
+    }
+
+    static func allowsVolumeDrag(at location: CGPoint, playerSize: CGSize) -> Bool {
+        location.x >= playerSize.width * 2 / 3 && location.x <= playerSize.width - edgeSystemInset
+            && location.y >= playerSize.height * 0.2 && location.y <= playerSize.height * 0.65
+    }
+
+    static func volumeLevel(startValue: Double, translationHeight: CGFloat, playerHeight: CGFloat) -> Double {
+        let start = min(max(startValue.isFinite ? startValue : 0, 0), 1)
+        let requested = clampedLevel(startValue: start, translationHeight: translationHeight, playerHeight: playerHeight)
+        return min(max(requested, start - 0.1), start + 0.1)
     }
 
     static func accumulatedDoubleTapDelta(

@@ -31,6 +31,8 @@ class FFmpegDecode: DecodeProtocol {
     private let frameChange: FrameChange
     private let filter: MEFilter
     private let seekByBytes: Bool
+    private let isVideo: Bool
+    private var reportedHardwareDecodeState = false
 #if DEBUG
     // Bounded metadata only: identify the actual FFmpeg hardware path and
     // frames returned after a seek without logging media URLs or packet data.
@@ -42,6 +44,7 @@ class FFmpegDecode: DecodeProtocol {
     required init(assetTrack: FFmpegAssetTrack, options: KSOptions) {
         self.options = options
         seekByBytes = assetTrack.seekByBytes
+        isVideo = assetTrack.mediaType == .video
 #if DEBUG
         tracesVideo = assetTrack.mediaType == .video
 #endif
@@ -91,6 +94,14 @@ class FFmpegDecode: DecodeProtocol {
         while true {
             let result = avcodec_receive_frame(codecContext, coreFrame)
             if result == 0, let inputFrame = coreFrame {
+                if isVideo, !reportedHardwareDecodeState {
+                    reportedHardwareDecodeState = true
+                    options.videoHardwareDecodeStateObserved?(KSVideoHardwareDecodeState(
+                        hwDeviceActive: codecContext.pointee.hw_device_ctx != nil,
+                        hwFramesActive: inputFrame.pointee.hw_frames_ctx != nil,
+                        framePixelFormat: inputFrame.pointee.format,
+                        codecID: Int32(truncatingIfNeeded: codecContext.pointee.codec_id.rawValue)))
+                }
 #if DEBUG
                 if tracesVideo, seekTraceFramesRemaining > 0 {
                     seekTraceFramesRemaining -= 1
@@ -237,6 +248,7 @@ class FFmpegDecode: DecodeProtocol {
             } else {
                 if result == AVError.eof.code {
                     avcodec_flush_buffers(codecContext)
+                    reportedHardwareDecodeState = false
                     break
                 } else if result == AVError.tryAgain.code {
                     break
@@ -251,6 +263,7 @@ class FFmpegDecode: DecodeProtocol {
 
     func doFlushCodec() {
         bestEffortTimestamp = Int64(0)
+        reportedHardwareDecodeState = false
         // seek之后要清空下，不然解码可能还会有缓存，导致返回的数据是之前seek的。
         avcodec_flush_buffers(codecContext)
 #if DEBUG
@@ -271,6 +284,7 @@ class FFmpegDecode: DecodeProtocol {
 
     func decode() {
         bestEffortTimestamp = Int64(0)
+        reportedHardwareDecodeState = false
         if codecContext != nil {
             avcodec_flush_buffers(codecContext)
         }

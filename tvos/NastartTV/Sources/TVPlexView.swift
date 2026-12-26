@@ -391,7 +391,7 @@ struct TVPlexEntry: View {
 
     private var connectPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(
                     title: "Plex",
                     subtitle: "使用 plex.tv 扫码/四位 PIN 码登录自动发现服务器，或直接输入局域网地址与 X-Plex-Token"
@@ -497,7 +497,7 @@ struct TVPlexEntry: View {
 
     private func catalogPage(session: PlexServerSession) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 HStack(alignment: .bottom, spacing: 24) {
                     TVPageHeading(
                         title: session.serverName,
@@ -541,26 +541,26 @@ struct TVPlexEntry: View {
                                    items: store.searchResults, focus: $catalogFocus, prefix: "search-result.")
                 }
 
-                Text("媒体库").font(TVType.section)
-                if store.sections.isEmpty {
-                    Text("暂无视频媒体库").font(TVType.body).foregroundStyle(TVTheme.note)
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 20)], spacing: 20) {
-                        ForEach(store.sections) { section in
-                            NavigationLink {
-                                TVPlexSectionView(store: store, section: section)
-                            } label: {
-                                TVFeatureTile(
-                                    title: section.title,
-                                    subtitle: section.type == "show" ? "剧集" : "电影",
-                                    symbol: section.type == "show" ? "tv" : "film"
-                                )
+                TVFeatureSection(title: "媒体库") {
+                    if store.sections.isEmpty {
+                        Text("暂无视频媒体库").font(TVType.body).foregroundStyle(TVTheme.note)
+                    } else {
+                        TVRootFeatureGroup {
+                            ForEach(store.sections) { section in
+                                NavigationLink {
+                                    TVPlexSectionView(store: store, section: section)
+                                } label: {
+                                    TVFeatureTile(
+                                        title: section.title,
+                                        subtitle: section.type == "show" ? "剧集" : "电影",
+                                        symbol: section.type == "show" ? "tv" : "film"
+                                    )
+                                }
+                                .focused($catalogFocus, equals: "library." + section.id)
                             }
-                            .buttonStyle(TVTileStyle())
-                            .focused($catalogFocus, equals: "library." + section.id)
                         }
+                        .tvInformationLayout()
                     }
-                    .tvMediaGroup()
                 }
 
                 if !store.continueWatching.isEmpty {
@@ -603,7 +603,7 @@ private struct TVPlexSectionView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: section.title, subtitle: "\(items.count) 项")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 320), spacing: 24)], spacing: 24) {
                     ForEach(items) { item in
@@ -660,7 +660,7 @@ private struct TVPlexChildrenView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: parent.title, subtitle: parent.displaySubtitle ?? "")
                 if isLoading {
                     ProgressView("正在加载…")

@@ -19,6 +19,7 @@ struct NavidromeLibraryView: View {
 
     @State private var usernameInput = ""
     @State private var passwordInput = ""
+    @State private var didRestoreLogin = false
     @State private var pendingResumePrompt: NavidromePendingSongResume?
     @State private var queueToastMessage: String?
     @State private var isShowingSearchBar = false
@@ -51,14 +52,17 @@ struct NavidromeLibraryView: View {
         Group {
             if let session = store.session {
                 authenticatedBody(session: session)
-            } else {
+            } else if didRestoreLogin {
                 loginView
+            } else {
+                ProgressView()
             }
         }
         .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(store.title)
         .task {
             await store.restore()
+            didRestoreLogin = true
         }
         .navidromeResumeConfirmation(
             selection: $pendingResumePrompt,
@@ -187,7 +191,7 @@ struct NavidromeLibraryView: View {
                             Button("继续听") {
                                 restoreSavedQueue()
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(NastartPillButtonStyle(size: .small, tone: .inverted))
                             Button {
                                 store.clearSavedQueueSnapshot()
                             } label: {
@@ -259,15 +263,21 @@ struct NavidromeLibraryView: View {
                             .accessibilityIdentifier("navidrome.menu.roam")
                         }
                         if store.albumSort != .newest {
-                            Button("按最新专辑排序") {
+                            Button {
                                 Task { await store.loadAlbums(type: .newest) }
+                            } label: {
+                                Label("按最新专辑排序", systemImage: "clock")
                             }
                         }
-                        Button("刷新媒体库") {
+                        Button {
                             Task { await store.loadOverview() }
+                        } label: {
+                            Label("刷新媒体库", systemImage: "arrow.clockwise")
                         }
-                        Button("退出登录", role: .destructive) {
+                        Button(role: .destructive) {
                             store.signOut()
+                        } label: {
+                            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                         }
                     }
                 } label: {
@@ -430,7 +440,7 @@ struct NavidromeLibraryView: View {
                 } label: {
                     Text("或浏览完整媒体库分类")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.accentText)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -550,10 +560,10 @@ struct NavidromeLibraryView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
                                     .background(
-                                        store.albumSort == sortType ? AppTheme.accent : Color.secondary.opacity(0.14),
+                                        store.albumSort == sortType ? AppTheme.softAccent : AppTheme.pillFill,
                                         in: Capsule()
                                     )
-                                    .foregroundStyle(store.albumSort == sortType ? .white : .primary)
+                                    .foregroundStyle(store.albumSort == sortType ? AppTheme.accentText : AppTheme.primaryInk)
                             }
                             .buttonStyle(.plain)
                         }
@@ -842,7 +852,7 @@ private struct NavidromeCategoryBrowserView: View {
 
     @ViewBuilder
     private var songsSection: some View {
-        Section("全部歌曲（\(store.librarySongs.count)\(store.hasMoreSongs ? "+" : "")）") {
+        Section {
             if store.isLoadingLibrary && store.librarySongs.isEmpty {
                 ProgressView("正在加载曲目...")
             } else if store.librarySongs.isEmpty {
@@ -854,7 +864,7 @@ private struct NavidromeCategoryBrowserView: View {
                         onLaunchPlayback(first, store.librarySongs, true)
                     } label: {
                         Label("播放全部（\(store.librarySongs.count) 首）", systemImage: "play.fill")
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle(AppTheme.accentText)
                     }
                 }
                 ForEach(store.librarySongs) { song in
@@ -879,6 +889,8 @@ private struct NavidromeCategoryBrowserView: View {
                     .disabled(store.isLoadingMoreSongs)
                 }
             }
+        } header: {
+            NastartSectionHeader40(title: "全部歌曲（\(store.librarySongs.count)\(store.hasMoreSongs ? "+" : "")）")
         }
         .nastartListSection()
     }
@@ -897,10 +909,10 @@ private struct NavidromeCategoryBrowserView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(
-                                    store.albumSort == sortType ? AppTheme.accent : Color.secondary.opacity(0.14),
+                                    store.albumSort == sortType ? AppTheme.softAccent : AppTheme.pillFill,
                                     in: Capsule()
                                 )
-                                .foregroundStyle(store.albumSort == sortType ? .white : .primary)
+                                .foregroundStyle(store.albumSort == sortType ? AppTheme.accentText : AppTheme.primaryInk)
                         }
                         .buttonStyle(.plain)
                     }
@@ -910,7 +922,7 @@ private struct NavidromeCategoryBrowserView: View {
         }
         .nastartListSection()
 
-        Section("专辑（\(store.albums.count)）") {
+        Section {
             if store.isLoadingLibrary && store.albums.isEmpty {
                 ProgressView("正在加载专辑...")
             } else if store.albums.isEmpty {
@@ -967,13 +979,15 @@ private struct NavidromeCategoryBrowserView: View {
                     .disabled(store.isLoadingMoreAlbums)
                 }
             }
+        } header: {
+            NastartSectionHeader40(title: "专辑（\(store.albums.count)）")
         }
         .nastartListSection()
     }
 
     @ViewBuilder
     private var artistsSection: some View {
-        Section("艺术家（\(store.artists.count)）") {
+        Section {
             if store.isLoadingLibrary && store.artists.isEmpty {
                 ProgressView("正在加载艺术家...")
             } else if store.artists.isEmpty {
@@ -1007,13 +1021,15 @@ private struct NavidromeCategoryBrowserView: View {
                     .accessibilityIdentifier("navidrome.category.artist." + artist.name)
                 }
             }
+        } header: {
+            NastartSectionHeader40(title: "艺术家（\(store.artists.count)）")
         }
         .nastartListSection()
     }
 
     @ViewBuilder
     private var playlistsSection: some View {
-        Section("歌单（\(store.playlists.count)）") {
+        Section {
             if store.isLoadingLibrary && store.playlists.isEmpty {
                 ProgressView("正在加载歌单...")
             } else if store.playlists.isEmpty {
@@ -1052,6 +1068,8 @@ private struct NavidromeCategoryBrowserView: View {
                     .accessibilityIdentifier("navidrome.category.playlist." + playlist.name)
                 }
             }
+        } header: {
+            NastartSectionHeader40(title: "歌单（\(store.playlists.count)）")
         }
         .nastartListSection()
     }
@@ -1086,7 +1104,7 @@ private struct NavidromeCategoryBrowserView: View {
                 .nastartListSection()
             }
             if !result.songs.isEmpty {
-                Section("单曲（\(result.songs.count)）") {
+                Section {
                     ForEach(result.songs) { song in
                         NavidromeSongRow(
                             store: store,
@@ -1096,11 +1114,13 @@ private struct NavidromeCategoryBrowserView: View {
                             onAppend: { onAppend([song]) }
                         )
                     }
+                } header: {
+                    NastartSectionHeader40(title: "单曲（\(result.songs.count)）")
                 }
                 .nastartListSection()
             }
             if !result.albums.isEmpty {
-                Section("专辑（\(result.albums.count)）") {
+                Section {
                     ForEach(result.albums) { album in
                         NavigationLink {
                             NavidromeAlbumDetailView(
@@ -1122,11 +1142,13 @@ private struct NavidromeCategoryBrowserView: View {
                             }
                         }
                     }
+                } header: {
+                    NastartSectionHeader40(title: "专辑（\(result.albums.count)）")
                 }
                 .nastartListSection()
             }
             if !result.artists.isEmpty {
-                Section("艺术家（\(result.artists.count)）") {
+                Section {
                     ForEach(result.artists) { artist in
                         NavigationLink {
                             NavidromeArtistDetailView(
@@ -1140,6 +1162,8 @@ private struct NavidromeCategoryBrowserView: View {
                             Label(AudioDisplayText.simplified(artist.name), systemImage: "person.wave.2")
                         }
                     }
+                } header: {
+                    NastartSectionHeader40(title: "艺术家（\(result.artists.count)）")
                 }
                 .nastartListSection()
             }
@@ -1259,7 +1283,7 @@ private struct NavidromeAlbumDetailView: View {
                 }
                 .nastartListSection()
             } else {
-                Section("曲目（\(visibleSongs.count)）") {
+                Section {
                     if query.isActive, visibleSongs.isEmpty {
                         Text("audio.collection.search.no_matches").foregroundStyle(DeviceInformationStyle.note)
                     }
@@ -1272,6 +1296,8 @@ private struct NavidromeAlbumDetailView: View {
                             onAppend: { onAppend([song]) }
                         )
                     }
+                } header: {
+                    NastartSectionHeader40(title: "曲目（\(visibleSongs.count)）")
                 }
                 .nastartListSection()
             }
@@ -1392,7 +1418,7 @@ private struct NavidromeArtistDetailView: View {
                 }
                 .nastartListSection()
             } else {
-                Section("专辑（\(visibleAlbums.count)）") {
+                Section {
                     if query.isActive, visibleAlbums.isEmpty {
                         Text("audio.collection.search.no_matches").foregroundStyle(DeviceInformationStyle.note)
                     }
@@ -1425,6 +1451,8 @@ private struct NavidromeArtistDetailView: View {
                         }
                         .accessibilityIdentifier("navidrome.artist.album." + album.name)
                     }
+                } header: {
+                    NastartSectionHeader40(title: "专辑（\(visibleAlbums.count)）")
                 }
                 .nastartListSection()
             }
@@ -1554,7 +1582,7 @@ private struct NavidromePlaylistDetailView: View {
                 }
                 .nastartListSection()
             } else {
-                Section("曲目（\(visibleSongs.count)）") {
+                Section {
                     if query.isActive, visibleSongs.isEmpty {
                         Text("audio.collection.search.no_matches").foregroundStyle(DeviceInformationStyle.note)
                     }
@@ -1567,6 +1595,8 @@ private struct NavidromePlaylistDetailView: View {
                             onAppend: { onAppend([song]) }
                         )
                     }
+                } header: {
+                    NastartSectionHeader40(title: "曲目（\(visibleSongs.count)）")
                 }
                 .nastartListSection()
             }
@@ -1651,7 +1681,7 @@ private struct NavidromeSongRow: View {
                             }
                             if let resume = store.savedResumeSeconds(for: song) {
                                 Text("· 续播 \(NavidromeLibraryView.clockText(resume))")
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.accentText)
                             }
                         }
                         .font(.caption)
@@ -1777,7 +1807,7 @@ private struct NavidromePlaylistPickerSheet: View {
                             } else {
                                 Text("创建并加入")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(AppTheme.accentText)
                             }
                         }
                         .disabled(isCreating || writingID != nil
@@ -1967,13 +1997,13 @@ private struct NavidromeFavoritesCollectionView: View {
                             onLaunchPlayback(first, songs, true)
                         } label: {
                             Label("全部播放（\(songs.count) 首）", systemImage: "play.fill")
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.accentText)
                         }
                         .accessibilityIdentifier("navidrome.favorites.play_all")
                     }
                     .nastartListSection()
                 }
-                Section("服务端收藏（\(songs.count)）") {
+                Section {
                     ForEach(songs) { song in
                         NavidromeSongRow(
                             store: store,
@@ -1983,6 +2013,8 @@ private struct NavidromeFavoritesCollectionView: View {
                             onAppend: { onAppend([song]) }
                         )
                     }
+                } header: {
+                    NastartSectionHeader40(title: "服务端收藏（\(songs.count)）")
                 }
                 .nastartListSection()
             }
@@ -2029,13 +2061,13 @@ private struct NavidromeRecentCollectionView: View {
                             onLaunchPlayback(first, songs)
                         } label: {
                             Label("全部从头播放（\(songs.count) 首）", systemImage: "play.fill")
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.accentText)
                         }
                         .accessibilityIdentifier("navidrome.recent.play_all")
                     }
                     .nastartListSection()
                 }
-                Section("最近播放（\(songs.count)）") {
+                Section {
                     ForEach(songs) { song in
                         NavidromeSongRow(
                             store: store,
@@ -2045,6 +2077,8 @@ private struct NavidromeRecentCollectionView: View {
                             onAppend: { onAppend([song]) }
                         )
                     }
+                } header: {
+                    NastartSectionHeader40(title: "最近播放（\(songs.count)）")
                 }
                 .nastartListSection()
             }

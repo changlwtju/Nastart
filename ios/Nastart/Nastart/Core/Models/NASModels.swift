@@ -576,6 +576,17 @@ enum ServiceWebMode: String, CaseIterable, Identifiable {
             return "web.mode.desktop"
         }
     }
+
+    var symbolName: String {
+        switch self {
+        case .automatic:
+            return "wand.and.stars"
+        case .mobile:
+            return "iphone"
+        case .desktop:
+            return "desktopcomputer"
+        }
+    }
 }
 
 struct FileItem: Identifiable, Codable {
@@ -624,6 +635,15 @@ enum FileBrowserSort: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var titleKey: String { "devices.files.sort.\(rawValue)" }
+
+    var symbolName: String {
+        switch self {
+        case .name: return "textformat"
+        case .kind: return "tag"
+        case .modified: return "clock"
+        case .size: return "internaldrive"
+        }
+    }
 
     func sorted(_ items: [FileItem], ascending: Bool) -> [FileItem] {
         items.sorted { lhs, rhs in

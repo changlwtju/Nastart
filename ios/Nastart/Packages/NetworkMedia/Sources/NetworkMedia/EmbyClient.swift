@@ -155,6 +155,7 @@ public struct EmbyClient: Sendable {
         public let playSessionID: String
         public let method: Method
         public let tracks: [EmbyMediaTrack]
+        public let defaultSubtitleStreamIndex: Int?
     }
 
     public enum PlaybackEvent: Sendable {
@@ -176,6 +177,7 @@ public struct EmbyClient: Sendable {
             let SupportsDirectPlay: Bool?
             let TranscodingUrl: String?
             let MediaStreams: [EmbyMediaTrack]?
+            let DefaultSubtitleStreamIndex: Int?
         }
         let MediaSources: [Source]?
         let PlaySessionId: String?
@@ -481,12 +483,13 @@ public struct EmbyClient: Sendable {
                 .init(name: "api_key", value: session.token)
             ])
             return .init(url: url, fileExtension: ext, mediaSourceID: source.Id, playSessionID: playSessionID,
-                         method: .direct, tracks: source.MediaStreams ?? [])
+                         method: .direct, tracks: source.MediaStreams ?? [],
+                         defaultSubtitleStreamIndex: source.DefaultSubtitleStreamIndex)
         }
         for source in sources {
             if let path = source.TranscodingUrl, let url = transcodeURL(path, token: session.token) {
                 return .init(url: url, fileExtension: "m3u8", mediaSourceID: source.Id, playSessionID: playSessionID,
-                             method: .transcode, tracks: [])
+                             method: .transcode, tracks: [], defaultSubtitleStreamIndex: nil)
             }
         }
         throw Failure.noPlayableStream

@@ -318,15 +318,18 @@ final class TVLaunchTests: XCTestCase {
         defer { app.terminate() }
         let retry = "tv.launchpad.connectionAction"
         let resume = "tv.launchpad.resume.sample-film-a"
-        XCTAssertEqual(app.staticTexts["tv.nas.connectionStatus"].label, "NAS 请求超时")
-        XCTAssertEqual(app.buttons[retry].label, "重试")
+        XCTAssertFalse(app.staticTexts["tv.nas.connectionStatus"].exists)
+        XCTAssertTrue(app.buttons[retry].label.contains("NAS 请求超时 · 重试"))
+        XCTAssertEqual(app.buttons[retry].frame.height, 56, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(app.buttons[retry].frame.width, 184)
         XCTAssertFalse(app.descendants(matching: .any)["tv.nas.uptime"].exists)
         XCTAssertTrue(app.buttons["tv.launchpad.source.jellyfin"].exists)
         XCTAssertTrue(app.buttons["tv.launchpad.source.navidrome"].exists)
         focusFromLaunchpadTab(resume, app)
         captureLaunchpad("tv-media-first-timeout", app)
         offlineStep(.up, retry, app)
-        offlineStep(.down, resume, app)
+        offlineStep(.down, "tv.launchpad.resume.sample-film-b", app)
+        offlineStep(.left, resume, app)
     }
 
     func testOfflineMediaFirstResumeRefreshFallsBackToPreviousNeighbor() {
@@ -367,8 +370,10 @@ final class TVLaunchTests: XCTestCase {
         app.launchArguments = ["--offline-ui", "launchpad-root", "--offline-ui-theme", "cleanGrid"]
         app.launch()
         defer { app.terminate() }
-        XCTAssertTrue(app.staticTexts["tv.nas.connectionStatus"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.staticTexts["tv.nas.connectionStatus"].label, "NAS 未连接")
+        let connection = app.buttons["tv.launchpad.connectionAction"]
+        XCTAssertTrue(connection.waitForExistence(timeout: 10))
+        XCTAssertTrue(connection.label.contains("NAS 未连接 · 连接 NAS"))
+        XCTAssertFalse(app.staticTexts["tv.nas.connectionStatus"].exists)
         XCTAssertFalse(app.staticTexts["继续观看"].exists)
         XCTAssertFalse(app.buttons["tv.launchpad.source.jellyfin"].exists)
         XCTAssertTrue(app.buttons["tv.open.networkLibrary"].exists)
@@ -395,6 +400,8 @@ final class TVLaunchTests: XCTestCase {
         XCTAssertTrue(diagnostics.exists)
         if !diagnostics.hasFocus { XCUIRemote.shared.press(.down) }
         assertOfflineFocus(diagnostics, in: app)
+        offlineStep(.left, "tv.nas.refresh", app)
+        offlineStep(.right, "tv.nas.toggleDiagnostics", app)
         XCUIRemote.shared.press(.select)
         XCTAssertTrue(app.buttons["tv.nas.exportDiagnostics"].waitForExistence(timeout: 5))
         captureLaunchpad("p1-tv-network-diagnostics-open", app)
@@ -468,17 +475,62 @@ final class TVLaunchTests: XCTestCase {
             XCUIRemote.shared.press(.select)
             let diagnostics = app.buttons["tv.nas.toggleDiagnostics"]
             XCTAssertTrue(diagnostics.waitForExistence(timeout: 5))
-            XCTAssertTrue(app.descendants(matching: .any)["tv.nas.uptime"].exists)
+            let refresh = app.buttons["tv.nas.refresh"]
+            XCTAssertTrue(refresh.exists)
+            let title = app.staticTexts["连接详情"]
+            XCTAssertTrue(title.exists)
+            XCTAssertEqual(title.frame.midY, refresh.frame.midY, accuracy: 3)
+            XCTAssertEqual(refresh.frame.midY, diagnostics.frame.midY, accuracy: 1)
+            XCTAssertEqual(refresh.frame.height, diagnostics.frame.height, accuracy: 1)
+            XCTAssertEqual(refresh.frame.width, diagnostics.frame.width, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(diagnostics.frame.minX - refresh.frame.maxX, 12)
+            let uptime = app.descendants(matching: .any)["tv.nas.uptime"]
+            XCTAssertTrue(uptime.exists)
+            XCTAssertGreaterThan(uptime.frame.minY, refresh.frame.maxY)
             assertOfflineFocus(diagnostics, in: app)
             captureLaunchpad("p1-tv-\(appearance)-connection-details", app)
             XCUIRemote.shared.press(.select)
             XCTAssertTrue(app.buttons["tv.nas.exportDiagnostics"].waitForExistence(timeout: 5))
             captureLaunchpad("p1-tv-\(appearance)-connection-diagnostics", app)
+            XCTAssertEqual(diagnostics.label, "收起诊断")
+            assertOfflineFocus(diagnostics, in: app)
+            XCUIRemote.shared.press(.select)
+            XCTAssertFalse(app.buttons["tv.nas.exportDiagnostics"].exists)
+            XCTAssertEqual(diagnostics.label, "加载诊断")
+            assertOfflineFocus(diagnostics, in: app)
             offlineStep(.menu, "tv.launchpad.connectionDetails", app)
             XCTAssertEqual(details.frame.minY, originalY, accuracy: 1)
             print("P1_TV_CONNECTION_RETURN \(appearance) y=\(originalY)->\(details.frame.minY) fromResumeDown=\(moves)")
             captureLaunchpad("p1-tv-\(appearance)-connection-return", app)
         }
+    }
+
+    func testOfflineStorageToolbarOpensAndRestoresConnectionManagement() {
+        continueAfterFailure = false
+        let app = launchMediaFirst(theme: "cleanGrid", appearance: "dark")
+        defer { app.terminate() }
+        focusFromLaunchpadTab("tv.launchpad.resume.sample-film-a", app)
+        let storage = app.buttons["tv.open.networkLibrary"]
+        for _ in 0..<5 where !storage.hasFocus { XCUIRemote.shared.press(.down) }
+        assertOfflineFocus(storage, in: app)
+        XCUIRemote.shared.press(.select)
+
+        let manage = app.buttons["network.connections.manage"]
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        let heading = app.staticTexts["存储与媒体"]
+        XCTAssertTrue(heading.exists)
+        XCTAssertEqual(manage.frame.midY, heading.frame.midY, accuracy: 3)
+        XCTAssertEqual(manage.frame.height, 56, accuracy: 1)
+        XCTAssertGreaterThan(manage.frame.minX, heading.frame.maxX)
+        for _ in 0..<5 where !manage.hasFocus { XCUIRemote.shared.press(.up) }
+        assertOfflineFocus(manage, in: app)
+        captureLaunchpad("polish-tv-storage-toolbar", app)
+
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(app.buttons["network.source.add"].waitForExistence(timeout: 5))
+        captureLaunchpad("polish-tv-storage-connections", app)
+        offlineStep(.menu, "network.connections.manage", app)
+        offlineStep(.menu, "tv.open.networkLibrary", app)
     }
 
     func testOfflineMediaFirstVisibilityMovesToSettings() {
@@ -2519,6 +2571,165 @@ final class TVLaunchTests: XCTestCase {
         app.terminate()
     }
 
+    func testFullScreenDSMLoginReturnsFocusToConnectionAction() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--offline-ui", "launchpad-root", "--offline-ui-theme", "cleanGrid"]
+        app.launch()
+        defer { app.terminate() }
+        let connection = "tv.launchpad.connectionAction"
+        XCTAssertTrue(app.buttons[connection].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: connection).count, 1)
+        XCTAssertTrue(app.buttons[connection].label.contains("NAS 未连接 · 连接 NAS"))
+        focusFromLaunchpadTab(connection, app)
+        XCUIRemote.shared.press(.select)
+        let address = app.textFields["tv.server"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertTrue(address.hasFocus)
+        XCTAssertGreaterThanOrEqual(address.frame.height, 64)
+        let login = app.buttons["tv.login"]
+        XCTAssertGreaterThanOrEqual(login.frame.width, 710)
+        XCTAssertTrue(app.buttons["tv.connection.kind.dsm"].exists)
+        XCTAssertTrue(app.buttons["tv.connection.kind.jellyfin"].exists)
+        XCTAssertTrue(app.buttons["tv.otp.toggle"].exists)
+        XCTAssertFalse(app.textFields["tv.otp"].exists)
+        captureLaunchpad("tv-full-screen-dsm-login", app)
+        XCUIRemote.shared.press(.up)
+        let jellyfin = app.buttons["tv.connection.kind.jellyfin"]
+        if !jellyfin.hasFocus { XCUIRemote.shared.press(.right) }
+        assertOfflineFocus(jellyfin, in: app)
+        XCTAssertTrue(app.buttons["tv.jf.quick.connect"].exists)
+        XCTAssertFalse(app.buttons["tv.otp.toggle"].exists)
+        captureLaunchpad("tv-full-screen-jellyfin-login", app)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+        assertOfflineFocus(connection, in: app)
+    }
+
+    func testExpiredDSMShowsOneReconnectAndRestoresLaunchpadFocus() {
+        continueAfterFailure = false
+        let app = launchMediaFirst(extra: ["--offline-tv-launchpad-dsm-expired"])
+        defer { app.terminate() }
+        let action = "tv.launchpad.connectionAction"
+        let resume = "tv.launchpad.resume.sample-film-a"
+        XCTAssertTrue(app.buttons[action].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: action).count, 1)
+        XCTAssertTrue(app.buttons[action].label.contains("DSM 会话已过期 · 重新连接"))
+        XCTAssertFalse(app.staticTexts["tv.nas.connectionStatus"].exists)
+        focusFromLaunchpadTab(resume, app)
+        offlineStep(.up, action, app)
+        XCUIRemote.shared.press(.select)
+        let address = app.textFields["tv.server"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["tv.password"].hasFocus)
+        XCTAssertTrue(app.buttons["tv.otp.toggle"].exists)
+        XCTAssertFalse(app.textFields["tv.otp"].exists)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+        assertOfflineFocus(action, in: app)
+        offlineStep(.down, "tv.launchpad.resume.sample-film-b", app)
+        offlineStep(.left, resume, app)
+    }
+
+    func testUnifiedLocalPlaybackMenuReturnsToDetailAndCanOpenAgain() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--tv-exit-probe", "detail-playback-local"]
+        app.launch()
+        defer { app.terminate() }
+        let open = app.buttons["tv.exit.probe.openDetail"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        XCUIRemote.shared.press(.select)
+        let play = app.buttons["tv.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        for _ in 0..<2 {
+            assertOfflineFocus(play, in: app)
+            XCUIRemote.shared.press(.select)
+            let pause = app.buttons["tv.player.play"]
+            XCTAssertTrue(pause.waitForExistence(timeout: 5))
+            XCTAssertTrue(pause.wait(for: \.label, toEqual: "暂停", timeout: 5))
+            XCTAssertTrue(pause.waitForNonExistence(timeout: 8), "Playback should advance and hide the chrome")
+            XCUIRemote.shared.press(.menu)
+            XCTAssertTrue(play.waitForExistence(timeout: 5))
+        }
+        assertOfflineFocus(play, in: app)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+    }
+
+    func testLoopbackTranscodeSubtitlePanelAndDetailMenuFocus() throws {
+        guard let fixture = ProcessInfo.processInfo.environment["NASTART_TV_HLS_EVIDENCE_FIXTURE"] else {
+            throw XCTSkip("Requires the local synthetic HLS fixture")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--tv-exit-probe", "detail-playback-transcode"]
+        let item = UUID().uuidString
+        app.launchEnvironment = ["NASTART_TV_HLS_EVIDENCE_FIXTURE": fixture, "NASTART_TV_HLS_ITEM": item]
+        app.launch()
+        defer { app.terminate() }
+        func openDetail() {
+            XCTAssertTrue(app.buttons["tv.exit.probe.openDetail"].waitForExistence(timeout: 8))
+            XCUIRemote.shared.press(.select)
+        }
+        func openSubtitles() {
+            let play = app.buttons["tv.play"]
+            assertOfflineFocus(play, in: app)
+            XCUIRemote.shared.press(.select)
+            let transport = app.buttons["tv.player.play"]
+            XCTAssertTrue(transport.waitForExistence(timeout: 8))
+            XCTAssertTrue(transport.waitForNonExistence(timeout: 10), "Check the hidden then revealed HUD")
+            XCUIRemote.shared.press(.right)
+            XCTAssertTrue(transport.waitForExistence(timeout: 4))
+            let subtitles = app.buttons["tv.player.subtitles"]
+            for _ in 0..<5 where !subtitles.hasFocus { XCUIRemote.shared.press(.right) }
+            assertOfflineFocus(subtitles, in: app)
+            XCUIRemote.shared.press(.select)
+        }
+        func returnToDetail() {
+            let presentation = app.descendants(matching: .any)["tv.player.presentation"].firstMatch
+            XCTAssertTrue(presentation.exists)
+            XCUIRemote.shared.press(.menu)
+            assertOfflineFocus("tv.player.subtitles", in: app)
+            XCTAssertTrue(presentation.exists)
+            XCUIRemote.shared.press(.menu)
+            XCTAssertTrue(presentation.waitForNonExistence(timeout: 6))
+            assertOfflineFocus("tv.play", in: app)
+        }
+        openDetail()
+        openSubtitles()
+        let off = app.buttons["tv.player.option.panel.first"]
+        let subtitle = app.buttons["tv.player.option.subtitle.16"]
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 4))
+        XCTAssertEqual(subtitle.value as? String, "已选择")
+        assertOfflineFocus(off, in: app)
+        XCUIRemote.shared.press(.select)
+        let offSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (off.value as? String) == "已选择"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [offSelected], timeout: 8), .completed)
+        returnToDetail()
+        openSubtitles()
+        XCTAssertEqual(off.value as? String, "已选择")
+        returnToDetail()
+
+        app.terminate()
+        app.launchEnvironment["NASTART_TV_HLS_ITEM"] = item + "-other"
+        app.launch()
+        openDetail()
+        openSubtitles()
+        XCTAssertEqual(subtitle.value as? String, "已选择")
+        returnToDetail()
+
+        app.terminate()
+        app.launchEnvironment = ["NASTART_TV_HLS_EVIDENCE_FIXTURE": fixture,
+                                 "NASTART_TV_HLS_ITEM": item + "-trackless", "NASTART_TV_HLS_TRACKLESS": "1"]
+        app.launch()
+        openDetail()
+        openSubtitles()
+        XCTAssertTrue(app.buttons["tv.player.subtitles.unavailable"].waitForExistence(timeout: 4), app.debugDescription)
+        returnToDetail()
+    }
+
     func testNormalLaunchPresentsFocusableLogin() {
         let app = XCUIApplication()
         app.launchArguments = []
@@ -2530,7 +2741,11 @@ final class TVLaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["tv.login"].exists)
         XCTAssertFalse(app.buttons["tv.login"].isEnabled)
         XCTAssertTrue(app.staticTexts["连接服务器"].exists)
-        XCTAssertTrue(app.textFields["tv.otp"].exists, "DSM is the default connection, not Jellyfin-only onboarding")
+        XCTAssertTrue(app.buttons["tv.otp.toggle"].exists)
+        XCTAssertFalse(app.textFields["tv.otp"].exists)
+        XCTAssertTrue(app.staticTexts["选中输入框后，可用 iPhone 键盘输入"].exists)
+        XCTAssertGreaterThanOrEqual(app.buttons["tv.login"].frame.height, 64)
+        XCTAssertGreaterThanOrEqual(app.buttons["tv.login"].frame.width, 710)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.lifetime = .keepAlways
         add(attachment)

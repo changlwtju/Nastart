@@ -87,6 +87,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
    self.send_response(200);self.send_header('Content-Length',str(len(sidecar)));self.end_headers();self.wfile.write(sidecar);return
   if mode in ['auth','reject-auth']and(self.headers.get('Authorization')!='Basic dGVzdDp0ZXN0'or mode=='reject-auth'):
    return self.empty(401,{'WWW-Authenticate':'Basic realm="fixture"'})
+  if mode=='flaky-401':
+   if not self.headers.get('Authorization'):
+    return self.empty(401,{'WWW-Authenticate':'Basic realm="fixture"'})
+   if not (root/'flaky-401-seen').exists():
+    (root/'flaky-401-seen').touch()
+    return self.empty(401,{'WWW-Authenticate':'Basic realm="fixture"'})
   if mode=='digest':
    auth=self.headers.get('Authorization','')
    fields={k:(v or u)for k,v,u in re.findall(r'(\w+)=(?:"([^"]*)"|([^, ]+))',auth)}
@@ -98,6 +104,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if mode=='stale':return self.empty(412)
   if mode=='denied':return self.empty(403)
   if mode=='ignored':return self.empty(200)
+  if mode=='flaky-503':
+   marker=root/'flaky-503-seen'
+   if not marker.exists():marker.touch();return self.empty(503)
+  if mode=='flaky-zero':
+   marker=root/'flaky-zero-seen'
+   if not marker.exists():
+    marker.touch()
+    self.send_response(206)
+    self.send_header('Content-Range','bytes 0-31/65536')
+    self.send_header('ETag','"v1"')
+    self.send_header('Last-Modified','Tue, 27 Oct 2026 00:00:00 GMT')
+    self.send_header('Content-Type','video/mp4')
+    self.send_header('Connection','close');self.end_headers();self.close_connection=True;return
   m=re.fullmatch(r'bytes=(\d+)-(\d+)',self.headers.get('Range',''))
   if not m:return self.empty(416)
   start,end=map(int,m.groups());count=end-start+1;total=2097169 if mode in ['bridge','bridge-change']else 65536
@@ -117,7 +136,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
    body=bytes((i%251 for i in range(start,end+1)))
    if mode=='short-close':body=body[:-1]
    if mode=='long-close':body+=b'x'
-   if mode=='chunked':self.wfile.write(f'{len(body):x}\r\n'.encode()+body+b'\r\n0\r\n\r\n')
+   if mode=='drip':
+    self.wfile.write(body[:1024]);self.wfile.flush();time.sleep(1.2);self.wfile.write(body[1024:])
+   elif mode=='chunked':self.wfile.write(f'{len(body):x}\r\n'.encode()+body+b'\r\n0\r\n\r\n')
    else:self.wfile.write(body)
   except(BrokenPipeError,ConnectionResetError):pass
  def file_station_download(self,mode):
@@ -157,7 +178,7 @@ if sys.argv[2]=='tls':
         throw URLError(.timedOut)
     }
     override func tearDown() async throws {
-        if process?.isRunning == true { process.terminate(); process.waitUntilExit() }
+        try await process?.terminateFixture()
         if let directory { try? FileManager.default.removeItem(at: directory) }
     }
     private func resource(_ mode: String, dateVersion: Bool = false, useTLS: Bool = false) throws -> WebDAVMediaResource {
@@ -353,22 +374,121 @@ if sys.argv[2]=='tls':
         XCTAssertEqual(try requests().last?["date"] as? String, "Tue, 27 Oct 2026 00:00:00 GMT")
     }
     func testRealBasicChallengeIsScopedAndRejectedLoginDoesNotLoop() async throws {
-        let resource = try resource("auth"), login = WebDAVCredential(username: "test", password: "test")
-        do { _ = try await resource.read(offset: 0, count: 4); XCTFail() }
-        catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
-        let data = try await resource.read(offset: 4, count: 4, credential: login)
-        XCTAssertEqual(data, Data([4, 5, 6, 7]))
-        let rejected = try self.resource("reject-auth")
-        do { _ = try await rejected.read(offset: 0, count: 4, credential: login); XCTFail() }
-        catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
-        // No ambient credentials from a previous resource/session.
-        _ = try await self.resource("ok").read(offset: 0, count: 4)
-        let rows = try requests()
-        XCTAssertEqual(rows.filter { ($0["path"] as? String)?.contains("reject-auth") == true }.count, 2)
-        XCTAssertEqual(rows.last?["auth"] as? Bool, false)
-        XCTAssertEqual(rows.first?["auth"] as? Bool, false)
-        XCTAssertTrue(rows.contains { $0["auth"] as? Bool == true })
+        try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+            let resource = try resource("auth"), login = WebDAVCredential(username: "test", password: "test")
+            do { _ = try await resource.read(offset: 0, count: 4); XCTFail() }
+            catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
+            let data = try await resource.read(offset: 4, count: 4, credential: login)
+            XCTAssertEqual(data, Data([4, 5, 6, 7]))
+            // No ambient credentials from a previous resource/session.
+            _ = try await self.resource("ok").read(offset: 0, count: 4)
+            let rejected = try self.resource("reject-auth")
+            do { _ = try await rejected.read(offset: 0, count: 4, credential: login); XCTFail() }
+            catch { XCTAssertEqual(error as? NetworkMediaError, .http(401)) }
+            let rows = try requests()
+            XCTAssertEqual(rows.filter { ($0["path"] as? String)?.contains("reject-auth") == true }.count, 2)
+            XCTAssertEqual(rows.first { ($0["path"] as? String)?.contains("/ok/") == true }?["auth"] as? Bool, false)
+            XCTAssertEqual(rows.first?["auth"] as? Bool, false)
+            XCTAssertTrue(rows.contains { $0["auth"] as? Bool == true })
+        }
     }
+    func testRejectedCredentialsShareBudgetAcrossConcurrentScanAndPlayback() async throws {
+        try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+            let credential = WebDAVCredential(username: "test", password: "invalid-fixture")
+            let client = WebDAVClient(scope: try WebDAVScope(address: "http://127.0.0.1:\(port)/"),
+                                      credential: credential)
+            let resource = try resource("reject-auth")
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<6 {
+                    group.addTask {
+                        _ = try? await client.list(DAVPath("authdav"))
+                    }
+                    group.addTask {
+                        _ = try? await resource.read(offset: 0, count: 4, credential: credential)
+                    }
+                }
+            }
+            func listings() throws -> [[String: Any]] {
+                let trace = directory.appendingPathComponent("propfind")
+                guard FileManager.default.fileExists(atPath: trace.path) else { return [] }
+                return try String(contentsOf: trace).split(separator: "\n").map {
+                    try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+                }
+            }
+            let playbackRows = (try? requests()) ?? []
+            let scanRows = try listings()
+            let rejected = (playbackRows + scanRows).filter { $0["auth"] as? Bool == true }.count
+            XCTAssertGreaterThan(rejected, 0)
+            XCTAssertLessThanOrEqual(rejected, 2)
+            XCTAssertLessThanOrEqual(playbackRows.count + scanRows.count, 4)
+            XCTAssertEqual(AuthenticationRequestBudget.current.cooldown?.failures, rejected)
+            _ = try? await client.list(DAVPath("authdav"))
+            _ = try? await resource.read(offset: 0, count: 4, credential: credential)
+            XCTAssertEqual((try? requests().count) ?? 0, playbackRows.count)
+            XCTAssertEqual(try listings().count, scanRows.count)
+        }
+    }
+
+    func testReaderTreatsAuthenticated401AsTerminal() async throws {
+        try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+            let login = WebDAVCredential(username: "test", password: "test")
+            let reader = WebDAVMediaByteReader(resource: try resource("flaky-401"), credential: login)
+            do {
+                try await reader.stream(offset: 0, count: 1) { _ in XCTFail("Rejected read delivered data") }
+                XCTFail("Authenticated 401 must stop the read")
+            } catch { XCTAssertEqual(error as? WebDAVPlaybackFailure, .unauthorized) }
+            let rows = try requests()
+            XCTAssertEqual(rows.filter { $0["auth"] as? Bool == true }.count, 1)
+        }
+    }
+
+    func testUnauthorizedPreparationFailsBeforePlayerAndCooldownSendsNoRequest() async throws {
+        try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+            let login = WebDAVCredential(username: "test", password: "test")
+            let rejected = try resource("reject-auth")
+            let reader = WebDAVMediaByteReader(resource: rejected, credential: login)
+            let started = ProcessInfo.processInfo.systemUptime
+            do {
+                try await reader.prepareForPlayback()
+                XCTFail("An unauthorized file must fail before player creation")
+            } catch { XCTAssertEqual(error as? WebDAVPlaybackFailure, .unauthorized) }
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 2)
+            let rows = try requests()
+            XCTAssertEqual(rows.filter { $0["auth"] as? Bool == true }.count, 1)
+            let reopen = WebDAVMediaByteReader(resource: rejected, credential: login)
+            let cooldownStarted = ProcessInfo.processInfo.systemUptime
+            do {
+                try await reopen.prepareForPlayback()
+                XCTFail("Cooling down must fail locally")
+            } catch WebDAVPlaybackFailure.coolingDown(let seconds) {
+                XCTAssertGreaterThan(seconds, 0)
+            }
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - cooldownStarted, 2)
+            XCTAssertEqual(try requests().count, rows.count)
+        }
+    }
+
+    func testRejectedReaderStopsAnotherAccountAndUpdatedPassword() async throws {
+        try await AuthenticationRequestBudget.$current.withValue(AuthenticationRequestBudget(defaults: nil)) {
+            let login = WebDAVCredential(username: "test", password: "old")
+            let rejected = WebDAVMediaByteReader(resource: try resource("reject-auth"), credential: login)
+            do {
+                try await rejected.stream(offset: 0, count: 1) { _ in XCTFail() }
+                XCTFail()
+            } catch { XCTAssertEqual(error as? WebDAVPlaybackFailure, .unauthorized) }
+            let before = try requests().count
+            for credential in [WebDAVCredential(username: "different", password: "old"),
+                               WebDAVCredential(username: "test", password: "new")] {
+                let reader = WebDAVMediaByteReader(resource: try resource("ok"), credential: credential)
+                do {
+                    try await reader.stream(offset: 0, count: 1) { _ in XCTFail("Cooldown delivered data") }
+                    XCTFail("Changing credential bypassed cooldown")
+                } catch WebDAVPlaybackFailure.coolingDown {}
+            }
+            XCTAssertEqual(try requests().count, before)
+        }
+    }
+
     func testRealDigestChallengeAuthenticatesTheExactRangeResource() async throws {
         let resource = try resource("digest"), login = WebDAVCredential(username: "test", password: "test")
         let first = try await resource.read(offset: 0, count: 4, credential: login)
@@ -418,8 +538,51 @@ if sys.argv[2]=='tls':
         do { _ = try await task.value; XCTFail() } catch is CancellationError { }
         XCTAssertLessThan(Date().timeIntervalSince(start), 1)
     }
+    func testStreamingRangeDeliversFirstChunkBeforeBodyCompletes() async throws {
+        let resource = try resource("drip")
+        let started = Date()
+        var firstChunkAt: TimeInterval?
+        var collected = Data()
+        var chunks = 0
+        let delivered = try await resource.streamRange(offset: 0, count: 8192, credential: nil, transport: nil) { chunk in
+            if firstChunkAt == nil { firstChunkAt = Date().timeIntervalSince(started) }
+            chunks += 1
+            collected.append(chunk)
+        }
+        let finishedAt = Date().timeIntervalSince(started)
+        XCTAssertEqual(delivered, 8192)
+        XCTAssertEqual(collected, Data((0..<8192).map { UInt8($0 % 251) }))
+        XCTAssertGreaterThan(chunks, 1)
+        // The peer holds the tail back for 1.2 s; the first chunk must land
+        // well before the body completes.
+        XCTAssertLessThan(try XCTUnwrap(firstChunkAt), finishedAt - 0.6)
+    }
+    func testStreamingRangeCancellationStopsDelivery() async throws {
+        let resource = try resource("drip")
+        final class Box: @unchecked Sendable { var bytes = 0; var chunks = 0 }
+        let box = Box()
+        let task = Task {
+            try await resource.streamRange(offset: 0, count: 8192, credential: nil, transport: nil) { chunk in
+                box.bytes += chunk.count
+                box.chunks += 1
+            }
+        }
+        for _ in 0..<200 where box.chunks == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(box.chunks, 1)
+        XCTAssertEqual(box.bytes, 1024)
+        task.cancel()
+        do { _ = try await task.value; XCTFail() } catch is CancellationError { }
+        // The peer's tail arrives 1.2 s after the head; nothing more may be
+        // delivered after cancellation.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(box.chunks, 1)
+        XCTAssertEqual(box.bytes, 1024)
+    }
     func testSequentialWindowsGrowToTheBound() {
-        XCTAssertEqual(WebDAVMediaResource.firstReadBytes, 1024 * 1024)
+        XCTAssertEqual(WebDAVMediaResource.firstReadBytes, 256 * 1024)
+        XCTAssertEqual(WebDAVMediaResource.nextReadBytes(after: 256 * 1024), 1024 * 1024)
         XCTAssertEqual(WebDAVMediaResource.nextReadBytes(after: 1024 * 1024), 2 * 1024 * 1024)
         XCTAssertEqual(WebDAVMediaResource.nextReadBytes(after: 2 * 1024 * 1024), WebDAVMediaResource.maximumReadBytes)
         XCTAssertEqual(WebDAVMediaResource.nextReadBytes(after: WebDAVMediaResource.maximumReadBytes), WebDAVMediaResource.maximumReadBytes)
@@ -435,7 +598,8 @@ if sys.argv[2]=='tls':
         XCTAssertEqual(data.count, 2097169)
         XCTAssertEqual(data, Data((0..<2097169).map { UInt8($0 % 251) }))
         let rows = try requests()
-        XCTAssertEqual(rows.compactMap { $0["range"] as? String }, ["bytes=0-1048575", "bytes=1048576-2097168"])
+        XCTAssertEqual(rows.compactMap { $0["range"] as? String },
+                       ["bytes=0-262143", "bytes=262144-1310719", "bytes=1310720-2097168"])
         bridge.stop()
         do { _ = try await bridge.start(); XCTFail() } catch is CancellationError { }
         do { _ = try await session.data(from: url); XCTFail("Revoked URL remained live") } catch { }
@@ -497,8 +661,8 @@ if sys.argv[2]=='tls':
         // URLSession may retry a disconnected GET. Every attempted second
         // window fails the same version check; no third window is fetched.
         let rows = try requests().compactMap { $0["range"] as? String }
-        XCTAssertTrue(rows.contains("bytes=1048576-2097168"))
-        XCTAssertEqual(Set(rows), ["bytes=0-1048575", "bytes=1048576-2097168"])
+        XCTAssertTrue(rows.contains("bytes=262144-1310719"))
+        XCTAssertEqual(Set(rows), ["bytes=0-262143", "bytes=262144-1310719"])
     }
 
     func testPooledAuthenticationIsDirectoryScopedAndRedirectsAreNotFollowed() async throws {
@@ -652,6 +816,40 @@ if sys.argv[2]=='tls':
         let savedConnections = try await store.connections()
         XCTAssertEqual(savedConnections, [original])
         XCTAssertEqual(try listingPaths(), ["/scoped-dav/"])
+    }
+
+    func testByteReaderRetriesTransientFirstRequestZeroByteAnd503WithoutRetryingStaleOrDenied() async throws {
+        let zeroReader = WebDAVMediaByteReader(resource: try resource("flaky-zero"), credential: nil)
+        var zeroBytes = Data()
+        try await zeroReader.stream(offset: 0, count: 32) { zeroBytes.append($0) }
+        XCTAssertEqual(zeroBytes, Data((0..<32).map { UInt8($0 % 251) }))
+
+        let retry503Reader = WebDAVMediaByteReader(resource: try resource("flaky-503"), credential: nil)
+        var retry503Bytes = Data()
+        try await retry503Reader.stream(offset: 0, count: 32) { retry503Bytes.append($0) }
+        XCTAssertEqual(retry503Bytes, Data((0..<32).map { UInt8($0 % 251) }))
+
+        let staleReader = WebDAVMediaByteReader(resource: try resource("stale"), credential: nil)
+        do {
+            try await staleReader.stream(offset: 0, count: 32) { _ in XCTFail("Stale file must not deliver bytes") }
+            XCTFail("Expected staleFile error")
+        } catch {
+            XCTAssertEqual(error as? NetworkMediaPlaybackError, .staleFile)
+        }
+
+        let deniedReader = WebDAVMediaByteReader(resource: try resource("denied"), credential: nil)
+        do {
+            try await deniedReader.stream(offset: 0, count: 32) { _ in XCTFail("Denied file must not deliver bytes") }
+            XCTFail("Expected HTTP 403 error")
+        } catch {
+            XCTAssertEqual(error as? NetworkMediaError, .http(403))
+        }
+
+        let rows = try requests()
+        XCTAssertEqual(rows.filter { ($0["path"] as? String) == "/flaky-zero/video.mp4" }.count, 2)
+        XCTAssertEqual(rows.filter { ($0["path"] as? String) == "/flaky-503/video.mp4" }.count, 2)
+        XCTAssertEqual(rows.filter { ($0["path"] as? String) == "/stale/video.mp4" }.count, 1)
+        XCTAssertEqual(rows.filter { ($0["path"] as? String) == "/denied/video.mp4" }.count, 1)
     }
 }
 #endif

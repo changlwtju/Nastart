@@ -8,7 +8,224 @@ import SwiftUI
 import UIKit
 @testable import NastartTV
 
+#if targetEnvironment(simulator)
+final class TVHLSPlaybackEvidenceTests: XCTestCase {
+    @MainActor func testInstalledTranscodeWithNoSupplyRenegotiatesFromResumePoint() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let good = environment["NASTART_TV_HLS_EVIDENCE_FIXTURE"].flatMap(URL.init(string:)),
+              let stalled = environment["NASTART_TV_HLS_STALLED_FIXTURE"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("Requires the suspended local HLS request")
+        }
+        XCTAssertEqual(good.host, "127.0.0.1")
+        XCTAssertEqual(stalled.host, "127.0.0.1")
+        let start = 6.0
+        var retryPositions: [Double] = []
+        func resource(_ url: URL, _ position: Double) -> TVPlaybackSourceAdapter.Resource {
+            .init(url: url, origin: url, kind: .jellyfin, identity: "startup-watchdog-fixture",
+                start: position, duration: 20,
+                serverRoute: .init(url: url, sourceID: "fixture", playSessionID: nil, playMethod: "Transcode"),
+                weakLinkRendition: true)
+        }
+        let session = TVUnifiedPlaybackSession(source: .init(title: "Fixture",
+            load: { resource(stalled, start) }, weakLinkTranscode: { position, _ in
+                retryPositions.append(position)
+                return resource(good, position)
+            }))
+        defer { session.stop() }
+        await session.prepare()
+        let deadline = ProcessInfo.processInfo.systemUptime + 39
+        while retryPositions.isEmpty || session.loading || session.controls.seconds < start + 0.25 {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(retryPositions, [start])
+        XCTAssertNil(session.error)
+        XCTAssertFalse(session.loading)
+        XCTAssertGreaterThanOrEqual(session.controls.seconds, start + 0.25)
+    }
+
+    @MainActor func testAVRenditionWritesSupplyAndBufferEvidence() async throws {
+        guard let fixture = ProcessInfo.processInfo.environment["NASTART_TV_HLS_EVIDENCE_FIXTURE"] else {
+            throw XCTSkip("Requires the local synthetic HLS fixture")
+        }
+        let url = try XCTUnwrap(URL(string: fixture))
+        guard url.host == "127.0.0.1" else { return XCTFail("Expected a loopback media fixture") }
+        let intent = PlaybackIntent(sourceKind: .jellyfin, contentKind: .video,
+            itemIdentity: PlaybackItemIdentity(sourceKind: .jellyfin), displayTitle: "Fixture", directURL: url)
+        let plan = PlaybackPlanningPolicy.makePlan(intent: intent, url: url, duration: 20)
+        XCTAssertEqual(plan.enginePolicy, .systemAVPlayer)
+        let controls = TVUnifiedPlaybackControls()
+        controls.configure(plan, source: .init(url: url, origin: url, kind: .jellyfin, identity: "fixture",
+            serverRoute: .init(url: url, sourceID: "fixture", playSessionID: nil, playMethod: "Transcode")))
+        defer { controls.stop() }
+        controls.record("fixtureRenditionStarted", immediate: true)
+        let evidence = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+            .appendingPathComponent(TVPlaybackEvidence.filename)
+        var sessionLines: [Substring] = []
+        var restoredIntent = false
+        for _ in 0..<20 {
+            if !restoredIntent, controls.player?.currentItem?.status == .readyToPlay {
+                controls.av.restorePlaybackIntent()
+                restoredIntent = true
+            }
+            _ = controls.sampleNetworkReserve()
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let log = try? String(contentsOf: evidence, encoding: .utf8)
+            let lines = log?.split(separator: "\n") ?? []
+            if let marker = lines.last(where: { $0.contains("fixtureRenditionStarted") }),
+               let session = marker.split(separator: " ").first {
+                sessionLines = lines.filter { $0.hasPrefix(String(session) + " ") }
+            }
+            if sessionLines.contains(where: { $0.contains("transcodeRenditionObserved") })
+                && sessionLines.contains(where: { $0.contains("supplySample") && $0.contains("buffering=0") }) { break }
+        }
+        XCTAssertTrue(sessionLines.contains { $0.contains("bufferTransition") && $0.contains("bufferedAheadSeconds=") })
+        XCTAssertTrue(sessionLines.contains { $0.contains("supplySample") && $0.contains("bodyDeltaBytes=") })
+        XCTAssertTrue(sessionLines.contains { $0.contains("bufferTransition") && $0.contains("buffering=0") })
+        XCTAssertGreaterThan(controls.seconds, 0)
+        XCTAssertTrue(sessionLines.contains {
+            $0.contains("transcodeRenditionObserved") && $0.contains("transcoded=1")
+                && $0.contains("width=320") && $0.contains("height=180") && $0.contains("demandBps=350000")
+        })
+        XCTAssertFalse(sessionLines.contains { $0.contains("127.0.0.1") || $0.contains(".m3u8") })
+    }
+}
+#endif
+
 final class TVClientTests: XCTestCase {
+    func testTranscodeStartupDeadlineRespectsSupplyAndPause() {
+        var stalled = TVTranscodeStartupDeadline(installedAt: 100)
+        XCTAssertFalse(stalled.expired(now: 125.9, wantsPlayback: true, receivedSupply: false))
+        XCTAssertTrue(stalled.expired(now: 126, wantsPlayback: true, receivedSupply: false))
+
+        var slow = TVTranscodeStartupDeadline(installedAt: 100)
+        XCTAssertFalse(slow.expired(now: 123.2, wantsPlayback: true, receivedSupply: true))
+        XCTAssertFalse(slow.expired(now: 137, wantsPlayback: true, receivedSupply: false))
+        XCTAssertTrue(slow.expired(now: 145, wantsPlayback: true, receivedSupply: true))
+        XCTAssertFalse(slow.expired(now: 170, wantsPlayback: false, receivedSupply: false))
+        XCTAssertFalse(slow.expired(now: 174, wantsPlayback: true, receivedSupply: false))
+    }
+
+    func testPlaybackMenuReturnWindowRefreshesOnDismissal() {
+        var window = TVPlaybackExitWindow()
+        XCTAssertTrue(window.acceptsExit(at: 7))
+        window.returned(at: 7)
+        XCTAssertFalse(window.acceptsExit(at: 7.1))
+        window.returned(at: 7.3)
+        XCTAssertFalse(window.acceptsExit(at: 7.5))
+        XCTAssertTrue(window.acceptsExit(at: 7.76))
+    }
+
+    func testReadAheadPacingSlicesDebtAndImmediatelyReleasesOnUrgentRead() {
+        var pacer = KSReadAheadPacer()
+        XCTAssertEqual(pacer.delay(bytes: 1_000_000, elapsed: 0.002, rate: 8_000_000), 0.025)
+        XCTAssertEqual(pacer.delay(bytes: 0, elapsed: 0.002, rate: 8_000_000), 0.025)
+        XCTAssertEqual(pacer.delay(bytes: 0, elapsed: 0.002, rate: nil), 0)
+        XCTAssertEqual(pacer.delay(bytes: 0, elapsed: 0.002, rate: 8_000_000), 0)
+        XCTAssertEqual(pacer.delay(bytes: 32_768, elapsed: 0.020, rate: 8_000_000), 0)
+    }
+
+    func testReserveWatermarksUseSupplyAndRTTWithHysteresis() {
+        var reserve = PlaybackNetworkReserve()
+        reserve.sample(now: 0, ahead: 0, supply: 30, demand: 50)
+        reserve.sample(now: 3, ahead: 1, supply: 30, demand: 50)
+        XCTAssertEqual(reserve.watermarks(base: 16), .init(high: 30, low: 24))
+        reserve.sample(now: 10, ahead: 1, supply: nil, demand: 50, rttMilliseconds: 300)
+        XCTAssertEqual(reserve.watermarks(base: 16), .init(high: 60, low: 48))
+        for seconds in stride(from: 11.0, through: 61.0, by: 1) {
+            reserve.sample(now: seconds, ahead: 12, supply: nil, demand: 50)
+        }
+        XCTAssertEqual(reserve.watermarks(base: 16), .init(high: 16, low: 8))
+    }
+
+    func testWeakLinkJellyfinNegotiatesCappedTranscodeOnly() throws {
+        let client = client()
+        let request = try client.playbackRequest("movie", weakLinkBitrate: 12_000_000)
+        let data = try XCTUnwrap(request.httpBody)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(body["StartTimeTicks"] as? Int, 0)
+        XCTAssertEqual(body["MaxStreamingBitrate"] as? Int, 12_000_000)
+        XCTAssertEqual(body["EnableDirectPlay"] as? Bool, false)
+        XCTAssertEqual(body["AllowVideoStreamCopy"] as? Bool, false)
+        let response = try info(#"[{"Id":"source","Container":"mp4","SupportsDirectPlay":true,"TranscodingUrl":"Videos/movie/master.m3u8"}]"#)
+        XCTAssertEqual(try client.route(response, itemID: "movie", originalStream: true).playMethod, "DirectPlay")
+        XCTAssertEqual(try client.route(response, itemID: "movie", transcodeOnly: true).playMethod, "Transcode")
+    }
+
+    func testWeakLinkRequestsDuringRepeatedOrSustainedLowReserve() {
+        var repeated = PlaybackTVWeakLink()
+        var trigger: PlaybackTVWeakLink.Trigger?
+        for tick in 0...20 {
+            let now = Double(tick) / 2
+            let buffering = tick < 7 || tick >= 10
+            trigger = repeated.sample(now: now, ahead: buffering ? 0.1 : 0.98,
+                                      buffering: buffering, supply: 24_000_000, demand: 48_000_000)
+            if trigger != nil { break }
+        }
+        XCTAssertEqual(trigger, .repeatedBuffering)
+        XCTAssertEqual(repeated.transitions, 2)
+        XCTAssertLessThan(repeated.lowSeconds, 10)
+
+        var sustained = PlaybackTVWeakLink()
+        for tick in 0..<15 {
+            XCTAssertNil(sustained.sample(now: Double(tick) / 2, ahead: 0.1, buffering: true,
+                                          supply: 10_000_000, demand: 48_000_000))
+        }
+        XCTAssertEqual(sustained.sample(now: 7.5, ahead: 0.1, buffering: true,
+                                        supply: 10_000_000, demand: 48_000_000), .sustainedBuffering)
+    }
+
+    func testWeakLinkKeepsHealthyOriginalAndIgnoresBriefDipsAndGaps() {
+        var monitor = PlaybackTVWeakLink()
+        for tick in 0...180 {
+            let dip = (30...32).contains(tick) || (100...101).contains(tick)
+            XCTAssertNil(monitor.sample(now: Double(tick) / 2, ahead: dip ? 0.15 : 11.47,
+                buffering: dip, supply: dip ? 12_000_000 : 24_000_000, demand: 25_400_000))
+        }
+        XCTAssertEqual(monitor.transitions, 0)
+        XCTAssertNil(monitor.sample(now: 120, ahead: 0, buffering: true, supply: 0, demand: 25_000_000))
+        XCTAssertEqual(monitor.bufferingSeconds, 0)
+    }
+
+    func testTVSubtitlePriorityAndLegacyOffMigration() throws {
+        let tracks: [PlaybackDefaultSubtitlePolicy.Track] = [
+            .init(index: 2, language: "eng"),
+            .init(index: 3, language: "zho"),
+            .init(index: 4, language: "fra", isDefault: true),
+            .init(index: 5, language: "spa", isForced: true)
+        ]
+        func pick(_ candidates: [PlaybackDefaultSubtitlePolicy.Track], choice: Int? = nil, server: Int? = nil) -> Int? {
+            TVPlaybackKSOptions.initialSubtitle(tracks: candidates, choice: choice, serverDefault: server,
+                                                 preferredLanguages: ["zh-Hans", "en"])
+        }
+        XCTAssertEqual(pick(tracks, server: 3), 3)
+        XCTAssertEqual(pick(tracks), 5)
+        XCTAssertEqual(pick(Array(tracks.prefix(3))), 4)
+        XCTAssertEqual(pick(Array(tracks.prefix(2))), 3)
+        XCTAssertEqual(pick(Array(tracks.prefix(1))), 2)
+        XCTAssertEqual(pick(tracks, choice: -1, server: 3), -1)
+        XCTAssertEqual(pick(tracks, choice: 2, server: 3), 2)
+        let data = Data(#"{"positionSeconds":12,"durationSeconds":60,"subtitlesDisabled":true,"updatedAt":0}"#.utf8)
+        let prior = try JSONDecoder().decode(LocalPlaybackResumeStore.Entry.self, from: data)
+        XCTAssertTrue(prior.subtitlesDisabled)
+        XCTAssertNil(prior.tvSubtitleSelection)
+        let suite = "tv-subtitles-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LocalPlaybackResumeStore(defaults: defaults)
+        store.save(key: "chosen", position: 12, duration: 600, audioTrackID: nil, subtitleTrackID: nil,
+                   subtitlesDisabled: true, explicitTVSubtitleChoice: true)
+        store.save(key: "unselected", position: 12, duration: 600, audioTrackID: nil, subtitleTrackID: nil,
+                   subtitlesDisabled: nil)
+        let reread = LocalPlaybackResumeStore(defaults: defaults)
+        XCTAssertEqual(reread.entry(for: "chosen")?.tvSubtitleSelection, -1)
+        XCTAssertNil(reread.entry(for: "unselected")?.tvSubtitleSelection)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(defaults.data(forKey: "playback.localResume.v1")))
+            as? [String: [String: Any]])
+        XCTAssertNil(json["unselected"]?["subtitlesDisabled"])
+    }
+
     @MainActor func testAwaitedSourceChangeDoesNotReplaceAnInvalidatedTimeline() async throws {
         let requested = expectation(description: "candidate requested")
         let discarded = expectation(description: "candidate discarded")
@@ -4399,6 +4616,19 @@ final class TVFavoritesRecentsCreatePlaylistAndRoutePolicyTests: XCTestCase {
         XCTAssertEqual(host.activeSourceSongID, "song-sleep-1")
         host.stopAndClear()
         XCTAssertNil(host.activeSourceSongID)
+    }
+
+    func testTVAudioSessionOutputMetricsFormatting() {
+        let formatted = TVAudioPlaybackSession.audioSessionOutputMetrics(
+            sampleRateHz: 48_000,
+            outputChannels: 2,
+            ioBufferDuration: 0.0232,
+            outputLatency: 0.0155
+        )
+        XCTAssertEqual(
+            formatted,
+            "sampleRateHz=48000.00 outChannels=2 ioBufferMs=23.200 latencyMs=15.500"
+        )
     }
 
     func testTVVideoFolderQueueBuilderFiltersAudioAndSelectsTargetVideo() {

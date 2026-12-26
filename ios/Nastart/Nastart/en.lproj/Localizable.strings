@@ -2,6 +2,9 @@
 "tab.devices" = "Devices";
 "tab.tasks" = "Tasks";
 "tab.mine" = "Mine";
+"sidebar.toggle.show" = "Show Sidebar";
+"sidebar.toggle.hide" = "Hide Sidebar";
+"sidebar.title" = "Navigation";
 
 "status.online" = "Online";
 "status.installed" = "Installed";
@@ -41,6 +44,8 @@
 "action.info" = "More information";
 "action.view" = "View";
 "action.clear" = "Clear";
+"action.back" = "Back";
+"action.close" = "Close";
 "action.cancel" = "Cancel";
 "action.dismiss" = "Dismiss";
 "action.ok" = "OK";
@@ -334,6 +339,52 @@
 "devices.container.agent_required" = "Container logs and controls are not available in this version. Use DSM Container Manager for these actions.";
 "devices.packages.empty" = "DSM did not return any recognizable installed packages.";
 "devices.packages.footer" = "Only installed user packages returned by DSM are shown. Status comes from the package service.";
+"devices.files.change.create" = "New Folder";
+"devices.files.change.rename" = "Rename";
+"devices.files.change.delete" = "Delete File";
+"devices.files.change.name" = "Name";
+"devices.files.change.save" = "Save";
+"devices.files.change.delete_warning" = "This deletes the file from the NAS. Recovery depends on the shared folder’s settings.";
+"devices.files.change.invalid_name" = "Use a single name with no slashes, colon, or leading or trailing spaces.";
+"devices.files.change.invalid" = "The name or file location is invalid.";
+"devices.files.change.unavailable" = "File Station couldn’t complete this action. Check your connection and permissions.";
+"devices.files.change.source_changed" = "The NAS connection changed. Reopen the folder before trying again.";
+"devices.files.change.item_changed" = "The file has changed. Review the refreshed folder before trying again.";
+"devices.files.change.busy" = "Another file operation is in progress.";
+"devices.files.change.unconfirmed" = "The NAS didn’t confirm the result. Review the refreshed folder before trying again.";
+"devices.files.change.rejected" = "The NAS declined this action (DSM %@).";
+"devices.files.upload.title" = "Upload File";
+"devices.files.upload.description" = "Upload the selected files to the folder below. Existing files with the same name are kept.";
+"devices.files.upload.in_progress" = "Preparing or uploading the file…";
+"devices.files.upload.cancel" = "Cancel Upload";
+"devices.files.upload.unreadable" = "This file couldn’t be read or prepared for upload.";
+"devices.files.upload.exists" = "A file with this name already exists. The existing file was kept.";
+"devices.files.upload.results" = "Upload results";
+"devices.files.upload.done" = "Uploaded";
+"devices.files.upload.remaining" = "Some files were not attempted. Review the folder before trying again.";
+"devices.files.edit.title" = "Edit Text";
+"devices.files.edit.create" = "New Text File";
+"devices.files.edit.format" = "Format";
+"devices.files.edit.content" = "File contents";
+"devices.files.edit.checking" = "Checking NAS write access…";
+"devices.files.edit.timeout" = "The NAS took too long to respond. Try again.";
+"devices.files.edit.file_station_session_required" = "Editing needs a File Station session for this connection.";
+"devices.files.edit.read_only" = "The current NAS account cannot write to this file or folder.";
+"devices.files.edit.unsupported" = "Edit UTF-8 text up to 1 MB. Unsupported files can still be previewed.";
+"devices.files.edit.discard" = "Discard unsaved text?";
+"devices.files.edit.discard_action" = "Discard Changes";
+"devices.files.edit.hint_custom_ext" = "You can type an extension directly, such as config.yaml, app.ini, or .env.";
+"devices.files.edit.conflict_title" = "Local Draft Preserved";
+"devices.files.edit.conflict_hint" = "Saving to the original file is locked to prevent overwriting newer NAS changes or blind retries. Copy your draft or save it as a new copy in the same folder.";
+"devices.files.edit.copy_draft" = "Copy Draft";
+"devices.files.edit.copy_name" = "Copy File Name";
+"devices.files.edit.copy_invalid_name" = "Enter a different name with a supported text format.";
+"devices.files.edit.save_copy" = "Save as Copy";
+"devices.files.share_or_open" = "Share / Open in Other Apps";
+"devices.files.copy_content" = "Copy Content";
+"devices.files.copied" = "Copied";
+"devices.files.quicklook" = "Quick Look";
+"devices.files.text_view" = "Text View";
 "devices.files.favorites" = "Folders";
 "devices.files.actions" = "Actions";
 "devices.files.preview" = "Preview";
@@ -561,7 +612,10 @@
 "mine.plus.subtitle" = "More cards, iCloud sync, devices, and themes.";
 "mine.plus.action" = "View Plus";
 "mine.sign_out.connected_footer %@" = "Connected to %@. Disconnecting only removes the NAS session from this device.";
-"mine.section.settings" = "Settings";
+"mine.section.account" = "Account";
+"mine.section.preferences" = "Preferences";
+"mine.section.support" = "Help & About";
+"mine.section.nas_connection" = "NAS Connection";
 "mine.launchpad.title" = "Launchpad";
 "mine.launchpad.description" = "Themes, layout, density, and card items.";
 "mine.preferences.title" = "Preferences";
@@ -588,6 +642,7 @@
 "plus.feature.cards" = "More launchpad cards";
 "plus.feature.icloud" = "Automatic iCloud sync";
 "plus.feature.themes" = "Glass Deck theme";
+"plus.feature.photos" = "Smart Photo Indexing";
 "plus.feature.reminders" = "More reminders and watchers";
 "plus.status.free" = "Free";
 "plus.status.active" = "Plus Active";
@@ -600,6 +655,8 @@
 "plus.plan.monthly.display_price %@" = "%@ / month";
 "plus.plan.yearly.display_price %@" = "%@ / year";
 "plus.pricing.loading" = "Loading subscription options…";
+"plus.overview.member_benefits" = "Included with Plus";
+"plus.purchase.subscribe" = "Subscribe with the App Store";
 "plus.purchase.processing" = "Contacting the App Store";
 "plus.purchase.pending" = "Purchase pending approval or payment. Plus activates after it completes.";
 "plus.action.restore" = "Restore Purchases";
@@ -741,6 +798,7 @@
 "mine.licenses.unavailable" = "Third-party acknowledgements could not be loaded.";
 "mine.licenses.notice_unavailable" = "License text unavailable.";
 "mine.licenses.notice_title" = "License & Copyright Notice";
+"mine.licenses.copy_notice" = "Copy Full License";
 "mine.licenses.first_party_summary" = "Maintained within the Nastart repository and distributed with the app.";
 "mine.sign_out" = "Disconnect NAS";
 "mine.sign_out.footer" = "This removes the current NAS session from this device. Plus remains tied to your App Store purchase.";
@@ -1019,6 +1077,8 @@
 "diagnostics.snapshot.initial_timeout" = "Initial NAS data load timed out; entering basic mode first";
 "diagnostics.snapshot.completed" = "NAS snapshot loaded";
 "diagnostics.certificate.pin_mismatch" = "Connection rejected because the trusted HTTPS certificate changed";
+"diagnostics.files.folder_inconsistent" = "File Station returned an incomplete folder listing";
+"service.detail.certificate_untrusted" = "HTTPS certificate verification failed. Verify the certificate on the server.";
 "diagnostics.package.status_summary" = "Package status parsing completed";
 "diagnostics.refresh.applied" = "Refresh snapshot applied";
 "diagnostics.refresh.inventory_preserved" = "Incomplete refresh kept existing services";
@@ -1323,6 +1383,14 @@
 /* Playback status strip */
 "player.status.time" = "Current time";
 "player.status.download_speed" = "Playback download speed";
+"player.status.preparing_transcode" = "Preparing transcode stream…";
+"player.status.weak_link_switching" = "Connection is slow. Preparing a lower bitrate…";
+"player.status.weak_link_switch_failed" = "Could not switch to a lower bitrate. Waiting for the original stream.";
+"player.status.weak_link_rendition" = "Using a lower bitrate and waiting for data.";
+"player.status.buffered" = "Buffered";
+"player.status.mode.direct" = "Direct";
+"player.status.mode.transcode" = "Transcode";
+"player.status.mode.transcode_bitrate" = "Transcode %@ Mbps";
 "player.status.battery" = "Battery";
 "player.status.charging" = "Charging";
 "player.status.network_unknown" = "Network pending";
@@ -1401,6 +1469,7 @@
 "plus.overview.cards" = "Arrange your favorite services";
 "plus.overview.icloud" = "Automatically sync supported launchpad layout, preferences, and tasks; local data stays intact if expired";
 "plus.overview.themes" = "Unlock translucent gradient Glass Deck; Flow and Rail layouts stay free";
+"plus.overview.photos" = "On-device Vision face clustering, naming & merging, OCR & scene keyword search, plus iCloud index sync";
 "plus.overview.reminders" = "Keep track of what needs attention";
 "plus.overview.scope" = "Core features (cards, connections, alerts, Flow and Rail themes) stay free; local data is preserved if Plus expires.";
 "plus.overview.tv_sync" = "iCloud sync is disabled in this Apple TV build; local settings and tasks stay on device";
@@ -1458,6 +1527,7 @@
 
 /* NetworkMedia: Simplified Chinese source text is the key. */
 "存储与媒体" = "Storage & Media";
+"相册" = "Photos";
 "浏览文件 · 整理媒体库" = "Browse files · Organize libraries";
 "当前 NAS" = "Current NAS";
 "未选择" = "Not selected";
@@ -1908,6 +1978,7 @@
 "player.queue.repeat.one" = "Repeat One";
 "player.queue.shuffle" = "Shuffle";
 "player.queue.remove" = "Remove";
+"player.queue.remove.item" = "Remove %@";
 "player.queue.clear" = "Clear Queue";
 
 "audio.player.minimize" = "Minimize Player";
@@ -2087,17 +2158,17 @@
 "mine.theme.sample.scope.favorites" = "Favorites";
 "mine.theme.sample.scope.resources" = "Resources";
 "mine.theme.sample.scope.attention" = "Attention";
-"mine.theme.sample.series" = "Harbor Lights";
-"mine.theme.sample.series.detail" = "Series · 2 seasons";
+"mine.theme.sample.series" = "Sample Item";
+"mine.theme.sample.series.detail" = "Sample group · 2 items (preview only)";
 "mine.theme.sample.storage" = "Sample storage";
-"mine.theme.sample.storage.detail" = "2.9 TB available";
-"mine.theme.sample.reminder" = "Certificate renewal";
-"mine.theme.sample.reminder.detail" = "Due in 7 days";
-"mine.theme.sample.back" = "Back to favorites";
-"mine.theme.sample.season %lld" = "Season %lld";
-"mine.theme.sample.episode.one" = "Arrival";
-"mine.theme.sample.episode.two" = "The Lighthouse";
-"mine.theme.sample.episode.detail" = "Episode 1 · 42 min";
+"mine.theme.sample.storage.detail" = "Sample · 2.9 TB available";
+"mine.theme.sample.reminder" = "Sample reminder";
+"mine.theme.sample.reminder.detail" = "Sample · Due in 7 days";
+"mine.theme.sample.back" = "Back to sample list";
+"mine.theme.sample.season %lld" = "Sample Group %lld";
+"mine.theme.sample.episode.one" = "Sample Entry 1 (demo only)";
+"mine.theme.sample.episode.two" = "Sample Entry 2 (demo only)";
+"mine.theme.sample.episode.detail" = "Sample style row · No live NAS library";
 
 "mine.players.audio.cellular_mp3" = "Cellular transcoding (MP3)";
 "mine.players.audio.help" = "About text display";
@@ -2110,3 +2181,25 @@
 "connect.validation.port_range" = "Port must be a number between 1 and 65535";
 "tasks.watch.auto_help" = "Automatic monitoring rules";
 "tasks.watch.auto_help.body" = "Nastart periodically checks certificate validity and trust, primary domain reachability, Agent heartbeat status, and storage high-water alerts (>=85%), logging transitions in Pending and History. Open any watch item for read-only details or create a reminder on demand.";
+
+"connect.error.login.cooldown" = "Authentication requests are paused for about %d more seconds.";
+"connect.error.login.session_expired" = "The DSM session expired. Reconnect and try again.";
+"connect.error.login.webdav_unauthorized" = "WebDAV rejected authentication. Check the account and password in Connection Settings.";
+"connect.error.login.http_unauthorized" = "The server returned HTTP 401. Check Connection Settings and the authentication method.";
+"connect.error.login.in_progress" = "A DSM login is already in progress.";
+
+"diagnostics.export.recent_playback_evidence" = "Recent playback evidence";
+"diagnostics.media.webdav_auth" = "WebDAV playback authentication";
+"diagnostics.login.source_blocked" = "DSM blocked this login source";
+"diagnostics.login.local_cooldown" = "DSM login is in local cooldown";
+"diagnostics.media.proxy_transfer_cancelled" = "Media transfer cancelled";
+"diagnostics.playback.next.preload_skipped" = "Preload skipped";
+"diagnostics.playback.next.preload_failed" = "Preload failed";
+
+"WebDAV 服务器先前返回 HTTP 401。本机冷却中，约 %lld 秒后可自动重试。核对连接后可选择重试。" = "The WebDAV server previously returned HTTP 401. Automatic retry is available in about %lld seconds. Check the connection before retrying manually.";
+"WebDAV 服务器返回 HTTP 401。请在连接管理核对账号和密码。若同一账号在其他网络可用，请管理员检查当前网络来源是否被封锁。" = "The WebDAV server returned HTTP 401. Check the account and password in Connections. If the same account works on another network, ask the administrator to check whether this connection source was blocked.";
+"当前网络无法连接 WebDAV 服务器。请检查网络与已保存的服务器地址后重试。" = "This network could not reach the WebDAV server. Check the network and the saved server address, then try again.";
+
+"diagnostics.filter.window" = "Diagnostic Time Range";
+"diagnostics.filter.launch" = "Current Launch";
+"diagnostics.login.budget" = "Authentication Request Budget";

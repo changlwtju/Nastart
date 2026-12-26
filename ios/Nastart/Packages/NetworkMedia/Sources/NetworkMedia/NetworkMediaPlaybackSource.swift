@@ -18,8 +18,11 @@ public struct NetworkMediaPlaybackSource: Sendable {
     public let byteCount: Int64
     public let fileExtension: String
     public let stableID: String
-    private let ftpResource: FTPMediaResource?
-    public var playbackFailureMessage: String? { ftpResource?.playbackFailure?.errorDescription }
+    private let validatedReader: (any NetworkMediaByteReader)?
+    public var playbackFailureMessage: String? {
+        (validatedReader as? FTPMediaResource)?.playbackFailure?.errorDescription
+            ?? (validatedReader as? WebDAVMediaByteReader)?.playbackFailure?.errorDescription
+    }
     /// Ignore a saved position for this one playback. The saved position is overwritten as it plays.
     public var startsFromBeginning = false
 
@@ -40,7 +43,7 @@ public struct NetworkMediaPlaybackSource: Sendable {
         else { bytes = try WebDAVMediaResource(library: library, file: file).byteCount }
         try self.init(library: library, file: file, transport: .bridge(playbackURL),
                       title: title, bytes: bytes, origin: scope.baseURL,
-                      ftpResource: validatedReader as? FTPMediaResource)
+                      validatedReader: validatedReader)
     }
 
     init(library: NetworkLibrary, file: RemoteMediaEntry, credential: WebDAVCredential?, title: String) throws {
@@ -50,15 +53,15 @@ public struct NetworkMediaPlaybackSource: Sendable {
 
     init(library: NetworkLibrary, file: RemoteMediaEntry, reader: any NetworkMediaByteReader, title: String) throws {
         try self.init(library: library, file: file, transport: .reader(reader), title: title, bytes: reader.byteCount,
-                      origin: WebDAVScope(storageAddress: library.address).baseURL, ftpResource: reader as? FTPMediaResource)
+                      origin: WebDAVScope(storageAddress: library.address).baseURL, validatedReader: reader)
     }
 
     private init(library: NetworkLibrary, file: RemoteMediaEntry, transport: Transport, title: String,
-                 bytes: Int64, origin: URL, ftpResource: FTPMediaResource?) throws {
+                 bytes: Int64, origin: URL, validatedReader: (any NetworkMediaByteReader)?) throws {
         guard library.files.contains(file), file.path != library.root, file.path.isWithin(library.root),
               file.size == bytes, bytes > 0 else { throw NetworkMediaPlaybackError.staleFile }
         self.transport = transport
-        self.ftpResource = ftpResource
+        self.validatedReader = validatedReader
         originURL = origin
         self.title = title; byteCount = bytes
         fileExtension = (file.path.name as NSString).pathExtension.lowercased()

@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Route-owned, bounded evidence. URI digests are comparison keys only and are
@@ -201,6 +202,386 @@ enum PlaybackStageTiming {
     }
 }
 
+/// Purely observational 4-point cold-start timing tracer unified by `traceID`.
+/// Emits sanitized timing milestones without affecting any playback decision or timeout.
+final class PlaybackColdStartTracer: @unchecked Sendable {
+    enum Route: String, Sendable {
+        case direct
+        case transcode
+    }
+
+    enum ResponseKind: Equatable, Hashable, Sendable {
+        case directRange206
+        case directHTTP(Int)
+        case hlsMaster
+        case hlsPlaylist
+        case hlsSegment
+
+        var rawValue: String {
+            switch self {
+            case .directRange206: return "direct_range_206"
+            case .directHTTP(let code): return "direct_http_\(code)"
+            case .hlsMaster: return "hls_master"
+            case .hlsPlaylist: return "hls_playlist"
+            case .hlsSegment: return "hls_segment"
+            }
+        }
+
+        var isMediaPayload: Bool {
+            switch self {
+            case .directRange206, .directHTTP, .hlsSegment:
+                return true
+            case .hlsMaster, .hlsPlaylist:
+                return false
+            }
+        }
+    }
+
+    private struct PendingFirstByte {
+        let responseKind: ResponseKind
+        let httpStatus: Int?
+        let uptime: TimeInterval
+    }
+
+    private struct TraceState {
+        var lastUpdated: TimeInterval
+        var t0Uptime: TimeInterval?
+        var t1Uptime: TimeInterval?
+        var firstByteAny: (uptime: TimeInterval, kind: ResponseKind)?
+        var firstByteMedia: (uptime: TimeInterval, kind: ResponseKind)?
+        var recordedResponseKinds: Set<ResponseKind> = []
+        var pendingPreT1FirstBytes: [PendingFirstByte] = []
+        var firstFrameUptime: TimeInterval?
+        var didRecordResumeProgress = false
+    }
+
+    static let shared = PlaybackColdStartTracer()
+
+    private let lock = NSLock()
+    private var traces: [String: TraceState] = [:]
+    private let maxTraces = 64
+    private let emit: @Sendable (String, [String: String]) -> Void
+
+    init(emit: (@Sendable (String, [String: String]) -> Void)? = nil) {
+        self.emit = emit ?? { stage, details in
+            DiagnosticLogStore.shared.record(
+                .info,
+                categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.playback.cold_start.\(stage)",
+                details: details,
+                retainForPlayback: stage == "t3_first_frame" || stage == "t4_resume_plus_two"
+            )
+        }
+    }
+
+    static func makeTraceID() -> String {
+        String(UUID().uuidString.prefix(8))
+    }
+
+    static func isLoopbackProxy(_ url: URL) -> Bool {
+        let host = url.host?.lowercased()
+        return host == "127.0.0.1" || host == "localhost"
+    }
+
+    func recordPlayTap(
+        traceID: String?,
+        entrySource: String,
+        isResume: Bool,
+        plannedStartSeconds: Double,
+        container: String?,
+        bitrate: Int?,
+        networkType: String?,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        guard let normalizedTraceID = normalizedTrace(traceID), now.isFinite else { return }
+        let shouldEmit: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            if traces[normalizedTraceID]?.t0Uptime != nil {
+                return false
+            }
+            var state = traces[normalizedTraceID] ?? TraceState(lastUpdated: now)
+            state.t0Uptime = now
+            state.lastUpdated = now
+            traces[normalizedTraceID] = state
+            pruneLockedIfNeeded()
+            return true
+        }()
+        guard shouldEmit else { return }
+        let safeStart = plannedStartSeconds.isFinite && plannedStartSeconds >= 0 ? plannedStartSeconds : 0
+        let safeContainer = Self.sanitizedToken(container?.lowercased()) ?? "unknown"
+        let safeNetwork = Self.sanitizedToken(networkType?.lowercased()) ?? "unknown"
+        let safeEntry = Self.sanitizedToken(entrySource) ?? "unknown"
+        emit("t0_play_tap", [
+            "traceID": normalizedTraceID,
+            "playbackTraceID": normalizedTraceID,
+            "stage": "t0_play_tap",
+            "entrySource": safeEntry,
+            "isResume": isResume ? "yes" : "no",
+            "plannedStartSeconds": String(format: "%.3f", safeStart),
+            "container": safeContainer,
+            "bitrate": bitrate.flatMap { $0 > 0 ? String($0) : nil } ?? "unknown",
+            "networkType": safeNetwork
+        ])
+    }
+
+    func recordMediaURLReady(
+        traceID: String?,
+        playbackInfoMs: Int?,
+        route: Route,
+        viaLocalProxy: Bool,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        guard let normalizedTraceID = normalizedTrace(traceID), now.isFinite else { return }
+        let t0: TimeInterval?
+        let flushedPending: [PendingFirstByte]
+        let shouldEmit: Bool
+        lock.lock()
+        if traces[normalizedTraceID]?.t1Uptime != nil {
+            t0 = nil
+            flushedPending = []
+            shouldEmit = false
+        } else {
+            var state = traces[normalizedTraceID] ?? TraceState(lastUpdated: now)
+            state.t1Uptime = now
+            state.lastUpdated = now
+            t0 = state.t0Uptime
+            flushedPending = state.pendingPreT1FirstBytes
+            state.pendingPreT1FirstBytes.removeAll()
+            traces[normalizedTraceID] = state
+            pruneLockedIfNeeded()
+            shouldEmit = true
+        }
+        lock.unlock()
+        guard shouldEmit else { return }
+        emit("t1_media_url_ready", [
+            "traceID": normalizedTraceID,
+            "playbackTraceID": normalizedTraceID,
+            "stage": "t1_media_url_ready",
+            "playbackInfoMs": playbackInfoMs.map { String(max($0, 0)) } ?? "-",
+            "route": route.rawValue,
+            "viaLocalProxy": viaLocalProxy ? "yes" : "no",
+            "t1MinusT0Ms": Self.deltaMilliseconds(from: t0, to: now)
+        ])
+        for pending in flushedPending {
+            emitFirstByte(
+                traceID: normalizedTraceID,
+                responseKind: pending.responseKind,
+                httpStatus: pending.httpStatus,
+                t1: now,
+                t0: t0,
+                observedAt: pending.uptime,
+                prewarmedBeforeT1: true
+            )
+        }
+    }
+
+    func recordFirstByte(
+        traceID: String?,
+        responseKind: ResponseKind,
+        httpStatus: Int?,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        guard let normalizedTraceID = normalizedTrace(traceID), now.isFinite else { return }
+        let t1: TimeInterval?
+        let t0: TimeInterval?
+        let shouldEmit: Bool
+        lock.lock()
+        var state = traces[normalizedTraceID] ?? TraceState(lastUpdated: now)
+        if state.recordedResponseKinds.contains(responseKind) {
+            t1 = nil
+            t0 = nil
+            shouldEmit = false
+        } else {
+            state.recordedResponseKinds.insert(responseKind)
+            if state.firstByteAny == nil {
+                state.firstByteAny = (now, responseKind)
+            }
+            if responseKind.isMediaPayload && state.firstByteMedia == nil {
+                state.firstByteMedia = (now, responseKind)
+            }
+            state.lastUpdated = now
+            t1 = state.t1Uptime
+            t0 = state.t0Uptime
+            if t1 == nil && !responseKind.isMediaPayload {
+                // Cellular VOD prewarm can fetch hls_master/hls_playlist before t1_media_url_ready.
+                // Hold until t1 arrives so t2MinusT1Ms is computed instead of permanently emitting "-".
+                state.pendingPreT1FirstBytes.append(
+                    PendingFirstByte(responseKind: responseKind, httpStatus: httpStatus, uptime: now)
+                )
+                shouldEmit = false
+            } else {
+                shouldEmit = true
+            }
+            traces[normalizedTraceID] = state
+            pruneLockedIfNeeded()
+        }
+        lock.unlock()
+        guard shouldEmit else { return }
+        emitFirstByte(
+            traceID: normalizedTraceID,
+            responseKind: responseKind,
+            httpStatus: httpStatus,
+            t1: t1,
+            t0: t0,
+            observedAt: now,
+            prewarmedBeforeT1: false
+        )
+    }
+
+    func recordFirstFrame(
+        traceID: String?,
+        engine: String,
+        positionSeconds: Double,
+        resumed: Bool = false,
+        rendererTraceID: String? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        guard let normalizedTraceID = normalizedTrace(traceID), now.isFinite else { return }
+        let t0: TimeInterval?
+        let t1: TimeInterval?
+        let t2Ref: (uptime: TimeInterval, kind: ResponseKind)?
+        let flushedPending: [PendingFirstByte]
+        let shouldEmit: Bool
+        lock.lock()
+        var state = traces[normalizedTraceID] ?? TraceState(lastUpdated: now)
+        if state.firstFrameUptime != nil {
+            t0 = nil
+            t1 = nil
+            t2Ref = nil
+            flushedPending = []
+            shouldEmit = false
+        } else {
+            state.firstFrameUptime = now
+            state.lastUpdated = now
+            t0 = state.t0Uptime
+            t1 = state.t1Uptime
+            t2Ref = state.firstByteMedia ?? state.firstByteAny
+            flushedPending = state.pendingPreT1FirstBytes
+            state.pendingPreT1FirstBytes.removeAll()
+            traces[normalizedTraceID] = state
+            pruneLockedIfNeeded()
+            shouldEmit = true
+        }
+        lock.unlock()
+        guard shouldEmit else { return }
+        for pending in flushedPending {
+            emitFirstByte(
+                traceID: normalizedTraceID,
+                responseKind: pending.responseKind,
+                httpStatus: pending.httpStatus,
+                t1: t1 ?? t0,
+                t0: t0,
+                observedAt: pending.uptime,
+                prewarmedBeforeT1: true
+            )
+        }
+        let safePosition = positionSeconds.isFinite && positionSeconds >= 0 ? positionSeconds : 0
+        var fields = [
+            "traceID": normalizedTraceID,
+            "playbackTraceID": normalizedTraceID,
+            "stage": "t3_first_frame",
+            "engine": Self.sanitizedToken(engine) ?? "unknown",
+            "t3MinusT0Ms": Self.deltaMilliseconds(from: t0, to: now),
+            "t3MinusT2Ms": Self.deltaMilliseconds(from: t2Ref?.uptime, to: now),
+            "t2ReferenceKind": t2Ref?.kind.rawValue ?? "none",
+            "positionSeconds": String(format: "%.3f", safePosition),
+            "launchKind": resumed ? "resume" : "fromBeginning"
+        ]
+        if resumed { fields["resumeFirstFrameMs"] = fields["t3MinusT0Ms"] }
+        if let rendererTraceID = normalizedTrace(rendererTraceID) { fields["rendererTraceID"] = rendererTraceID }
+        emit("t3_first_frame", fields)
+    }
+
+    func recordResumeProgress(
+        traceID: String?, initialSeconds: Double, positionSeconds: Double,
+        isPlaying: Bool, hasUserSeek: Bool, rendererTraceID: String? = nil,
+        previousClock: (seconds: Double, uptime: TimeInterval)? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        guard isPlaying, !hasUserSeek, initialSeconds.isFinite, initialSeconds > 0,
+              positionSeconds.isFinite, positionSeconds - initialSeconds >= 2, now.isFinite,
+              let traceID = normalizedTrace(traceID) else { return }
+        let times: (tap: TimeInterval, firstFrame: TimeInterval)? = lock.withLock {
+            guard var state = traces[traceID], !state.didRecordResumeProgress,
+                  let tap = state.t0Uptime, let firstFrame = state.firstFrameUptime,
+                  tap <= firstFrame, firstFrame <= now else { return nil }
+            state.lastUpdated = now
+            state.didRecordResumeProgress = true
+            traces[traceID] = state
+            return (tap, firstFrame)
+        }
+        guard let times else { return }
+        var fields = [
+            "traceID": traceID, "playbackTraceID": traceID, "stage": "t4_resume_plus_two",
+            "initialSeconds": String(format: "%.3f", initialSeconds),
+            "positionSeconds": String(format: "%.3f", positionSeconds),
+            "t4MinusT0Ms": Self.deltaMilliseconds(from: times.tap, to: now),
+            "t4MinusT3Ms": Self.deltaMilliseconds(from: times.firstFrame, to: now),
+            "evidence": "advancingEngineClockNotSeededPositionOrPresentation"
+        ]
+        if let rendererTraceID = normalizedTrace(rendererTraceID) { fields["rendererTraceID"] = rendererTraceID }
+        fields["thresholdOvershootMediaSeconds"] = String(format: "%.3f", positionSeconds - initialSeconds - 2)
+        if let previousClock, previousClock.seconds.isFinite,
+           now > previousClock.uptime, now - previousClock.uptime <= 2.5 {
+            fields["clockSampleIntervalMs"] = Self.deltaMilliseconds(from: previousClock.uptime, to: now)
+            fields["clockSampleAdvanceSeconds"] = String(format: "%.3f", positionSeconds - previousClock.seconds)
+        }
+        emit("t4_resume_plus_two", fields)
+    }
+
+    private func emitFirstByte(
+        traceID: String,
+        responseKind: ResponseKind,
+        httpStatus: Int?,
+        t1: TimeInterval?,
+        t0: TimeInterval?,
+        observedAt: TimeInterval,
+        prewarmedBeforeT1: Bool
+    ) {
+        var details: [String: String] = [
+            "traceID": traceID,
+            "playbackTraceID": traceID,
+            "stage": "t2_first_byte",
+            "responseKind": responseKind.rawValue,
+            "httpStatus": httpStatus.map(String.init) ?? "-",
+            "t2MinusT1Ms": Self.deltaMilliseconds(from: t1, to: observedAt)
+        ]
+        if prewarmedBeforeT1 {
+            details["prewarmedBeforeT1"] = "yes"
+            details["t2MinusT0Ms"] = Self.deltaMilliseconds(from: t0, to: observedAt)
+        }
+        emit("t2_first_byte", details)
+    }
+
+    private func normalizedTrace(_ traceID: String?) -> String? {
+        guard let raw = traceID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, raw != "-" else { return nil }
+        return raw
+    }
+
+    private func pruneLockedIfNeeded() {
+        while traces.count > maxTraces {
+            guard let oldest = traces.min(by: { $0.value.lastUpdated < $1.value.lastUpdated })?.key else { break }
+            traces.removeValue(forKey: oldest)
+        }
+    }
+
+    private static func deltaMilliseconds(from start: TimeInterval?, to end: TimeInterval) -> String {
+        guard let start, start.isFinite, end.isFinite else { return "-" }
+        return String(Int(((end - start) * 1000).rounded()))
+    }
+
+    private static func sanitizedToken(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let filtered = raw.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == "_" || $0 == "-"
+        }
+        guard !filtered.isEmpty else { return nil }
+        return String(String.UnicodeScalarView(filtered))
+    }
+}
+
 enum PlaybackDiagnosticsEventName: String, Codable, CaseIterable, Sendable {
     case intentCreated = "intent_created"
     case sourceResolveStarted = "source_resolve_started"
@@ -218,6 +599,8 @@ enum PlaybackDiagnosticsEventName: String, Codable, CaseIterable, Sendable {
     case preloadStarted = "preload_started"
     case preloadCompleted = "preload_completed"
     case preloadCancelled = "preload_cancelled"
+    case preloadSkipped = "preload_skipped"
+    case preloadFailed = "preload_failed"
     case enginePrepareStarted = "engine_prepare_started"
     case engineReady = "engine_ready"
     case firstFrame = "first_frame"
@@ -323,11 +706,23 @@ actor PlaybackDiagnosticsRecorder {
         if let engineName = event.engineName {
             details["engine"] = engineName
         }
+        let retainedKSSample = details["retainedKSSample"] == "yes"
+        if retainedKSSample, let playbackTraceID,
+           let estimate = PlaybackRecentThroughputStore.shared.estimateSample(traceID: playbackTraceID,
+               now: ProcessInfo.processInfo.systemUptime) {
+            details["upstreamEstimatedBitrate"] = String(estimate.bitrate)
+            details["upstreamEstimateSource"] = estimate.source.rawValue
+            if let latest = estimate.latestEvidenceUptime {
+                details["upstreamEvidenceUptimeSeconds"] = String(latest)
+            }
+        }
+        let retainForPlayback = [.playbackFailed, .routeSelected, .firstFrame].contains(event.name) || retainedKSSample
         DiagnosticLogStore.shared.record(
             diagnosticLevel(for: event.name),
             categoryKey: "diagnostics.category.media",
             messageKey: "diagnostics.playback.next.\(event.name.rawValue)",
-            details: details
+            details: details,
+            retainForPlayback: retainForPlayback
         )
     }
 
@@ -336,7 +731,7 @@ actor PlaybackDiagnosticsRecorder {
         case .playbackFailed:
             return .error
         case .routeProbeFailed,
-             .preloadCancelled,
+             .preloadFailed,
              .streamInterrupted,
              .fallbackSelected:
             return .warning
@@ -363,6 +758,8 @@ final class PlaybackTelemetrySampler {
     private var stallStartedAt: Date?
     private var stallCount = 0
     private var lastKSPlayerState: String?
+    private var lastRetainedKSSampleAt = Date.distantPast
+    private var lastKSByteSample: (uptime: TimeInterval, bytes: Int64)?
     private var lastAVTimeControlStatus: AVPlayer.TimeControlStatus?
     private var hasObservedAVPlayback = false
     private var avBufferedResumeWaitStartedAt: Date?
@@ -406,6 +803,8 @@ final class PlaybackTelemetrySampler {
         )
         let isBufferEmpty = item?.isPlaybackBufferEmpty == true
         let isLikelyToKeepUp = item?.isPlaybackLikelyToKeepUp == true
+        let wasWaiting = lastAVTimeControlStatus == .waitingToPlayAtSpecifiedRate
+        let isWaiting = status == .waitingToPlayAtSpecifiedRate
         let observation = updateAVPlaybackState(
             status: status,
             playbackSeconds: playbackSeconds,
@@ -431,6 +830,10 @@ final class PlaybackTelemetrySampler {
         metrics["accessLogBytes"] = bytesTransferred.map { String($0) } ?? "-"
         metrics["accessLogTransferMs"] = transferDuration.map { String(Int(($0 * 1000).rounded())) } ?? "-"
         metrics["accessLogThroughputMbps"] = Self.format(accessLogThroughput)
+        metrics["videoWidth"] = item.map { Self.format(Double($0.presentationSize.width)) } ?? "-"
+        metrics["videoHeight"] = item.map { Self.format(Double($0.presentationSize.height)) } ?? "-"
+        metrics["forwardBufferTargetSeconds"] = item.map { Self.format($0.preferredForwardBufferDuration) } ?? "-"
+        if wasWaiting != isWaiting { metrics["bufferTransition"] = isWaiting ? "began" : "ended" }
         metrics.merge(observation.stall) { _, new in new }
         emit(metrics)
     }
@@ -485,6 +888,7 @@ final class PlaybackTelemetrySampler {
         force: Bool = false
     ) {
         let now = Date()
+        let wasBuffering = lastKSPlayerState == "buffering"
         if let state {
             if lastKSPlayerState == "paused", state == "bufferFinished" || state == "playing" {
                 lastProgressAt = now
@@ -492,7 +896,9 @@ final class PlaybackTelemetrySampler {
             }
             lastKSPlayerState = state
         }
-        guard force || now.timeIntervalSince(lastEmissionAt) >= sampleInterval else { return }
+        let isBuffering = lastKSPlayerState == "buffering"
+        let bufferTransition = wasBuffering != isBuffering
+        guard force || bufferTransition || now.timeIntervalSince(lastEmissionAt) >= sampleInterval else { return }
         lastEmissionAt = now
 
         let playbackSeconds = Self.sanitizedKSPlayerSeconds(currentTime)
@@ -500,7 +906,6 @@ final class PlaybackTelemetrySampler {
         let deltaSeconds = updatePlaybackProgress(playbackSeconds, now: now)
         let isPlaying = lastKSPlayerState == "playing" || lastKSPlayerState == "bufferFinished"
             || (lastKSPlayerState != "paused" && (deltaSeconds ?? 0) > 0.05)
-        let isBuffering = lastKSPlayerState == "buffering"
         let stallState = updateStallState(
             isWaitingOrEmpty: isBuffering,
             isPlaying: isPlaying,
@@ -516,7 +921,33 @@ final class PlaybackTelemetrySampler {
         metrics["consumeMs"] = consumeTime.map { String(Int(($0 * 1000).rounded())) } ?? "-"
         metrics.merge(runtimeMetrics) { _, latest in latest }
         metrics.merge(stallState) { _, new in new }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if let bytes = runtimeMetrics["bytesRead"].flatMap(Int64.init), bytes >= 0 {
+            if let previous = lastKSByteSample, uptime - previous.uptime >= 0.25, bytes >= previous.bytes {
+                metrics["engineReadBytesPerSecond"] = Self.format(Double(bytes - previous.bytes) / (uptime - previous.uptime))
+            }
+            lastKSByteSample = (uptime, bytes)
+        }
+        if bufferTransition || now.timeIntervalSince(lastRetainedKSSampleAt) >= 5 {
+            lastRetainedKSSampleAt = now
+            metrics["retainedKSSample"] = "yes"
+            metrics["processID"] = String(ProcessInfo.processInfo.processIdentifier)
+            metrics["physicalFootprintBytes"] = Self.physicalFootprintBytes().map(String.init) ?? "unknown"
+            if bufferTransition { metrics["bufferTransition"] = isBuffering ? "began" : "ended" }
+        }
         emit(metrics)
+    }
+
+    private static func physicalFootprintBytes() -> UInt64? {
+        var info = task_vm_info_data_t()
+        let capacity = MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+        var count = mach_msg_type_number_t(capacity)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS && info.phys_footprint > 0 ? info.phys_footprint : nil
     }
 
     func stop(reason: String) {

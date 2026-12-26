@@ -46,7 +46,7 @@ enum NetworkErrorKind: String, Equatable, Sendable {
                 return .invalidResponse
             case .apiFailed:
                 return .apiFailure
-            case .loginRejected:
+            case .loginRejected, .loginCoolingDown, .loginInProgress:
                 return .authentication
             case .missingSession:
                 return .authentication

@@ -73,13 +73,15 @@ struct TVJellyfinEntry: View {
     var initialServer: URL?
     @EnvironmentObject private var state: TVAppState
     @State private var connect = false
+    @State private var reconnectDismissal = 0
+    @FocusState private var connectFocused: Bool
     var body: some View {
         Group {
             if let account = state.account,
                initialServer.map({ MediaServiceEndpoint.matches($0, account.server) }) ?? true {
                 TVLibraryView(client: TVJellyfinClient(account: account, deviceID: state.deviceID),
                               canGoBack: canGoBack,
-                              reconnect: { connect = true })
+                              reconnect: { connect = true }, reconnectDismissal: reconnectDismissal)
                     .id(state.jellyfinSessionRevision)
             } else {
                 VStack(spacing: 30) {
@@ -87,12 +89,15 @@ struct TVJellyfinEntry: View {
                     Text("Jellyfin 媒体库").font(TVType.title)
                     Text("连接 Jellyfin，浏览电影、剧集和音乐。DSM 与 Jellyfin 可以同时保持登录。")
                         .foregroundStyle(TVTheme.note).multilineTextAlignment(.center)
-                    Button("连接 Jellyfin") { connect = true }.accessibilityIdentifier("tv.connect.jellyfin")
+                    Button("连接 Jellyfin") { connect = true }.focused($connectFocused).accessibilityIdentifier("tv.connect.jellyfin")
                 }.padding(90).frame(maxWidth: .infinity, maxHeight: .infinity).background(TVTheme.background)
             }
-        }.tvNavigationBack(enabled: canGoBack).sheet(isPresented: $connect) {
+        }.tvNavigationBack(enabled: canGoBack).fullScreenCover(isPresented: $connect, onDismiss: {
+            reconnectDismissal += 1
+            connectFocused = true
+        }) {
             TVLoginView(initialKind: "Jellyfin", initialServer: initialServer ?? state.account?.server,
-                        initialUser: state.account?.userName ?? "")
+                        initialUser: state.account?.userName ?? "", allowsDismiss: true)
         }
     }
 }
@@ -102,7 +107,6 @@ struct TVSettingsView: View {
         case destination(NastartSettingsDestination)
         case connections
         case storage
-        case launchpad
     }
 
     let dashboard: TVDSMDashboardCoordinator
@@ -112,46 +116,44 @@ struct TVSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                Text("我的").font(TVType.title).accessibilityAddTraits(.isHeader)
-                Text("影音与显示").font(TVType.section).accessibilityAddTraits(.isHeader)
-                TVRootFeatureGroup(columns: 3) {
-                    settingsLink(.player)
-                        .prefersDefaultFocus(rememberedSettingsFocus == nil || rememberedSettingsFocus == .destination(.player),
-                                             in: mediaFocusScope)
-                    settingsLink(.appearance)
-                    NavigationLink { TVServiceVisibilityView(dashboard: dashboard) } label: {
-                        TVFeatureTile(title: "启动台设置", subtitle: "管理影音入口显示", symbol: "slider.horizontal.3")
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                Text("我的").tvPageTitle()
+                TVFeatureSection(title: "影音与显示") {
+                    TVRootFeatureGroup {
+                        settingsLink(.player)
+                            .prefersDefaultFocus(rememberedSettingsFocus == nil || rememberedSettingsFocus == .destination(.player),
+                                                 in: mediaFocusScope)
+                        settingsLink(.appearance)
                     }
-                    .focused($settingsFocus, equals: .launchpad)
-                    .accessibilityIdentifier("tv.services.manageVisibility")
+                    .focusSection()
+                    .focusScope(mediaFocusScope)
                 }
-                .focusSection()
-                .focusScope(mediaFocusScope)
 
-                Text("连接与同步").font(TVType.section).accessibilityAddTraits(.isHeader)
-                TVRootFeatureGroup(columns: 3) {
-                    NavigationLink { TVConnectionsView() } label: {
-                        TVFeatureTile(title: "连接管理", subtitle: "NAS 与影音服务授权", symbol: "externaldrive.badge.person.crop")
+                TVFeatureSection(title: "连接与同步") {
+                    TVRootFeatureGroup {
+                        NavigationLink { TVConnectionsView() } label: {
+                            TVFeatureTile(title: "连接管理", subtitle: "NAS 与影音服务授权", symbol: "externaldrive.badge.person.crop")
+                        }
+                        .focused($settingsFocus, equals: .connections)
+                        .accessibilityIdentifier("tv.settings.connections")
+                        NavigationLink { TVStorageEntry() } label: {
+                            TVFeatureTile(title: "存储与媒体", subtitle: "浏览文件 · 已添加的媒体库", symbol: "externaldrive.badge.wifi")
+                        }
+                        .focused($settingsFocus, equals: .storage)
+                        .accessibilityIdentifier("tv.settings.storage")
+                        settingsLink(.icloud)
                     }
-                    .focused($settingsFocus, equals: .connections)
-                    .accessibilityIdentifier("tv.settings.connections")
-                    NavigationLink { TVStorageEntry() } label: {
-                        TVFeatureTile(title: "存储与媒体", subtitle: "浏览文件 · 已添加的媒体库", symbol: "externaldrive.badge.wifi")
-                    }
-                    .focused($settingsFocus, equals: .storage)
-                    .accessibilityIdentifier("tv.settings.storage")
-                    settingsLink(.icloud)
+                    .focusSection()
                 }
-                .focusSection()
 
-                Text("账户与支持").font(TVType.section).accessibilityAddTraits(.isHeader)
-                TVRootFeatureGroup(columns: 3) {
-                    settingsLink(.plus)
-                    settingsLink(.privacy)
-                    settingsLink(.help)
+                TVFeatureSection(title: "账户与支持") {
+                    TVRootFeatureGroup {
+                        settingsLink(.plus)
+                        settingsLink(.privacy)
+                        settingsLink(.help)
+                    }
+                    .focusSection()
                 }
-                .focusSection()
             }.tvPageInsets()
         }.tvContinuousInformationPage()
         .defaultFocus($settingsFocus, rememberedSettingsFocus ?? .destination(.player), priority: .userInitiated)
@@ -174,7 +176,7 @@ struct TVSettingsView: View {
     @ViewBuilder private func settingsDestination(_ destination: NastartSettingsDestination) -> some View {
         switch destination {
         case .plus: TVPlusView()
-        case .appearance: TVAppearanceSettings()
+        case .appearance: TVAppearanceSettings(dashboard: dashboard)
         case .player: TVPlayerSettingsView()
         case .icloud: TVCloudSyncStatusView()
         case .privacy: TVPrivacySecurity()
@@ -221,16 +223,13 @@ struct TVCloudSyncStatusView: View {
                     .tvPageTheme(continuousCanvas: true)
                     .tvNavigationBack()
                 } label: {
-                    HStack {
-                        Text("sync.scope.open", tableName: "P1").font(TVType.body.weight(.medium))
-                        Spacer()
-                        Image(systemName: "chevron.forward").accessibilityHidden(true)
-                    }
-                    .padding(22)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    TVSettingsNavRow(
+                        title: String(localized: "sync.scope.open", table: "P1"),
+                        value: "同步与本机说明",
+                        symbol: "icloud"
+                    )
                 }
-                .buttonStyle(TVServiceInsetStyle(card: false))
-                .tvCardSurface(neutralBorder: true)
+                .buttonStyle(TVTileStyle(scalesOnFocus: false))
                 .focused($scopeFocused)
                 .accessibilityIdentifier("tv.sync.scope.open")
                 .focusSection()
@@ -281,7 +280,7 @@ struct TVConnectionsView: View {
     @State private var savedServerCounts: [MediaServiceProduct: Int] = [:]
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: "连接管理", subtitle: "管理此电视的设备与媒体访问")
                     .accessibilityIdentifier("tv.connections.back")
                 TVFixedFeatureGrid(columns: 2) {
@@ -292,7 +291,7 @@ struct TVConnectionsView: View {
                         .focused($focused, equals: .nasConnect)
                         .accessibilityIdentifier("tv.connections.add")
                         if state.nasAccount != nil {
-                            Button("断开连接") { confirmNAS = true }
+                            Button("断开连接", systemImage: "link.badge.minus", role: .destructive) { confirmNAS = true }
                                 .focused($focused, equals: .nasDisconnect)
                                 .accessibilityIdentifier("tv.connections.manage-nas")
                         }
@@ -304,40 +303,61 @@ struct TVConnectionsView: View {
                         .focused($focused, equals: .jfConnect)
                         .accessibilityIdentifier("tv.connections.connect-jf")
                         if state.account != nil {
-                            Button("移除授权") { confirmJF = true }
+                            Button("移除授权", systemImage: "key.slash", role: .destructive) { confirmJF = true }
                                 .focused($focused, equals: .jfDisconnect)
                                 .accessibilityIdentifier("tv.connections.manage-jf")
                         }
                     }
                 }
                 .focusSection()
-                Text("网络存储").font(TVType.section)
-                NavigationLink { TVStorageEntry() } label: {
-                    TVFeatureTile(title: "存储与媒体", subtitle: "管理 WebDAV、FTP、SMB、SFTP 连接、媒体文件夹和海报墙", symbol: "externaldrive.badge.wifi")
+                TVFeatureSection(title: "网络存储") {
+                    VStack(spacing: 12) {
+                        NavigationLink { TVStorageEntry() } label: {
+                            TVSettingsNavRow(
+                                title: "存储与媒体",
+                                value: "WebDAV / FTP / SMB / SFTP 与海报墙",
+                                symbol: "externaldrive.badge.wifi"
+                            )
+                        }
+                        .focused($focused, equals: .storage)
+                        .accessibilityIdentifier("tv.connections.storage")
+                    }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focusSection()
                 }
-                .buttonStyle(TVTileStyle())
-                .focused($focused, equals: .storage)
-                .focusSection()
-                .accessibilityIdentifier("tv.connections.storage")
-                Text("其他影音服务器").font(TVType.section)
-                TVRootFeatureGroup(columns: 3) {
-                    NavigationLink { TVEmbyEntry() } label: {
-                        TVFeatureTile(title: "Emby", subtitle: serverSubtitle(.emby, fallback: "密码或 API Key 授权"), symbol: "play.tv")
+                TVFeatureSection(title: "其他影音服务器") {
+                    VStack(spacing: 12) {
+                        NavigationLink { TVEmbyEntry() } label: {
+                            TVSettingsNavRow(
+                                title: "Emby",
+                                value: serverSubtitle(.emby, fallback: "密码或 API Key 授权"),
+                                symbol: "play.tv"
+                            )
+                        }
+                        .focused($focused, equals: .emby)
+                        .accessibilityIdentifier("tv.connections.emby")
+                        NavigationLink { TVPlexEntry() } label: {
+                            TVSettingsNavRow(
+                                title: "Plex",
+                                value: serverSubtitle(.plex, fallback: "PIN 码或服务器令牌授权"),
+                                symbol: "play.circle"
+                            )
+                        }
+                        .focused($focused, equals: .plex)
+                        .accessibilityIdentifier("tv.connections.plex")
+                        NavigationLink { TVNavidromeEntry() } label: {
+                            TVSettingsNavRow(
+                                title: "Navidrome / Subsonic",
+                                value: serverSubtitle(.navidrome, fallback: "连接独立音乐库"),
+                                symbol: "music.note.list"
+                            )
+                        }
+                        .focused($focused, equals: .navidrome)
+                        .accessibilityIdentifier("tv.connections.navidrome")
                     }
-                    .focused($focused, equals: .emby)
-                    .accessibilityIdentifier("tv.connections.emby")
-                    NavigationLink { TVPlexEntry() } label: {
-                        TVFeatureTile(title: "Plex", subtitle: serverSubtitle(.plex, fallback: "PIN 码或服务器令牌授权"), symbol: "play.circle")
-                    }
-                    .focused($focused, equals: .plex)
-                    .accessibilityIdentifier("tv.connections.plex")
-                    NavigationLink { TVNavidromeEntry() } label: {
-                        TVFeatureTile(title: "Navidrome / Subsonic", subtitle: serverSubtitle(.navidrome, fallback: "连接独立音乐库"), symbol: "music.note.list")
-                    }
-                    .focused($focused, equals: .navidrome)
-                    .accessibilityIdentifier("tv.connections.navidrome")
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focusSection()
                 }
-                .tvInformationLayout()
                 Text("NAS、影音服务与网络存储分别保存连接。DSM 未登录时，仍可使用已添加的 WebDAV / FTP / SMB / SFTP 媒体库和独立影音授权。")
                     .font(TVType.caption).foregroundStyle(TVTheme.note)
                 if let error { Text(error).font(TVType.caption).foregroundStyle(.red) }
@@ -355,9 +375,9 @@ struct TVConnectionsView: View {
             ]
             if let rememberedFocus { focused = rememberedFocus }
         }
-        .sheet(isPresented: $connect, onDismiss: {
+        .fullScreenCover(isPresented: $connect, onDismiss: {
             focused = kind == "DSM" ? .nasConnect : .jfConnect
-        }) { TVLoginView(initialKind: kind) }
+        }) { TVLoginView(initialKind: kind, allowsDismiss: true) }
         .tvDisconnectConfirmation(.connectionNAS, isPresented: $confirmNAS) {
             self.error = nil; Task { do { try await state.signOutNAS() } catch { self.error = error.localizedDescription } }
         }
@@ -413,6 +433,12 @@ private extension View {
 }
 
 struct TVAppearanceSettings: View {
+    private enum RowFocus: Hashable {
+        case displayMode, posterDensity, theme, launchpadCards, serviceVisibility, livePosterPreview, liveClipPreview, debugPlus
+    }
+
+    var dashboard: TVDSMDashboardCoordinator? = nil
+
     @AppStorage("appearance.themeMode") private var themeMode = "system"
     @AppStorage("tv.library.posterDensity") private var posterDensity = 4
     @AppStorage("tv.show.service.details") private var showDetails = false
@@ -425,13 +451,255 @@ struct TVAppearanceSettings: View {
     #if DEBUG
     @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
     #endif
-    private enum AppearanceFocus: Hashable {
-        case display(String), posters(Int), theme(TVLaunchpadTheme)
+
+    @FocusState private var focusedRow: RowFocus?
+    @State private var rememberedRow: RowFocus?
+
+    private var hasPlus: Bool {
+        #if DEBUG
+        debugPlusOverride
+        #else
+        false
+        #endif
     }
 
-    @FocusState private var appearanceFocus: AppearanceFocus?
-    @State private var lastDisplayFocus: AppearanceFocus?
-    @State private var focusWasInThemes = false
+    private var displayModeTitle: String {
+        switch themeMode {
+        case "light": return "浅色"
+        case "dark": return "深色"
+        default: return "跟随系统"
+        }
+    }
+
+    private var posterDensityTitle: String {
+        TVPosterDensity(rawValue: posterDensity)?.title ?? "标准"
+    }
+
+    private var selectedThemeTitle: String {
+        let effectiveRaw = TVPlusEntitlement.effectiveTheme(rawTheme: theme, hasPlus: hasPlus)
+        return (TVLaunchpadTheme(rawValue: effectiveRaw) ?? .cleanGrid).title
+    }
+
+    private var enabledCardOptionsSummary: String {
+        let count = [compactMetrics, showServiceStatus, showCardSubtitle, showDetails].filter { $0 }.count
+        return "已开启 \(count)/4 项"
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "外观与启动台", subtitle: "显示、主题与启动台偏好")
+
+                TVFeatureSection(title: "显示") {
+                    VStack(spacing: 12) {
+                        NavigationLink { TVDisplayModeSettingsView() } label: {
+                            TVSettingsNavRow(
+                                title: "显示模式",
+                                value: displayModeTitle,
+                                symbol: "circle.lefthalf.filled"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .displayMode)
+                        .accessibilityIdentifier("tv.appearance.nav.displayMode")
+
+                        NavigationLink { TVPosterDensitySettingsView() } label: {
+                            TVSettingsNavRow(
+                                title: "海报大小",
+                                value: posterDensityTitle,
+                                symbol: "rectangle.grid.2x2"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .posterDensity)
+                        .accessibilityIdentifier("tv.appearance.nav.posterDensity")
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "启动台") {
+                    VStack(spacing: 12) {
+                        NavigationLink { TVThemeGalleryView() } label: {
+                            TVSettingsNavRow(
+                                title: "App 主题",
+                                value: selectedThemeTitle,
+                                symbol: "paintbrush"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .theme)
+                        .accessibilityIdentifier("tv.appearance.nav.theme")
+
+                        NavigationLink { TVLaunchpadCardsSettingsView() } label: {
+                            TVSettingsNavRow(
+                                title: "启动台卡片",
+                                value: enabledCardOptionsSummary,
+                                symbol: "square.grid.2x2"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .launchpadCards)
+                        .accessibilityIdentifier("tv.appearance.nav.launchpadCards")
+
+                        if let dashboard {
+                            NavigationLink { TVServiceVisibilityView(dashboard: dashboard) } label: {
+                                TVSettingsNavRow(
+                                    title: "服务入口显隐",
+                                    value: "管理影音入口",
+                                    symbol: "slider.horizontal.3"
+                                )
+                            }
+                            .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                            .focused($focusedRow, equals: .serviceVisibility)
+                            .accessibilityIdentifier("tv.services.manageVisibility")
+                        }
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "动态预览") {
+                    VStack(spacing: 12) {
+                        TVSettingsToggleRow(
+                            title: "实况动态海报与预告预览",
+                            subtitle: "焦点停留时自动播放动态海报与预告片",
+                            symbol: "play.rectangle.on.rectangle",
+                            isOn: $livePosterPreview,
+                            identifier: "tv.appearance.livePosterPreview"
+                        )
+                        .focused($focusedRow, equals: .livePosterPreview)
+
+                        if livePosterPreview {
+                            TVSettingsToggleRow(
+                                title: "无预告时用正片 12 秒精选片段",
+                                subtitle: "无可用预告片时，焦点停留自动预览正片片段",
+                                symbol: "film",
+                                isOn: $liveClipPreviewOnWiFi,
+                                identifier: "tv.appearance.liveClipPreviewOnWiFi"
+                            )
+                            .focused($focusedRow, equals: .liveClipPreview)
+                        }
+                    }
+                    .focusSection()
+                }
+
+                #if DEBUG
+                TVFeatureSection(title: "调试") {
+                    Button {
+                        debugPlusOverride.toggle()
+                    } label: {
+                        HStack(spacing: 18) {
+                            TVIconBadge(symbol: "wrench.and.screwdriver", emphasized: false)
+                            Text("模拟 Nastart Plus 权益")
+                                .font(TVType.body)
+                                .foregroundStyle(TVTheme.note)
+                            Spacer(minLength: 16)
+                            Text(debugPlusOverride ? "已开启" : "已关闭")
+                                .tvStatusCapsule(emphasized: debugPlusOverride)
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focused($focusedRow, equals: .debugPlus)
+                    .focusSection()
+                    .accessibilityIdentifier("tv.appearance.debugPlusToggle")
+                }
+                #endif
+            }.tvPageInsets()
+        }
+        .tvContinuousInformationPage()
+        .tvNavigationBack()
+        .defaultFocus($focusedRow, rememberedRow ?? .displayMode, priority: .userInitiated)
+        .onChange(of: focusedRow) { value in
+            if let value { rememberedRow = value }
+        }
+        .onAppear {
+            if let rememberedRow { focusedRow = rememberedRow }
+        }
+    }
+}
+
+private struct TVDisplayModeSettingsView: View {
+    @AppStorage("appearance.themeMode") private var themeMode = "system"
+    @FocusState private var focusedMode: String?
+
+    private let options: [(value: String, title: String, subtitle: String, symbol: String)] = [
+        ("system", "跟随系统", "随 Apple TV 系统外观自动切换", "circle.lefthalf.filled"),
+        ("light", "浅色", "始终保持明亮浅色界面", "sun.max"),
+        ("dark", "深色", "始终保持深色影院界面", "moon.stars")
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "显示模式", subtitle: "浅色、深色或跟随系统")
+
+                TVFeatureSection(title: "外观模式") {
+                    VStack(spacing: 12) {
+                        ForEach(options, id: \.value) { item in
+                            TVOptionCard(
+                                title: item.title,
+                                subtitle: item.subtitle,
+                                symbol: item.symbol,
+                                selected: themeMode == item.value,
+                                identifier: "tv.appearance.mode." + item.value
+                            ) {
+                                themeMode = item.value
+                            }
+                            .focused($focusedMode, equals: item.value)
+                        }
+                    }
+                    .focusSection()
+                }
+            }.tvPageInsets()
+        }
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .defaultFocus($focusedMode, themeMode, priority: .userInitiated)
+    }
+}
+
+private struct TVPosterDensitySettingsView: View {
+    @AppStorage("tv.library.posterDensity") private var posterDensity = 4
+    @FocusState private var focusedDensity: Int?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "海报大小", subtitle: "调整媒体库每行展示的海报密度")
+
+                TVFeatureSection(title: "每行海报尺寸") {
+                    HStack(spacing: TVLayout.gap) {
+                        ForEach(TVPosterDensity.allCases) { option in
+                            TVOptionCard(
+                                title: option.title,
+                                symbol: "rectangle.grid.2x2",
+                                selected: posterDensity == option.rawValue,
+                                identifier: "tv.appearance.posters." + String(option.rawValue)
+                            ) {
+                                posterDensity = option.rawValue
+                            }
+                            .focused($focusedDensity, equals: option.rawValue)
+                        }
+                    }
+                    .focusSection()
+                }
+            }.tvPageInsets()
+        }
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .defaultFocus($focusedDensity, posterDensity, priority: .userInitiated)
+    }
+}
+
+private struct TVThemeGalleryView: View {
+    @AppStorage("appearance.launchpadTheme") private var theme = "cleanGrid"
+    #if DEBUG
+    @AppStorage(TVPlusEntitlement.debugOverrideKey) private var debugPlusOverride = false
+    #endif
+
+    @FocusState private var focusedTheme: TVLaunchpadTheme?
     @State private var showPlusRequiredAlert = false
     @State private var pendingUnlockTheme: TVLaunchpadTheme?
 
@@ -449,91 +717,56 @@ struct TVAppearanceSettings: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                TVPageHeading(title: "外观与启动台", subtitle: "Nastart 设置")
-                #if DEBUG
-                Button {
-                    debugPlusOverride.toggle()
-                } label: {
-                    HStack(spacing: 20) {
-                        TVIconBadge(symbol: "wrench.and.screwdriver")
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("调试 · 模拟 Nastart Plus 权益")
-                                .font(TVType.body.weight(.semibold))
-                            Text(debugPlusOverride ? "已开启 · 可自由体验「流光」高级主题（「清流」「栈列」始终免费）" : "点击开启即可解锁「流光」真实大屏效果（「清流」「栈列」始终免费）")
-                                .font(TVType.caption)
-                                .foregroundStyle(TVTheme.note)
-                        }
-                        Spacer()
-                        Text(debugPlusOverride ? "已开启" : "已关闭")
-                            .font(TVType.body.weight(.semibold))
-                            .foregroundStyle(debugPlusOverride ? TVTheme.accent : .secondary)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(TVTileStyle())
-                .focusSection()
-                .accessibilityIdentifier("tv.appearance.debugPlusToggle")
-                #endif
-                if selectedTheme == TVLaunchpadTheme.commandCenter.rawValue {
-                    stackedAppearanceControls
-                } else {
-                    Text("显示模式").font(TVType.section)
-                    HStack(spacing: TVLayout.gap) {
-                        ForEach([("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")], id: \.0) { value, title in
-                            Button { themeMode = value } label: { choice(title, selected: themeMode == value) }
-                                .accessibilityIdentifier("tv.appearance.mode." + value)
-                        }
-                    }.buttonStyle(TVTileStyle()).focusSection()
-                    Text("海报大小").font(TVType.section)
-                    HStack(spacing: TVLayout.gap) {
-                        ForEach(TVPosterDensity.allCases) { option in
-                            Button { posterDensity = option.rawValue } label: { choice(option.title, selected: posterDensity == option.rawValue) }
-                                .accessibilityIdentifier("tv.appearance.posters." + String(option.rawValue))
-                        }
-                    }.buttonStyle(TVTileStyle()).focusSection()
-                    Text("App 主题").font(TVType.section)
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "App 主题", subtitle: "选中主题卡片确认后立即生效")
+
+                TVFeatureSection(title: "主题画廊") {
                     TVFixedFeatureGrid(columns: 3) {
-                      ForEach(TVLaunchpadTheme.allCases) { option in
-                        let isLocked = option.requiresPlus && !hasPlus
-                        Button { selectTheme(option) } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 8) { Text(option.title).font(TVType.body.weight(.semibold)); Text(option.summary).font(TVType.caption).foregroundStyle(.secondary).lineLimit(2) }
-                                Spacer()
-                                if selectedTheme == option.rawValue {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
-                                } else if isLocked {
-                                    Label("Plus", systemImage: "lock.fill")
-                                        .font(TVType.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
+                        ForEach(TVLaunchpadTheme.allCases) { option in
+                            let isSelected = selectedTheme == option.rawValue
+                            let isLocked = option.requiresPlus && !hasPlus
+                            Button { selectTheme(option) } label: {
+                                HStack(spacing: 18) {
+                                    TVThemePreviewSwatch(theme: option)
+                                    VStack(alignment: .leading, spacing: TVLayout.labelGap) {
+                                        HStack(spacing: 8) {
+                                            Text(option.title).font(TVType.rowTitle)
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .foregroundStyle(TVTheme.accent)
+                                            } else if isLocked {
+                                                Label("Plus", systemImage: "lock.fill")
+                                                    .tvStatusCapsule(.badge)
+                                            }
+                                        }
+                                        Text(option.summary)
+                                            .font(TVType.caption)
+                                            .foregroundStyle(TVTheme.note)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer(minLength: 4)
                                 }
-                            }.padding(24).frame(maxWidth: .infinity, alignment: .leading).frame(height: TVLayout.cardHeight)
-                        }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.theme." + option.rawValue)
-                      }
+                                .padding(TVLayout.cardInset)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(minHeight: TVLayout.cardHeight + 12)
+                            }
+                            .buttonStyle(TVTileStyle())
+                            .focused($focusedTheme, equals: option)
+                            .accessibilityIdentifier("tv.theme." + option.rawValue)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
                     }
-                }
-                Text("主题应用于启动台、设备、事项、我的及其内容页面；播放画面和系统键盘保持原本显示。")
-                    .font(TVType.caption).foregroundStyle(TVTheme.note)
-                Text("启动台卡片").font(TVType.section)
-                VStack(alignment: .leading, spacing: 20) {
-                    NastartLaunchpadCardRows(compactMetrics: $compactMetrics,
-                        showServiceStatus: $showServiceStatus, showCardSubtitle: $showCardSubtitle,
-                        identifierPrefix: "tv.appearance")
-                }.font(TVType.body).focusSection()
-                Toggle("显示服务镜像与详细信息", isOn: $showDetails).font(TVType.body).focusSection()
-                Toggle("实况动态海报与预告预览", isOn: $livePosterPreview)
-                    .font(TVType.body)
                     .focusSection()
-                    .accessibilityIdentifier("tv.appearance.livePosterPreview")
-                if livePosterPreview {
-                    Toggle("无预告时用正片 12 秒精选片段（仅限 Wi-Fi / 有线）", isOn: $liveClipPreviewOnWiFi)
-                        .font(TVType.body)
-                        .focusSection()
-                        .accessibilityIdentifier("tv.appearance.liveClipPreviewOnWiFi")
                 }
+
+                Text("主题应用于启动台、设备、事项、我的及其内容页面；播放画面和系统键盘保持原本显示。")
+                    .font(TVType.caption)
+                    .foregroundStyle(TVTheme.note)
             }.tvPageInsets()
-        }.tvPageTheme(continuousCanvas: true).tvNavigationBack()
+        }
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .defaultFocus($focusedTheme, TVLaunchpadTheme(rawValue: selectedTheme) ?? .cleanGrid, priority: .userInitiated)
         .alert("需要 Nastart Plus", isPresented: $showPlusRequiredAlert) {
             #if DEBUG
             if let pending = pendingUnlockTheme {
@@ -551,82 +784,6 @@ struct TVAppearanceSettings: View {
             Text("「流光」为 Nastart Plus 高级主题；「清流」与「栈列」可免费使用。Debug 版本可一键开启调试 Plus 立即体验流光效果。")
         }
     }
-    private var stackedAppearanceControls: some View {
-        HStack(alignment: .top, spacing: TVLayout.gap) {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("显示模式").font(TVType.section).accessibilityAddTraits(.isHeader)
-                VStack(spacing: 2) {
-                    ForEach([("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")], id: \.0) { value, title in
-                        appearanceControl(title, selected: themeMode == value) { themeMode = value }
-                            .focused($appearanceFocus, equals: .display(value))
-                            .accessibilityIdentifier("tv.appearance.mode." + value)
-                    }
-                }.tvStackedGroupSurface()
-                Text("海报大小").font(TVType.section).accessibilityAddTraits(.isHeader)
-                VStack(spacing: 2) {
-                    ForEach(TVPosterDensity.allCases) { option in
-                        appearanceControl(option.title, selected: posterDensity == option.rawValue) { posterDensity = option.rawValue }
-                            .focused($appearanceFocus, equals: .posters(option.rawValue))
-                            .accessibilityIdentifier("tv.appearance.posters." + String(option.rawValue))
-                    }
-                }.tvStackedGroupSurface()
-            }
-            .frame(width: 495)
-            .focusSection()
-            .onMoveCommand { direction in
-                if direction == .right { appearanceFocus = .theme(.commandCenter) }
-            }
-
-            VStack(alignment: .leading, spacing: 18) {
-                Text("App 主题").font(TVType.section).accessibilityAddTraits(.isHeader)
-                VStack(spacing: 2) {
-                    ForEach(TVLaunchpadTheme.allCases) { option in
-                        appearanceControl(option.title, selected: selectedTheme == option.rawValue) { selectTheme(option) }
-                            .focused($appearanceFocus, equals: .theme(option))
-                            .accessibilityIdentifier("tv.theme." + option.rawValue)
-                    }
-                }.tvStackedGroupSurface()
-            }
-            .focusSection()
-            .onMoveCommand { direction in
-                if direction == .left { appearanceFocus = lastDisplayFocus ?? .display(themeMode) }
-            }
-        }
-        .defaultFocus($appearanceFocus, .display(themeMode), priority: .userInitiated)
-        .onChange(of: appearanceFocus) { focus in
-            guard let focus else { return }
-            switch focus {
-            case .theme:
-                focusWasInThemes = true
-            case .display, .posters:
-                let returning = focusWasInThemes
-                focusWasInThemes = false
-                if returning, let lastDisplayFocus, lastDisplayFocus != focus {
-                    // The focus engine can choose a row at the same height before
-                    // issuing a move command. Restore the row where this crossing began.
-                    Task { @MainActor in
-                        await Task.yield()
-                        if appearanceFocus == focus { appearanceFocus = lastDisplayFocus }
-                    }
-                } else {
-                    lastDisplayFocus = focus
-                }
-            }
-        }
-    }
-
-    private func appearanceControl(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title).font(TVType.body)
-                Spacer()
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
-            }
-            .padding(.horizontal, 24).frame(minHeight: 76)
-        }
-        .buttonStyle(TVStackedRowStyle(selected: selected))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
 
     private func selectTheme(_ option: TVLaunchpadTheme) {
         if option.requiresPlus && !hasPlus {
@@ -636,12 +793,68 @@ struct TVAppearanceSettings: View {
             theme = option.rawValue
         }
     }
+}
 
-    private func choice(_ title: String, selected: Bool) -> some View {
-        HStack(spacing: 12) {
-            Text(title).font(TVType.body.weight(selected ? .semibold : .regular))
-            if selected { Image(systemName: "checkmark").font(TVType.caption).foregroundStyle(TVTheme.accent) }
-        }.frame(maxWidth: .infinity).padding(.vertical, 22)
+private struct TVLaunchpadCardsSettingsView: View {
+    private enum CardFocus: Hashable {
+        case compactMetrics, showServiceStatus, showCardSubtitle, showDetails
+    }
+
+    @AppStorage("appearance.compactMetrics") private var compactMetrics = true
+    @AppStorage("appearance.showServiceStatus") private var showServiceStatus = true
+    @AppStorage("appearance.card.showSubtitle") private var showCardSubtitle = false
+    @AppStorage("tv.show.service.details") private var showDetails = false
+    @FocusState private var focusedCard: CardFocus?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "启动台卡片", subtitle: "控制服务卡片展示的信息密度")
+
+                TVFeatureSection(title: "卡片内容") {
+                    VStack(spacing: 12) {
+                        TVSettingsToggleRow(
+                            title: "紧凑指标",
+                            subtitle: "在启动台卡片底部显示精简运行指标",
+                            symbol: "gauge.with.dots.needle.33percent",
+                            isOn: $compactMetrics,
+                            identifier: "tv.appearance.compactMetrics"
+                        )
+                        .focused($focusedCard, equals: .compactMetrics)
+
+                        TVSettingsToggleRow(
+                            title: "显示服务状态",
+                            subtitle: "显示在线、离线与连接状态徽章",
+                            symbol: "dot.radiowaves.left.and.right",
+                            isOn: $showServiceStatus,
+                            identifier: "tv.appearance.showServiceStatus"
+                        )
+                        .focused($focusedCard, equals: .showServiceStatus)
+
+                        TVSettingsToggleRow(
+                            title: "显示卡片副标题",
+                            subtitle: "在标题下方展示服务简介或状态说明",
+                            symbol: "text.alignleft",
+                            isOn: $showCardSubtitle,
+                            identifier: "tv.appearance.showCardSubtitle"
+                        )
+                        .focused($focusedCard, equals: .showCardSubtitle)
+
+                        TVSettingsToggleRow(
+                            title: "显示服务镜像与详细信息",
+                            subtitle: "在服务卡片内展示镜像名与附加部署参数",
+                            symbol: "shippingbox",
+                            isOn: $showDetails
+                        )
+                        .focused($focusedCard, equals: .showDetails)
+                    }
+                    .focusSection()
+                }
+            }.tvPageInsets()
+        }
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .defaultFocus($focusedCard, .compactMetrics, priority: .userInitiated)
     }
 }
 
@@ -651,18 +864,21 @@ struct TVHelpView: View {
     @State private var rememberedTopic: String?
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: "帮助与关于", subtitle: "了解 Nastart，让电视使用更顺手")
-                TVRootFeatureGroup(columns: 2) {
-                    ForEach(NastartHelpTopic.available) { topic in
-                        NavigationLink { TVHelpTopicView(topic: topic) } label: {
-                            TVFeatureTile(title: topic.title, subtitle: topic.subtitle, symbol: topic.symbol)
+                TVFeatureSection(title: "使用指南") {
+                    VStack(spacing: 12) {
+                        ForEach(NastartHelpTopic.available) { topic in
+                            NavigationLink { TVHelpTopicView(topic: topic) } label: {
+                                TVSettingsNavRow(title: topic.title, value: topic.subtitle, symbol: topic.symbol)
+                            }
+                            .focused($focusedTopic, equals: topic.id)
+                            .accessibilityIdentifier("tv.help." + topic.rawValue)
                         }
-                        .focused($focusedTopic, equals: topic.id)
-                        .accessibilityIdentifier("tv.help." + topic.rawValue)
                     }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focusSection()
                 }
-                .tvInformationLayout()
                 HStack(spacing: 24) {
                     TVIconBadge(symbol: "externaldrive.fill")
                     VStack(alignment: .leading, spacing: 8) {
@@ -689,7 +905,7 @@ private struct TVHelpTopicView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: topic.title, subtitle: topic.subtitle)
                 ForEach(topic.sections) { section in
                     NastartHelpSectionBody(section: section)
@@ -727,21 +943,21 @@ private struct TVConnectionPanel<Actions: View>: View {
     let summary: TVSavedConnectionSummary
     @ViewBuilder let actions: Actions
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(spacing: 20) {
+        VStack(alignment: .leading, spacing: TVLayout.sectionHeadingGap) {
+            HStack(spacing: TVLayout.gap) {
                 TVIconBadge(symbol: summary.symbol)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(summary.title).font(TVType.body.weight(.semibold))
-                    Text(summary.status).font(TVType.caption).foregroundStyle(.secondary)
+                    Text(summary.title).font(TVType.rowTitle)
+                    Text(summary.status).font(TVType.caption).foregroundStyle(TVTheme.note)
                 }
                 Spacer(minLength: 0)
             }
-            Text(summary.detail).font(TVType.caption).foregroundStyle(.secondary)
+            Text(summary.detail).font(TVType.caption).foregroundStyle(TVTheme.note)
                 .lineLimit(2).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: 54, alignment: .topLeading)
-            HStack(spacing: 18) { actions }
-                .font(TVType.caption).buttonStyle(TVServiceInsetStyle(padded: true))
-        }.frame(maxWidth: .infinity, alignment: .leading).tvMediaGroup(card: true, inset: 28)
+            HStack(spacing: TVLayout.actionGap) { actions }
+                .buttonStyle(MediaTVToolbarStyle(accent: TVTheme.accent, minimumWidth: 210))
+        }.frame(maxWidth: .infinity, alignment: .leading).tvMediaGroup(card: true, inset: TVLayout.cardInset)
     }
 }
 
@@ -799,7 +1015,7 @@ struct TVAccountConnectionsOfflineScene: View {
     @State private var feedback: String?
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: "连接管理", subtitle: "离线界面测试 · 合成配置")
                 TVFixedFeatureGrid(columns: 2) {
                     TVConnectionPanel(summary: TVSavedConnectionSummary(kind: .nas,
@@ -823,12 +1039,10 @@ struct TVAccountConnectionsOfflineScene: View {
     private func changed() { feedback = "离线预览：仅切换合成配置，未连接、授权或移除任何服务器。" }
 }
 
-/// The real TV root pages in their disconnected state: a TVAppState without accounts
-/// (no Keychain read), an ephemeral preference domain with sample local tasks.
-/// The NAS-connected launchpad and devices need a DSM client and are out of scope.
-/// Login forms stay reachable; do not submit them in an offline run.
+/// The TV root pages with an isolated app state, preference domain and fixture
+/// dashboard. Login forms are available for focus testing.
 @MainActor final class TVOfflineRootHost: ObservableObject {
-    static let suiteName = "nastart.offline-ui.tv-roots"
+    nonisolated static let suiteName = "nastart.offline-ui.tv-roots"
     let suite: UserDefaults
     let state = TVAppState(offlineFixture: ())
     let syncStore: TVCloudSyncStore
@@ -874,14 +1088,31 @@ struct TVAccountConnectionsOfflineScene: View {
                            utilization: [:])
             let failed = arguments.contains("--offline-tv-launchpad-failed")
             let partial = arguments.contains("--offline-tv-launchpad-partial")
+            #if targetEnvironment(simulator)
+            let expired = arguments.contains("--offline-tv-launchpad-dsm-expired")
+            #else
+            let expired = false
+            #endif
             let timeout = TVDSMPhaseDiagnostic(stage: .systemInfo, outcome: .timeout, batchID: batch,
                                                durationMs: 10_000, attempt: 1, errorCode: "URLError--1001")
-            dashboard.applyCoreResult(batchID: batch, core: failed || partial ? nil : snapshot,
-                                      diagnostic: failed || partial ? timeout : diagnostic(.systemInfo), errorMessage: nil)
-            dashboard.applySharesResult(batchID: batch, count: failed ? nil : 2, diagnostic: failed
-                ? TVDSMPhaseDiagnostic(stage: .directoryShares, outcome: .timeout, batchID: batch,
-                                       durationMs: 10_000, attempt: 1, errorCode: "URLError--1001")
-                : diagnostic(.directoryShares))
+            if expired {
+                for stage in [TVDSMDiagnosticStage.systemInfo, .directoryShares] {
+                    let failure = TVDSMPhaseDiagnostic(stage: stage, outcome: .failed, batchID: batch,
+                                                       durationMs: 10, attempt: 1, errorCode: "DSM-119")
+                    if stage == .systemInfo {
+                        dashboard.applyCoreResult(batchID: batch, core: nil, diagnostic: failure, errorMessage: nil)
+                    } else {
+                        dashboard.applySharesResult(batchID: batch, count: nil, diagnostic: failure)
+                    }
+                }
+            } else {
+                dashboard.applyCoreResult(batchID: batch, core: failed || partial ? nil : snapshot,
+                                          diagnostic: failed || partial ? timeout : diagnostic(.systemInfo), errorMessage: nil)
+                dashboard.applySharesResult(batchID: batch, count: failed ? nil : 2, diagnostic: failed
+                    ? TVDSMPhaseDiagnostic(stage: .directoryShares, outcome: .timeout, batchID: batch,
+                                           durationMs: 10_000, attempt: 1, errorCode: "URLError--1001")
+                    : diagnostic(.directoryShares))
+            }
             dashboard.applyUtilizationResult(batchID: batch, utilization: ["cpu": ["total_load": 11], "memory": ["real_usage": 32]],
                                              diagnostic: diagnostic(.utilization))
             dashboard.applyStorageResult(batchID: batch, storage: ["volumes": [["size": ["used": 78, "total": 100]]]],
@@ -950,10 +1181,11 @@ struct TVOfflineRootScene: View {
             .preferredColorScheme(configuration.appearance == .dark ? .dark : .light)
             .dynamicTypeSize(configuration.textSize == .large ? .accessibility2 : .large)
             .tint(TVTheme.accent).buttonStyle(NastartSecondaryButtonStyle()).font(TVType.body)
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .bottomTrailing) {
                 Text("离线界面测试 · 示例数据，未连接 NAS").font(.system(size: 18)).dynamicTypeSize(.large)
                     .foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(.thinMaterial, in: Capsule()).padding(24).allowsHitTesting(false)
+                    .background(.thinMaterial, in: Capsule())
+                    .padding(.trailing, 24).padding(.bottom, 6).allowsHitTesting(false)
                     .accessibilityIdentifier("offline.tv-roots.banner")
             }
     }
@@ -1052,22 +1284,73 @@ private final class TVOfflineStackedDeviceProtocol: URLProtocol, @unchecked Send
 }
 #endif
 
+private struct TVConnectionStatusBadge: View {
+    let title: String
+    var status: TVDSMConnectionStatus?
+
+    private var indicator: Color {
+        switch status {
+        case .online: .green
+        case .checking, nil: TVTheme.note
+        default: .orange
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: TVLayout.labelGap) {
+            Circle().fill(indicator).frame(width: 10, height: 10).accessibilityHidden(true)
+            Text(title).accessibilityIdentifier("tv.nas.connectionStatus")
+        }
+        .tvStatusCapsule()
+    }
+}
+
+private struct TVNASConnectionCard<Actions: View>: View {
+    let title: String
+    var note: Text? = nil
+    let status: String
+    var connection: TVDSMConnectionStatus? = nil
+    var hasAction = false
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        HStack(spacing: TVLayout.gap) {
+            TVIconBadge(symbol: "externaldrive.connected.to.line.below.fill")
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: TVLayout.labelGap) {
+                Text(title).font(hasAction ? TVType.rowTitle : TVType.section).lineLimit(1).truncationMode(.middle)
+                if let note {
+                    note.font(TVType.caption).foregroundStyle(TVTheme.note)
+                }
+            }
+            Spacer(minLength: TVLayout.labelGap)
+            if hasAction {
+                actions.layoutPriority(1)
+            } else {
+                TVConnectionStatusBadge(title: status, status: connection).layoutPriority(1)
+            }
+        }
+        .padding(.horizontal, TVLayout.cardInset)
+        .padding(.vertical, hasAction ? TVLayout.compactConnectionVerticalInset : TVLayout.cardVerticalInset)
+        .frame(minHeight: hasAction ? TVLayout.shortcutHeight : TVLayout.informationRowHeight)
+        .tvCardSurface(neutralBorder: true)
+        .focusSection()
+    }
+}
+
 private struct TVNASConnectionBanner: View {
     @State private var connect = false
+    @FocusState private var focused: Bool
     var body: some View {
-        HStack(spacing: 24) {
-            TVIconBadge(symbol: "externaldrive.badge.exclamationmark")
-            VStack(alignment: .leading, spacing: 10) {
-                Text("NAS 未连接").font(TVType.section)
-                Text("连接后查看设备资源和文件；已添加的网络媒体库仍可使用。")
-                    .font(TVType.caption).foregroundStyle(TVTheme.note)
-            }
-            Spacer(minLength: 24)
-            Button { connect = true } label: {
-                Label("连接 NAS", systemImage: "link").font(TVType.body.weight(.semibold)).padding(20)
-            }.buttonStyle(TVTileStyle()).accessibilityIdentifier("tv.nas.connect")
-        }.padding(28).frame(maxWidth: .infinity, alignment: .leading).tvCardSurface()
-        .sheet(isPresented: $connect) { TVLoginView(initialKind: "DSM") }
+        TVNASConnectionCard(title: "DSM 连接", note: Text("连接后可查看设备资源和文件"),
+                            status: "NAS 未连接", hasAction: true) {
+            TVHeaderActionButton(title: "未连接 · 连接 NAS", systemImage: "link",
+                                 minimumWidth: TVLayout.connectionActionWidth, focusStroke: TVLayout.focusStroke) { connect = true }
+                .focused($focused).accessibilityIdentifier("tv.nas.connect")
+        }
+        .fullScreenCover(isPresented: $connect, onDismiss: { focused = true }) {
+            TVLoginView(initialKind: "DSM", allowsDismiss: true)
+        }
     }
 }
 
@@ -1189,8 +1472,8 @@ struct TVOfflineNavidromeServicesScene: View {
             MediaServiceCandidate(id: "discovered-navidrome", name: "发现的合成音乐服务", hint: .navidrome,
                 running: true, endpoints: [discovered])
         ], endpoints: [saved])
-        return NetworkMediaServicesContext(candidates: candidates, inventory: .available, transport: AnonymousProbe()) { _, endpoint in
-            AnyView(TVNavidromeEntry(initialServer: endpoint, makeClient: { url in
+        return NetworkMediaServicesContext(candidates: candidates, inventory: .available, transport: AnonymousProbe(), nativeDestination: { _, endpoint in
+            return AnyView(TVNavidromeEntry(initialServer: endpoint, makeClient: { url in
                 try SubsonicClient(endpoint: url, transport: { request, _ in
                     guard MediaServiceEndpoint.matches(url, saved),
                           let query = request.url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }),
@@ -1211,7 +1494,7 @@ struct TVOfflineNavidromeServicesScene: View {
                 guard MediaServiceEndpoint.matches(url, saved) else { return nil }
                 return SubsonicSession(endpoint: saved, username: "music-fixture", password: "fixture-secret")
             }))
-        }
+        })
     }
 
     private static let storageFixture: (NetworkLibrary, NetworkStorageConnection) = {
@@ -1272,14 +1555,14 @@ struct TVLaunchpadOfflineData {
 }
 
 enum TVLaunchpadFocus: Hashable {
-    case connection, connectionDetails, storage, source(TVLaunchpadSource.ID), resume(String)
+    case connection, connectionDetails, photos, storage, source(TVLaunchpadSource.ID), resume(String)
 
     private enum Group { case connection, storage, video, music, resume }
 
     private var group: Group {
         switch self {
         case .connection: return .connection
-        case .connectionDetails, .storage: return .storage
+        case .connectionDetails, .photos, .storage: return .storage
         case .source(let source): return source.product.isMusic ? .music : .video
         case .resume: return .resume
         }
@@ -1396,10 +1679,11 @@ struct TVNASOverview: View {
         let itemsFocus = items.map { TVLaunchpadFocus.resume($0.Id) }
         let sourceFocus = entries.map { TVLaunchpadFocus.source($0.id) }
         let connectionFocus: [TVLaunchpadFocus] = connectionAction == nil ? [] : [.connection]
+        let photosFocus: [TVLaunchpadFocus] = client == nil ? [] : [.photos]
         let detailsFocus: [TVLaunchpadFocus] = client == nil ? [] : [.connectionDetails]
-        let candidates = itemsFocus + sourceFocus
-            + (entries.isEmpty ? connectionFocus + [.storage] : [.storage] + connectionFocus) + detailsFocus
-        let preferredFocus = rememberedFocus?.resolved(in: candidates, previously: previousFocusCandidates) ?? candidates.first
+        let candidates = connectionFocus + itemsFocus + sourceFocus + photosFocus + [.storage] + detailsFocus
+        let preferredFocus = rememberedFocus?.resolved(in: candidates, previously: previousFocusCandidates)
+            ?? itemsFocus.first ?? sourceFocus.first ?? candidates.first
         return ScrollView {
             VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 connectionSummary
@@ -1412,13 +1696,25 @@ struct TVNASOverview: View {
                         sourceColumn("音乐", entries: entries.filter { $0.product.isMusic })
                     }
                 }
+                if let client {
+                    NavigationLink {
+                        TVPhotosView(client: client)
+                    } label: {
+                        TVFeatureTile(title: "相册", subtitle: "Synology Photos · 时间轴、人物与大屏幻灯片",
+                                      symbol: "photo.on.rectangle.angled", compactHeight: true)
+                    }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focused($focus, equals: .photos)
+                    .accessibilityIdentifier("tv.launchpad.photos")
+                    .focusSection()
+                }
                 NavigationLink {
                     TVStorageEntry(servicesOverride: networkServicesContext, deviceName: client == nil ? nil : dashboard.status.name)
                 } label: {
-                    TVFeatureTile(title: "存储与媒体", subtitle: "浏览文件 · 添加媒体库", symbol: "externaldrive.badge.wifi")
+                    TVFeatureTile(title: "存储与媒体", subtitle: "浏览文件 · 添加媒体库",
+                                  symbol: "externaldrive.badge.wifi", compactHeight: true)
                 }
-                .buttonStyle(TVServiceInsetStyle(card: false))
-                .tvCardSurface(neutralBorder: true)
+                .buttonStyle(TVTileStyle(scalesOnFocus: false))
                 .focused($focus, equals: .storage)
                 .accessibilityIdentifier("tv.open.networkLibrary")
                 .focusSection()
@@ -1427,22 +1723,19 @@ struct TVNASOverview: View {
                         TVNASConnectionDetailsPage(client: client, dashboard: dashboard,
                             offline: offline != nil, refresh: refreshConnection)
                     } label: {
-                        HStack(spacing: 18) {
-                            Image(systemName: "gauge.with.dots.needle.33percent").accessibilityHidden(true)
-                            Text("nas.details", tableName: "P1").font(TVType.body.weight(.medium))
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.forward").accessibilityHidden(true)
-                        }
-                        .padding(.horizontal, 22)
-                        .frame(minHeight: 68)
+                        TVFeatureTile(
+                            title: String(localized: "nas.details", table: "P1"),
+                            subtitle: "查看资源与分阶段诊断",
+                            symbol: "gauge.with.dots.needle.33percent",
+                            compactHeight: true
+                        )
                     }
-                    .buttonStyle(TVServiceInsetStyle(padded: false))
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
                     .focused($focus, equals: .connectionDetails)
                     .accessibilityIdentifier("tv.launchpad.connectionDetails")
                     .focusSection()
                 }
             }
-            .frame(maxWidth: 1650, alignment: .leading)
             .tvPageInsets()
         }
         .tvPageTheme(continuousCanvas: true)
@@ -1471,8 +1764,11 @@ struct TVNASOverview: View {
         .onChange(of: isActive) { active in
             if active && offline == nil { savedSources = readSavedSources() }
         }
-        .sheet(isPresented: $signIn) {
-            TVLoginView(initialKind: "DSM", initialServer: state.nasAccount?.server, initialUser: state.nasAccount?.user ?? "")
+        .fullScreenCover(isPresented: $signIn, onDismiss: {
+            focus = connectionAction == nil ? preferredFocus : .connection
+        }) {
+            TVLoginView(initialKind: "DSM", initialServer: state.nasAccount?.server,
+                        initialUser: state.nasAccount?.user ?? "", allowsDismiss: true)
         }
         .task(id: jellyfinAccount) {
             guard offline == nil else { return }
@@ -1492,51 +1788,43 @@ struct TVNASOverview: View {
     }
 
     private var connectionSummary: some View {
-        HStack(spacing: 24) {
-            if state.nasAccount == nil {
-                TVIconBadge(symbol: "externaldrive.connected.to.line.below.fill")
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    if state.nasAccount != nil {
-                        Text(dashboard.status.name).font(TVType.title)
-                        Circle()
-                            .fill(connectionStatus == .online ? .green : connectionStatus == .checking ? TVTheme.note : .orange)
-                            .frame(width: 10, height: 10)
-                            .accessibilityHidden(true)
-                    }
-                    Text(state.nasAccount == nil ? "NAS 未连接" : connectionStatus.title)
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                        .accessibilityIdentifier("tv.nas.connectionStatus")
-                }
-                if let connectionAction {
-                    TVHeaderActionButton(title: connectionAction, systemImage: connectionAction == "重试" ? "arrow.clockwise" : "link") {
-                        if connectionStatus == .sessionExpired || connectionStatus == .authenticationFailed || state.nasAccount == nil {
-                            signIn = true
-                        } else {
-                            refreshConnection()
-                        }
-                    }
-                    .focused($focus, equals: .connection)
-                    .accessibilityIdentifier("tv.launchpad.connectionAction")
-                }
-                if connectionStatus.reachable && dashboard.hasCurrentBatchOptionalFailure {
-                    Text("nas.partial_metrics", tableName: "P1")
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                }
-            }
-            Spacer(minLength: 16)
+        let connected = state.nasAccount != nil
+        let status = connected ? connectionStatus.title : "NAS 未连接"
+        let note: Text
+        if !connected {
+            note = Text("连接后可查看设备资源和文件")
+        } else if connectionAction != nil {
+            note = Text("DSM 文件与相册暂不可用，Jellyfin 播放不受影响")
+        } else {
+            note = dashboard.hasCurrentBatchOptionalFailure
+                ? Text("nas.partial_metrics", tableName: "P1") : Text("设备资源、共享文件与相册")
         }
-        .padding(24)
-        .tvCardSurface(neutralBorder: true)
-        .focusSection()
+        return TVNASConnectionCard(
+            title: connected ? dashboard.status.name : "DSM 连接",
+            note: note,
+            status: status,
+            connection: connected ? connectionStatus : nil,
+            hasAction: connectionAction != nil
+        ) {
+            if let connectionAction {
+                TVHeaderActionButton(title: status + " · " + connectionAction,
+                                     systemImage: connectionAction == "重试" ? "arrow.clockwise" : "link",
+                                     minimumWidth: TVLayout.connectionActionWidth, focusStroke: TVLayout.focusStroke) {
+                    if connectionStatus == .sessionExpired || connectionStatus == .authenticationFailed || state.nasAccount == nil {
+                        signIn = true
+                    } else {
+                        refreshConnection()
+                    }
+                }
+                .focused($focus, equals: .connection)
+                .accessibilityIdentifier("tv.launchpad.connectionAction")
+            }
+        }
     }
 
     private func resumeShelf(items: [TVMediaItem], account: TVAccount) -> some View {
         let jellyfin = TVJellyfinClient(account: account, deviceID: state.deviceID)
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: TVLayout.sectionHeadingGap) {
             Text("继续观看").font(TVType.section).accessibilityAddTraits(.isHeader)
             HStack(spacing: TVLayout.gap) {
                 ForEach(items) { item in
@@ -1547,7 +1835,7 @@ struct TVNASOverview: View {
                         }
                         else { TVDetailView(client: jellyfin, initialItem: item) }
                     } label: {
-                        HStack(spacing: 20) {
+                        HStack(spacing: TVLayout.gap) {
                             Group {
                                 if offline != nil {
                                     Color.primary.opacity(0.08).overlay {
@@ -1556,14 +1844,14 @@ struct TVNASOverview: View {
                                 }
                                 else { TVBackdrop(item: item, client: jellyfin, blursFallback: false, width: 960) }
                             }
-                            .frame(width: 248, height: 140).clipped()
+                            .frame(width: 224, height: 126).clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(item.posterTitle).font(TVType.body.weight(.semibold)).lineLimit(1)
+                            VStack(alignment: .leading, spacing: TVLayout.labelGap) {
+                                Text(item.posterTitle).font(TVType.rowTitle).lineLimit(1)
                                 let episode = item.posterSubtitle
                                 Text([episode, "已观看 \(Int(item.resumeSeconds / 60)) 分钟"].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(TVType.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .font(TVType.caption).foregroundStyle(TVTheme.note).lineLimit(1)
                                 if let duration = item.RunTimeTicks, duration > 0 {
                                     ProgressView(value: min(1, item.resumeSeconds * 10_000_000 / Double(duration)))
                                         .progressViewStyle(.linear)
@@ -1572,7 +1860,9 @@ struct TVNASOverview: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                        .padding(.horizontal, TVLayout.cardInset)
+                        .padding(.vertical, TVLayout.cardVerticalInset)
+                        .frame(minHeight: TVLayout.cardHeight)
                     }
                     .buttonStyle(TVServiceInsetStyle(card: true))
                     .focused($focus, equals: .resume(item.Id))
@@ -1587,27 +1877,28 @@ struct TVNASOverview: View {
     @ViewBuilder private func sourceColumn(_ title: String, entries: [TVLaunchpadSource]) -> some View {
         if !entries.isEmpty {
             let counts = Dictionary(grouping: entries, by: \.product).mapValues(\.count)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: TVLayout.labelGap) {
                 Text(title).font(TVType.section).accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, 22).padding(.top, 16)
+                    .padding(.horizontal, TVLayout.rowInset).padding(.top, TVLayout.cardVerticalInset)
                 ForEach(entries) { source in
-                    Divider().padding(.horizontal, 22)
+                    Divider().padding(.horizontal, TVLayout.rowInset)
                     NavigationLink {
                         sourceDestination(source)
                     } label: {
                         let hasMultipleServers = (counts[source.product] ?? 0) > 1
                         let address = hasMultipleServers ? NetworkConnectionAddress.displayText(for: source.endpoint) : nil
-                        HStack(spacing: 20) {
+                        HStack(spacing: TVLayout.gap) {
                             TVIconBadge(symbol: source.symbol)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(source.product.title).font(TVType.body.weight(.semibold))
-                                if let address { Text(address).font(TVType.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            VStack(alignment: .leading, spacing: TVLayout.labelGap) {
+                                Text(source.product.title).font(TVType.rowTitle)
+                                if let address { Text(address).font(TVType.caption).foregroundStyle(TVTheme.note).lineLimit(1) }
                             }
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(TVTheme.note)
+                                .accessibilityHidden(true)
                         }
-                        .padding(.horizontal, 22).padding(.vertical, 14)
-                        .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
+                        .padding(.horizontal, TVLayout.rowInset).padding(.vertical, TVLayout.shortcutVerticalInset)
+                        .frame(maxWidth: .infinity, minHeight: TVLayout.shortcutHeight, alignment: .leading)
                     }
                     .buttonStyle(TVServiceInsetStyle())
                     .focused($focus, equals: .source(source.id))
@@ -1732,7 +2023,7 @@ struct TVNASOverview: View {
                 )
                 _ = dashboard.applyDiscoveryResult(batchID: batchID, account: account, result: nil, diagnostic: diag)
             }
-            return networkServicesContext
+            return self.networkServicesContext
         }) { id, endpoint in
             guard state.nasAccount == account, let candidate = entries.first(where: { $0.id == id }),
                   let key = try? MediaServiceEndpoint(endpoint), candidate.endpoints.contains(key) else { return nil }
@@ -1786,8 +2077,9 @@ private struct TVNASConnectionDetailsPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
-                Text("nas.details", tableName: "P1").font(TVType.title).accessibilityAddTraits(.isHeader)
-                TVLaunchpadConnectionDetails(client: client, dashboard: dashboard, refresh: refresh,
+                TVLaunchpadConnectionDetails(
+                    heading: TVPageHeading(title: String(localized: "nas.details", table: "P1"), subtitle: ""),
+                    client: client, dashboard: dashboard, refresh: refresh,
                     isLaunchpadDetail: true, allowsNetworkActions: !offline)
                     .focusSection()
             }.tvPageInsets()
@@ -1799,6 +2091,7 @@ private struct TVNASConnectionDetailsPage: View {
 
 private struct TVLaunchpadConnectionDetails: View {
     private enum Action: Hashable { case refresh, diagnostics }
+    let heading: TVPageHeading
     let client: TVDSMClient
     @ObservedObject var dashboard: TVDSMDashboardCoordinator
     let refresh: () -> Void
@@ -1810,84 +2103,92 @@ private struct TVLaunchpadConnectionDetails: View {
     private var stacked = TVActiveStackedTheme()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 16) {
-                Text(dashboard.connectionStatus.title).font(TVType.section)
-                Spacer()
-                TVHeaderActionButton(title: "刷新连接", systemImage: "arrow.clockwise", action: refresh)
+        VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+            HStack(alignment: .center, spacing: TVLayout.actionGap) {
+                heading
+                Spacer(minLength: TVLayout.actionGap)
+                TVHeaderActionButton(title: "刷新连接", systemImage: "arrow.clockwise",
+                                     minimumWidth: TVLayout.connectionActionWidth, action: refresh)
                     .focused($focusedAction, equals: .refresh)
                     .accessibilityIdentifier("tv.nas.refresh")
                     .disabled(!allowsNetworkActions)
-            }
-            if isLaunchpadDetail, dashboard.connectionStatus.reachable,
-               dashboard.diagnosticsByStage[.systemInfo]?.outcome == .ok {
-                HStack(spacing: 10) {
-                    Text("nas.uptime", tableName: "P1")
-                    Text(dashboard.status.uptimeText).monospacedDigit()
+                if !dashboard.orderedDiagnostics.isEmpty {
+                    TVHeaderActionButton(title: showDiagnosticsDetail ? "收起诊断" : "加载诊断",
+                                         systemImage: showDiagnosticsDetail ? "chevron.up" : "list.bullet.rectangle",
+                                         minimumWidth: TVLayout.connectionActionWidth) {
+                        showDiagnosticsDetail.toggle()
+                    }
+                    .focused($focusedAction, equals: .diagnostics)
+                    .accessibilityIdentifier("tv.nas.toggleDiagnostics")
+                    .accessibilityAddTraits(showDiagnosticsDetail ? .isSelected : [])
                 }
-                .font(TVType.caption).foregroundStyle(TVTheme.note)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("tv.nas.uptime")
             }
-            if let error = dashboard.error { Text(error).font(TVType.caption).foregroundStyle(TVTheme.note) }
-            inlineTelemetryBar
-            dsmDiagnosticsStrip
-            if !dashboard.discovering && (!dashboard.discovery.warnings.isEmpty || dashboard.discoveryRefreshFailed) {
-                Button("重试服务发现") {
-                    dashboard.retryDiscovery(client: client, expectedAccount: client.account) {
-                        serviceSync.migrateLegacyVisibility(using: $0)
+            .focusSection()
+            VStack(alignment: .leading, spacing: TVLayout.sectionHeadingGap) {
+                HStack(spacing: TVLayout.gap) {
+                    TVConnectionStatusBadge(title: dashboard.connectionStatus.title, status: dashboard.connectionStatus)
+                    Spacer(minLength: 0)
+                    if isLaunchpadDetail, dashboard.connectionStatus.reachable,
+                       dashboard.diagnosticsByStage[.systemInfo]?.outcome == .ok {
+                        HStack(spacing: TVLayout.labelGap) {
+                            Text("nas.uptime", tableName: "P1")
+                            Text(dashboard.status.uptimeText).monospacedDigit()
+                        }
+                        .font(TVType.caption).foregroundStyle(TVTheme.note)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("tv.nas.uptime")
                     }
                 }
-                .buttonStyle(TVCapsuleButtonStyle())
-                .disabled(!allowsNetworkActions)
-                .accessibilityIdentifier("tv.nas.retryDiscovery")
+                if let error = dashboard.error { Text(error).font(TVType.caption).foregroundStyle(TVTheme.warningInk) }
+                Divider()
+                inlineTelemetryBar
+                dsmDiagnosticsStrip
+                if !dashboard.discovering && (!dashboard.discovery.warnings.isEmpty || dashboard.discoveryRefreshFailed) {
+                    TVHeaderActionButton(title: "重试服务发现", systemImage: "arrow.clockwise") {
+                        dashboard.retryDiscovery(client: client, expectedAccount: client.account) {
+                            serviceSync.migrateLegacyVisibility(using: $0)
+                        }
+                    }
+                    .disabled(!allowsNetworkActions)
+                    .accessibilityIdentifier("tv.nas.retryDiscovery")
+                }
+            }
+            .padding(TVLayout.cardInset).tvCardSurface(neutralBorder: true)
+            if showDiagnosticsDetail, !dashboard.orderedDiagnostics.isEmpty {
+                TVDSMDiagnosticsList(dashboard: dashboard)
             }
         }
-        .padding(24).tvCardSurface(neutralBorder: isLaunchpadDetail)
         .defaultFocus($focusedAction, dashboard.orderedDiagnostics.isEmpty ? .refresh : .diagnostics, priority: .userInitiated)
     }
 
     @ViewBuilder
     private var dsmDiagnosticsStrip: some View {
         let hasOptionalFailure = dashboard.hasCurrentBatchOptionalFailure
-        let ordered = dashboard.orderedDiagnostics
-        if !ordered.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 16) {
-                    if dashboard.optionalMetricsLoading {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("批次 \(dashboard.currentBatchID)（\(dashboard.currentBatchKind.rawValue)）· 正在独立读取资源/存储可选项…")
-                                .font(TVType.micro)
-                                .foregroundStyle(TVTheme.note)
-                        }
-                    } else if hasOptionalFailure {
-                        Label("批次 \(dashboard.currentBatchID)（\(dashboard.currentBatchKind.rawValue)）· 部分可选项失败（已标失败与旧值）", systemImage: "exclamationmark.triangle")
-                            .font(TVType.micro)
-                            .foregroundStyle(.orange)
-                    } else {
-                        Label("批次 \(dashboard.currentBatchID)（\(dashboard.currentBatchKind.rawValue)）· 分阶段耗时已记录", systemImage: "gauge.with.dots.needle.33percent")
+        if !dashboard.orderedDiagnostics.isEmpty {
+            Divider()
+            HStack(spacing: TVLayout.actionGap) {
+                if dashboard.optionalMetricsLoading {
+                    HStack(spacing: TVLayout.labelGap) {
+                        ProgressView()
+                        Text("批次 \(dashboard.currentBatchID)（\(dashboard.currentBatchKind.rawValue)）· 正在独立读取资源/存储可选项…")
                             .font(TVType.micro)
                             .foregroundStyle(TVTheme.note)
                     }
-                    Spacer()
-                    if allowsNetworkActions && hasOptionalFailure && !dashboard.optionalMetricsLoading && dashboard.status.reachable {
-                        Button("重试资源/存储") {
-                            dashboard.retryOptionalMetrics(client: client)
-                        }
-                        .buttonStyle(TVCapsuleButtonStyle())
-                        .accessibilityIdentifier("tv.nas.retryOptionalMetrics")
-                    }
-                    Button(showDiagnosticsDetail ? "收起诊断" : "加载诊断") {
-                        showDiagnosticsDetail.toggle()
-                    }
-                    .buttonStyle(TVServiceInsetStyle(padded: true))
-                    .focused($focusedAction, equals: .diagnostics)
-                    .accessibilityIdentifier("tv.nas.toggleDiagnostics")
+                } else if hasOptionalFailure {
+                    Label("批次 \(dashboard.currentBatchID)（\(dashboard.currentBatchKind.rawValue)）· 部分可选项失败（已标失败与旧值）", systemImage: "exclamationmark.triangle")
+                        .font(TVType.micro)
+                        .foregroundStyle(TVTheme.warningInk)
+                } else {
+                    Label("批次 \(dashboard.currentBatchID)（\(dashboard.currentBatchKind.rawValue)）· 分阶段耗时已记录", systemImage: "gauge.with.dots.needle.33percent")
+                        .font(TVType.micro)
+                        .foregroundStyle(TVTheme.note)
                 }
-
-                if showDiagnosticsDetail {
-                    TVDSMDiagnosticsList(dashboard: dashboard)
+                Spacer()
+                if allowsNetworkActions && hasOptionalFailure && !dashboard.optionalMetricsLoading && dashboard.status.reachable {
+                    TVHeaderActionButton(title: "重试资源/存储", systemImage: "arrow.clockwise") {
+                        dashboard.retryOptionalMetrics(client: client)
+                    }
+                    .accessibilityIdentifier("tv.nas.retryOptionalMetrics")
                 }
             }
         }
@@ -1935,13 +2236,13 @@ private struct TVLaunchpadConnectionDetails: View {
         let measurement = Text(reading.map { String(format: "%.0f%%", $0) } ?? "—")
             .font(TVType.body.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(isStale ? .yellow : .primary)
+            .foregroundStyle(isStale ? TVTheme.warningInk : .primary)
         let title = Label(name, systemImage: symbol)
             .font(TVType.caption.weight(.medium))
             .foregroundStyle(TVTheme.note)
         let track = GeometryReader { geometry in
             Capsule().fill(TVTheme.separator).overlay(alignment: .leading) {
-                Capsule().fill(stacked.isActive ? TVTheme.accent : (failureCode != nil ? .orange : (isStale ? .yellow : TVTheme.accent)))
+                Capsule().fill(failureCode != nil || isStale ? TVTheme.warningInk : TVTheme.accent)
                     .frame(width: geometry.size.width * ((reading ?? 0) / 100))
             }
         }
@@ -1976,12 +2277,12 @@ private struct TVLaunchpadConnectionDetails: View {
         if let failureCode {
             Text(value != nil ? "旧值(\(sourceBatchID ?? "-")) · 失败 \(failureCode)" : "失败 \(failureCode)")
                 .font(TVType.micro)
-                .foregroundStyle(.orange)
+                .foregroundStyle(TVTheme.warningInk)
                 .lineLimit(1)
         } else if isStale, let sourceBatchID {
             Text("旧值·\(sourceBatchID)")
                 .font(TVType.micro)
-                .foregroundStyle(.yellow)
+                .foregroundStyle(TVTheme.warningInk)
                 .lineLimit(1)
         }
     }
@@ -2589,7 +2890,8 @@ private struct TVNetworkLibraryPlayer: View {
         pictureMode: VideoPictureMode,
         preferredAudioTrackID: Int? = nil,
         preferredSubtitleTrackID: Int? = nil,
-        preferredSubtitlesDisabled: Bool = false
+        preferredSubtitlesDisabled: Bool = false,
+        usesInitialEmbeddedSelection: Bool = false
     ) {
         self.playing = playing; self.muted = muted; self.rate = rate; self.pictureMode = pictureMode
         self.preferredAudioTrackID = preferredAudioTrackID
@@ -2628,7 +2930,13 @@ private struct TVNetworkLibraryPlayer: View {
                 }
                 if self.preferredSubtitlesDisabled {
                     self.selectSubtitle(-1)
-                } else if let subID = self.preferredSubtitleTrackID {
+                } else if let subID = self.preferredSubtitleTrackID, subID >= 10_000,
+                          self.coordinator.subtitleModel.subtitleInfos.contains(where: { $0.subtitleID == String(subID) }) {
+                    self.selectSubtitle(subID)
+                } else if usesInitialEmbeddedSelection,
+                          let embedded = player.tracks(mediaType: .subtitle).first(where: { $0.isEnabled }) as? any SubtitleInfo {
+                    self.coordinator.subtitleModel.selectedSubtitleInfo = embedded
+                } else if !usesInitialEmbeddedSelection, let subID = self.preferredSubtitleTrackID {
                     self.selectSubtitle(subID)
                 } else if self.coordinator.subtitleModel.selectedSubtitleInfo == nil,
                           let firstExternal = self.coordinator.subtitleModel.subtitleInfos.first(where: { (Int($0.subtitleID) ?? -1) >= 10_000 }),
@@ -3016,14 +3324,9 @@ struct TVServiceGroup: View {
             TVIconBadge(symbol: service.symbolName)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    Text(service.name).font(TVType.body).lineLimit(1)
+                    Text(service.name).font(TVType.rowTitle).lineLimit(1)
                     if service.isWebUISniffed {
-                        Text("自动嗅探")
-                            .font(TVType.micro)
-                            .foregroundStyle(TVTheme.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3)
-                            .background(TVTheme.accent.opacity(0.16), in: Capsule())
+                        Text("自动嗅探").tvStatusCapsule(.badge, emphasized: true)
                     }
                 }
                 if let sniffedTitle = service.sniffedWebTitle, !sniffedTitle.isEmpty {
@@ -3035,11 +3338,17 @@ struct TVServiceGroup: View {
                 }
             }; Spacer()
             if showServiceStatus {
-                Circle().fill(service.running == true ? .green : .gray).frame(width: 8, height: 8)
-                Text(service.running.map { $0 ? "运行中" : "已停止" } ?? "未知").font(TVType.caption).foregroundStyle(.secondary)
+                HStack(spacing: TVLayout.labelGap) {
+                    Circle().fill(service.running == true ? .green : .gray)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(service.running.map { $0 ? "运行中" : "已停止" } ?? "未知")
+                }
+                .tvStatusCapsule()
+                .fixedSize(horizontal: true, vertical: false)
             }
-            if interactive { Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(.secondary) }
-        }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+            if interactive { Image(systemName: "chevron.right").font(TVType.micro).foregroundStyle(TVTheme.note).accessibilityHidden(true) }
+        }.padding(TVLayout.rowInset).frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: TVLayout.informationRowHeight)
     }
 }
@@ -3086,40 +3395,52 @@ struct TVServiceVisibilityView: View {
             let horizontalInset: CGFloat = 70
             let contentWidth = max(0, viewport.size.width - 2 * horizontalInset)
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    TVPageHeading(title: "启动台设置", subtitle: "管理已发现的影音入口显示")
+                VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                    TVPageHeading(title: "服务入口显隐", subtitle: "管理启动台中显示的影音入口")
                     ForEach(TVServiceCategory.allCases) { category in
                         let rows = services.filter { $0.category == category }
                         if !rows.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Label(category.title, systemImage: category.symbol).font(TVType.section).padding(18)
+                                Label(category.title, systemImage: category.symbol)
+                                    .font(TVType.section)
+                                    .padding(18)
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], spacing: 8) {
                                     ForEach(rows) { service in
+                                        let isVisible = serviceSync.isVisible(service)
                                         Button { Task { await serviceSync.toggle(service) } } label: {
-                                            HStack(spacing: 20) {
-                                                Image(systemName: service.symbolName).font(.system(size: 28)).foregroundStyle(TVTheme.accent).frame(width: 36)
-                                                Image(systemName: serviceSync.isVisible(service) ? "checkmark.circle.fill" : "circle")
-                                                    .foregroundStyle(TVTheme.accent).frame(width: 36)
-                                                Text(service.name).font(TVType.body).lineLimit(2)
-                                                Spacer()
-                                                Text(serviceSync.isVisible(service) ? "显示" : "隐藏").font(TVType.caption).foregroundStyle(.secondary)
-                                            }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-                                                .frame(minHeight: TVLayout.informationRowHeight)
-                                        }.buttonStyle(TVServiceInsetStyle(card: true))
-                                            .disabled(service.launchpadVisibilityKey == nil)
-                                            .accessibilityIdentifier("tv.visibility." + service.id)
-                                            .accessibilityLabel(service.name)
-                                            .accessibilityValue(serviceSync.isVisible(service) ? "显示" : "隐藏")
+                                            HStack(spacing: 18) {
+                                                TVIconBadge(symbol: service.symbolName, emphasized: isVisible)
+                                                Text(service.name).font(TVType.body.weight(.semibold)).lineLimit(2)
+                                                Spacer(minLength: 12)
+                                                Text(isVisible ? "显示" : "隐藏")
+                                                    .font(TVType.caption)
+                                                    .foregroundStyle(isVisible ? TVTheme.accent : TVTheme.note)
+                                                Image(systemName: isVisible ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 26))
+                                                    .foregroundStyle(isVisible ? TVTheme.accent : TVTheme.note)
+                                            }
+                                            .padding(22)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .frame(minHeight: TVLayout.informationRowHeight)
+                                        }
+                                        .buttonStyle(TVServiceInsetStyle(card: true))
+                                        .disabled(service.launchpadVisibilityKey == nil)
+                                        .accessibilityIdentifier("tv.visibility." + service.id)
+                                        .accessibilityLabel(service.name)
+                                        .accessibilityValue(isVisible ? "显示" : "隐藏")
                                     }
                                 }
                             }
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .tvCardSurface()
+                            .focusSection()
                         }
                     }
                     if services.isEmpty {
-                        Text("暂无可管理的影音容器。可在「设备 → 网络」刷新服务发现。").font(TVType.body).foregroundStyle(TVTheme.note)
+                        Text("暂无可管理的影音容器。可在「设备 → 网络」刷新服务发现。")
+                            .font(TVType.body)
+                            .foregroundStyle(TVTheme.note)
                     }
                 }
                 .frame(width: contentWidth, alignment: .leading)
@@ -3162,8 +3483,8 @@ struct TVServiceDetailView: View {
                     let subtitle = embedded ? service.kind + " · " + state : service.kind + " · " + state + " · " + service.visibilityReasonText
                     TVPageHeading(title: service.name, subtitle: subtitle)
                     if !embedded {
-                        Group { serviceActions }
-                            .buttonStyle(TVTileStyle())
+                        VStack(spacing: 12) { serviceActions }
+                            .buttonStyle(TVTileStyle(scalesOnFocus: false))
                             .frame(width: contentWidth, alignment: .leading)
                     }
                     VStack(alignment: .leading, spacing: 22) {
@@ -3301,7 +3622,7 @@ struct TVDeviceOverview: View {
     @State private var reload = UUID()
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 HStack { TVPageHeading(title: "资源概览", subtitle: "设备状态 · 容量 · 诊断"); Spacer()
                     TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
                 }.focusSection()
@@ -3339,23 +3660,21 @@ struct TVDSMDiagnosticsList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 18) {
+            HStack(spacing: TVLayout.actionGap) {
+                Text("诊断记录").font(TVType.section).accessibilityAddTraits(.isHeader)
                 if let exportResult {
                     Text(exportResult).font(TVType.caption).foregroundStyle(TVTheme.note)
                         .accessibilityIdentifier("tv.nas.exportDiagnosticsResult")
                 }
                 Spacer(minLength: 0)
-                Button {
+                TVHeaderActionButton(title: "导出脱敏诊断", systemImage: "arrow.down.document") {
                     do {
                         try dashboard.diagnosticReport().write()
                         exportResult = "已导出，请从已配对的 Mac 取回。"
                     } catch {
                         exportResult = "导出失败，请重试。"
                     }
-                } label: {
-                    Label("导出脱敏诊断", systemImage: "arrow.down.document")
                 }
-                .buttonStyle(TVCapsuleButtonStyle())
                 .accessibilityIdentifier("tv.nas.exportDiagnostics")
             }
             ForEach(dashboard.diagnosticReport().phases) { phase in
@@ -3370,7 +3689,7 @@ struct TVDSMDiagnosticsList: View {
                 Text(phase.stage.title).font(TVType.body.weight(.medium))
                 Text(phase.failure?.stageDescription ?? phase.outcome.title)
                     .font(TVType.caption)
-                    .foregroundStyle(phase.failure != nil ? .orange : .secondary)
+                    .foregroundStyle(phase.failure != nil ? TVTheme.warningInk : TVTheme.note)
                 Spacer(minLength: 16)
                 if let code = phase.errorCode {
                     Text(code).font(TVType.micro).monospaced()
@@ -3385,20 +3704,20 @@ struct TVDSMDiagnosticsList: View {
             HStack(alignment: .firstTextBaseline, spacing: 18) {
                 Text("批次 \(phase.batchID ?? "—") · \(phase.batchKind.rawValue) · 第 \(phase.attempt) 次")
                 if let valueBatch = phase.valueBatchID, phase.valueIsStale {
-                    Text("旧值来自 \(valueBatch)").foregroundStyle(.yellow)
+                    Text("旧值来自 \(valueBatch)").foregroundStyle(TVTheme.warningInk)
                 }
             }
             .font(TVType.micro)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(TVTheme.note)
         }
-        .padding(.horizontal, 22).padding(.vertical, 16)
+        .padding(.horizontal, TVLayout.rowInset).padding(.vertical, TVLayout.cardVerticalInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(focusedStage == phase.stage ? Color.white.opacity(0.15) : Color.white.opacity(0.05),
-                    in: RoundedRectangle(cornerRadius: 16))
+        .background(focusedStage == phase.stage ? TVTheme.focusSurface : TVTheme.surface,
+                    in: RoundedRectangle(cornerRadius: TVLayout.rowRadius))
         .overlay {
-            if focusedStage == phase.stage {
-                RoundedRectangle(cornerRadius: 16).strokeBorder(TVTheme.accent, lineWidth: 2)
-            }
+            RoundedRectangle(cornerRadius: TVLayout.rowRadius)
+                .strokeBorder(focusedStage == phase.stage ? TVTheme.accent : TVTheme.separator,
+                              lineWidth: focusedStage == phase.stage ? TVLayout.focusStroke : 1)
         }
         .accessibilityElement(children: .combine)
         .focusable()
@@ -3421,8 +3740,9 @@ struct TVDSMDiagnosticsOfflineScene: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack {
                     Spacer()
-                    Button(expanded ? "收起诊断" : "加载诊断") { expanded.toggle() }
-                        .buttonStyle(TVCapsuleButtonStyle())
+                    TVHeaderActionButton(title: expanded ? "收起诊断" : "加载诊断",
+                                         systemImage: expanded ? "chevron.up" : "list.bullet.rectangle",
+                                         minimumWidth: TVLayout.connectionActionWidth) { expanded.toggle() }
                         .accessibilityIdentifier("tv.nas.toggleDiagnostics")
                 }
                 if expanded { TVDSMDiagnosticsList(dashboard: dashboard) }
@@ -3482,12 +3802,13 @@ struct TVInformationCard: View {
 }
 
 private enum TVDeviceFeature: String, CaseIterable, Identifiable {
-    case files, network, overview, services, containers, packages, security
+    case files, photos, network, overview, services, containers, packages, security
     var id: String { rawValue }
     var isMaintenance: Bool { [.services, .containers, .packages, .security].contains(self) }
     var title: String {
         switch self {
         case .files: return "文件"
+        case .photos: return "相册"
         case .network: return "网络"
         case .overview: return "资源概览"
         case .services: return "服务资源"
@@ -3499,6 +3820,7 @@ private enum TVDeviceFeature: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .files: return "共享目录 · 视频与音乐"
+        case .photos: return "Synology Photos · 时间轴与幻灯片"
         case .network: return "连接诊断 · 地址 · 导出"
         case .overview: return "状态 · 容量 · 概览"
         case .services: return "Docker 与套件服务汇总"
@@ -3510,6 +3832,7 @@ private enum TVDeviceFeature: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .files: return "folder"
+        case .photos: return "photo.on.rectangle.angled"
         case .network: return "network"
         case .overview: return "chart.line.uptrend.xyaxis"
         case .services: return "chart.bar.xaxis"
@@ -3531,13 +3854,15 @@ struct TVDevicesView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: "设备", subtitle: "媒体文件、连接诊断与设备资源")
                 if client == nil { TVNASConnectionBanner() }
-                Text("媒体与网络").font(TVType.section)
-                features(maintenance: false)
-                Text("服务与维护").font(TVType.section)
-                features(maintenance: true)
+                TVFeatureSection(title: "媒体与网络") {
+                    features(maintenance: false)
+                }
+                TVFeatureSection(title: "服务与维护") {
+                    features(maintenance: true)
+                }
             }.tvPageInsets()
         }.tvContinuousInformationPage()
         .defaultFocus($focusedFeature, rememberedFeature ?? .files, priority: .userInitiated)
@@ -3550,7 +3875,7 @@ struct TVDevicesView: View {
     }
     @ViewBuilder
     private func features(maintenance: Bool) -> some View {
-        let grid = TVRootFeatureGroup(columns: 3) {
+        let grid = TVRootFeatureGroup {
             ForEach(TVDeviceFeature.allCases.filter { $0.isMaintenance == maintenance }) { feature in
                 NavigationLink { destination(feature) } label: {
                     TVFeatureTile(title: feature.title, subtitle: feature.subtitle, symbol: feature.symbol)
@@ -3571,6 +3896,7 @@ struct TVDevicesView: View {
         if let client {
             switch feature {
             case .files: TVNASFiles(client: client, path: "/", title: "设备文件")
+            case .photos: TVPhotosView(client: client)
             case .network:
                 TVConnectionInfo(client: client, dashboard: dashboard, refreshConnection: refreshConnection,
                                  loadsNetworkInfo: loadsNetworkInfo)
@@ -3588,17 +3914,20 @@ private struct TVDeviceConnectionPrompt: View {
     let feature: TVDeviceFeature
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(title: feature.title, subtitle: feature.subtitle)
                 TVNASConnectionBanner()
-                Text("继续使用").font(TVType.section)
-                TVFixedFeatureGrid(columns: 2) {
-                    NavigationLink { TVStorageEntry() } label: {
-                        TVFeatureTile(title: "存储与媒体", subtitle: "访问已添加的网络媒体库", symbol: "externaldrive.badge.wifi")
+                TVFeatureSection(title: "继续使用") {
+                    VStack(spacing: 12) {
+                        NavigationLink { TVStorageEntry() } label: {
+                            TVSettingsNavRow(title: "存储与媒体", value: "访问已添加的网络媒体库", symbol: "externaldrive.badge.wifi")
+                        }
+                        NavigationLink { TVConnectionsView() } label: {
+                            TVSettingsNavRow(title: "连接管理", value: "管理设备与影音授权", symbol: "externaldrive.badge.person.crop")
+                        }
                     }
-                    NavigationLink { TVConnectionsView() } label: {
-                        TVFeatureTile(title: "连接管理", subtitle: "管理设备与影音授权", symbol: "externaldrive.badge.person.crop")
-                    }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focusSection()
                 }
             }.tvPageInsets()
         }.tvPageTheme(continuousCanvas: true).tvNavigationBack()
@@ -3811,11 +4140,13 @@ struct TVConnectionInfo: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                TVPageHeading(title: "网络信息", subtitle: "此电视的连接配置与 NAS 返回的信息")
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                let heading = TVPageHeading(title: "网络信息", subtitle: "此电视的连接配置与 NAS 返回的信息")
                 if usesSharedDashboard {
-                    TVLaunchpadConnectionDetails(client: client, dashboard: dashboard, refresh: refreshConnection)
+                    TVLaunchpadConnectionDetails(heading: heading, client: client, dashboard: dashboard, refresh: refreshConnection)
                         .focusSection()
+                } else {
+                    heading
                 }
                 TVInformationCard(rows: [("会话配置地址", tvDisplayAddress(client.server)), ("协议", client.server.scheme?.uppercased() ?? "未提供"),
                     ("端口", String(client.server.port ?? (client.server.scheme == "https" ? 443 : 80))),
@@ -3976,24 +4307,27 @@ struct TVAgentStatusView: View {
                     ])
                 }
 
-                Text("Agent 增强能力与配对").font(TVType.section)
-                TVFixedFeatureGrid(columns: 2) {
-                    Button { showingMobilePairQR = true } label: {
-                        TVFeatureTile(
-                            title: "在手机上配对 / 部署 Agent",
-                            subtitle: "扫码打开移动端的 6 位码配对与安装向导",
-                            symbol: "qrcode"
-                        )
-                    }
-                    .accessibilityIdentifier("tv.agent.mobileGuideQR")
+                TVFeatureSection(title: "Agent 增强能力与配对") {
+                    VStack(spacing: 12) {
+                        Button { showingMobilePairQR = true } label: {
+                            TVSettingsNavRow(
+                                title: "在手机上配对 / 部署 Agent",
+                                value: "扫码打开移动端的 6 位码配对与安装向导",
+                                symbol: "qrcode"
+                            )
+                        }
+                        .accessibilityIdentifier("tv.agent.mobileGuideQR")
 
-                    NavigationLink { TVDeviceOverview(client: client) } label: {
-                        TVFeatureTile(
-                            title: "查看主机资源详况",
-                            subtitle: "存储容量、CPU、内存与系统温度监控",
-                            symbol: "chart.line.uptrend.xyaxis"
-                        )
+                        NavigationLink { TVDeviceOverview(client: client) } label: {
+                            TVSettingsNavRow(
+                                title: "查看主机资源详况",
+                                value: "存储容量、CPU、内存与系统温度监控",
+                                symbol: "chart.line.uptrend.xyaxis"
+                            )
+                        }
                     }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focusSection()
                 }
 
                 TVInformationCard(rows: [
@@ -4043,173 +4377,368 @@ struct TVAgentStatusView: View {
     }
 }
 struct TVPlayerSettingsView: View {
-    @FocusState private var connectionsFocused: Bool
-    @State private var returnToConnections = false
+    private enum RowFocus: Hashable {
+        case hdr, subtitles, audio, engine, openMode, connections
+    }
+
+    @FocusState private var focusedRow: RowFocus?
+    @State private var rememberedRow: RowFocus?
     @State private var hdrPrefs = TVHDRPreferences.load()
     @State private var subtitlePrefs = TVSubtitlePreferences.load()
     @AppStorage(AudioTextDisplayPreferences.storageKey) private var audioTextDisplayRaw = AudioTextDisplayMode.system.rawValue
     @AppStorage(AudioQueueSwitchingPreferences.defaultsKey) private var audioQueueScopeRaw = AudioQueueSwitchingScope.library.rawValue
-    @AppStorage(TVAudioStagePreferences.particlesEnabledKey) private var audioParticlesEnabled = true
+
+    private var audioTextDisplayTitle: String {
+        (AudioTextDisplayMode(rawValue: audioTextDisplayRaw) ?? .system).title
+    }
+
+    private var audioQueueScopeTitle: String {
+        (AudioQueueSwitchingScope(rawValue: audioQueueScopeRaw) ?? .library).title
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                TVPageHeading(title: "播放器", subtitle: "动态范围、字幕与音频")
-                NastartSettingsText(key: "mine.players.defaults", fallback: "默认方式").font(TVType.section)
-                VStack(alignment: .leading, spacing: 20) { NastartPlayerDefaultsRows() }
-                    .padding(30).frame(maxWidth: .infinity, alignment: .leading)
-                    .tvCardSurface(radius: TVLayout.radius).focusable()
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "播放器", subtitle: "画面、字幕与音频")
 
-                Text("HDR 与动态范围输出").font(TVType.section)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(AVPlayer.eligibleForHDRPlayback ? "当前 Apple TV 显示通道支持 HDR / 杜比视界输出。" : "当前显示链路暂报告仅支持 SDR，若需 HDR 请在系统设置开启匹配动态范围。")
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                    ForEach(TVDynamicRangeMode.allCases) { mode in
-                        Button {
-                            hdrPrefs.dynamicRangeMode = mode
-                            hdrPrefs.save()
-                        } label: {
-                            TVFeatureTile(
-                                title: mode.title,
-                                subtitle: mode.summary,
-                                symbol: hdrPrefs.dynamicRangeMode == mode ? "checkmark.circle.fill" : "circle"
+                TVFeatureSection(title: "播放偏好") {
+                    VStack(spacing: 12) {
+                        NavigationLink { TVHDRSettingsView() } label: {
+                            TVSettingsNavRow(
+                                title: "画面与 HDR",
+                                value: "\(hdrPrefs.dynamicRangeMode.title) · \(hdrPrefs.matchFrameRate ? "匹配帧率" : "固定刷新率")",
+                                symbol: "sparkles.tv"
                             )
                         }
-                        .buttonStyle(TVTileStyle())
-                        .accessibilityAddTraits(hdrPrefs.dynamicRangeMode == mode ? .isSelected : [])
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .hdr)
+                        .accessibilityIdentifier("tv.player.settings.hdr")
+
+                        NavigationLink { TVSubtitleSettingsView() } label: {
+                            TVSettingsNavRow(
+                                title: "字幕样式",
+                                value: "\(subtitlePrefs.sizePreset.title) · \(subtitlePrefs.verticalPosition.title)",
+                                symbol: "captions.bubble"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .subtitles)
+                        .accessibilityIdentifier("tv.player.settings.subtitles")
+
+                        NavigationLink { TVAudioSettingsView() } label: {
+                            TVSettingsNavRow(
+                                title: "音频播放",
+                                value: "\(audioTextDisplayTitle) · \(audioQueueScopeTitle)",
+                                symbol: "music.note.list"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .audio)
+                        .accessibilityIdentifier("tv.player.settings.audio")
                     }
-                    Button {
-                        hdrPrefs.matchFrameRate.toggle()
-                        hdrPrefs.save()
-                    } label: {
-                        TVFeatureTile(
-                            title: hdrPrefs.matchFrameRate ? "匹配片源帧率与动态范围：已开启" : "匹配片源帧率与动态范围：已关闭",
-                            subtitle: "由系统显示管理器根据视频流动态切换刷新率与 HDR",
-                            symbol: hdrPrefs.matchFrameRate ? "sparkles.tv.fill" : "sparkles.tv"
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "默认方式") {
+                    VStack(spacing: 12) {
+                        Button {} label: {
+                            TVSettingsInfoRow(
+                                title: "视频播放引擎",
+                                value: PlaybackEngineAvailability.videoEngineSummary,
+                                symbol: "cpu"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .engine)
+                        .accessibilityIdentifier("tv.player.settings.engine")
+
+                        Button {} label: {
+                            TVSettingsInfoRow(
+                                title: "默认打开方式",
+                                value: "App 内优先",
+                                symbol: "play.rectangle"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .openMode)
+                        .accessibilityIdentifier("tv.player.settings.openMode")
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "影音服务") {
+                    NavigationLink { TVConnectionsView() } label: {
+                        TVSettingsNavRow(
+                            title: "连接管理",
+                            value: "管理影音授权",
+                            symbol: "externaldrive.badge.person.crop"
                         )
                     }
-                    .buttonStyle(TVTileStyle())
-                    .accessibilityAddTraits(hdrPrefs.matchFrameRate ? .isSelected : [])
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focused($focusedRow, equals: .connections)
+                    .accessibilityIdentifier("tv.player.settings.connections")
+                    .focusSection()
                 }
-                .tvMediaGroup(inset: 16)
-
-                Text("默认字幕样式").font(TVType.section)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("字号：\(subtitlePrefs.sizePreset.title) · 位置：\(subtitlePrefs.verticalPosition.title) · 时间微调：\(subtitlePrefs.formattedDelay)")
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                    HStack(spacing: 16) {
-                        ForEach(TVSubtitleSizePreset.allCases) { preset in
-                            Button {
-                                subtitlePrefs.sizePreset = preset
-                                subtitlePrefs.save()
-                            } label: {
-                                Label(preset.title, systemImage: subtitlePrefs.sizePreset == preset ? "checkmark.circle.fill" : "textformat.size")
-                                    .font(TVType.caption)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(TVTileStyle())
-                            .accessibilityAddTraits(subtitlePrefs.sizePreset == preset ? .isSelected : [])
-                        }
-                    }
-                    HStack(spacing: 16) {
-                        ForEach(TVSubtitleVerticalPosition.allCases) { pos in
-                            Button {
-                                subtitlePrefs.verticalPosition = pos
-                                subtitlePrefs.save()
-                            } label: {
-                                Label("位置 · \(pos.title)", systemImage: subtitlePrefs.verticalPosition == pos ? "checkmark.circle.fill" : "rectangle.bottomhalf.inset.filled")
-                                    .font(TVType.caption)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(TVTileStyle())
-                            .accessibilityAddTraits(subtitlePrefs.verticalPosition == pos ? .isSelected : [])
-                        }
-                    }
-                }
-                .tvMediaGroup(inset: 16)
-
-                Text("音频播放").font(TVType.section)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("歌词与曲目文本仅作用于界面展示，不改变精确版本匹配与歌词检索。")
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                    HStack(spacing: 16) {
-                        ForEach(AudioTextDisplayMode.allCases) { mode in
-                            Button {
-                                audioTextDisplayRaw = mode.rawValue
-                            } label: {
-                                Label(mode.title, systemImage: audioTextDisplayRaw == mode.rawValue ? "checkmark.circle.fill" : "textformat")
-                                    .font(TVType.caption)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(TVTileStyle())
-                            .accessibilityAddTraits(audioTextDisplayRaw == mode.rawValue ? .isSelected : [])
-                        }
-                    }
-
-                    Text("上下曲切换范围：从专辑、歌手或搜索起播时可自动衔接全曲库；歌单与文件夹仍保持当前列表内切换。")
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                        .padding(.top, 6)
-                    HStack(spacing: 16) {
-                        ForEach(AudioQueueSwitchingScope.allCases) { scope in
-                            Button {
-                                audioQueueScopeRaw = scope.rawValue
-                            } label: {
-                                Label(scope.title, systemImage: audioQueueScopeRaw == scope.rawValue ? "checkmark.circle.fill" : "music.note.list")
-                                    .font(TVType.caption)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(TVTileStyle())
-                            .accessibilityAddTraits(audioQueueScopeRaw == scope.rawValue ? .isSelected : [])
-                            .accessibilityIdentifier("tv.settings.audio_queue_scope.\(scope.rawValue)")
-                        }
-                    }
-
-                    Text("正在播放页背景微粒：仅在封面播放两翼低亮度缓慢漂动，不遮挡封面、歌词与控件，暂停或切换面板自动停止。")
-                        .font(TVType.caption)
-                        .foregroundStyle(TVTheme.note)
-                        .padding(.top, 6)
-                    Button {
-                        audioParticlesEnabled.toggle()
-                    } label: {
-                        Label(
-                            audioParticlesEnabled ? "两翼微粒：开" : "两翼微粒：关",
-                            systemImage: audioParticlesEnabled ? "sparkles" : "circle.slash"
-                        )
-                        .font(TVType.caption)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
-                    }
-                    .buttonStyle(TVTileStyle())
-                    .accessibilityIdentifier("tv.settings.audio_particles")
-                }
-                .tvMediaGroup(inset: 16)
-
-                Text("影音服务").font(TVType.section).accessibilityAddTraits(.isHeader)
-                NavigationLink { TVConnectionsView() } label: {
-                    TVFeatureTile(title: "连接管理", subtitle: "查看或管理已保存的影音授权",
-                                  symbol: "externaldrive.badge.person.crop")
-                }
-                .buttonStyle(TVTileStyle())
-                .focused($connectionsFocused)
-                .accessibilityIdentifier("tv.player.settings.connections")
-                .focusSection()
             }.tvPageInsets()
-        }.tvContinuousInformationPage().tvNavigationBack().accessibilityIdentifier("tv.player.settings")
-        .onChange(of: connectionsFocused) { focused in
-            if focused { returnToConnections = true }
+        }
+        .tvContinuousInformationPage()
+        .tvNavigationBack()
+        .accessibilityIdentifier("tv.player.settings")
+        .defaultFocus($focusedRow, rememberedRow ?? .hdr, priority: .userInitiated)
+        .onChange(of: focusedRow) { value in
+            if let value { rememberedRow = value }
         }
         .onAppear {
             hdrPrefs = TVHDRPreferences.load()
             subtitlePrefs = TVSubtitlePreferences.load()
-            if returnToConnections { connectionsFocused = true }
+            if let rememberedRow { focusedRow = rememberedRow }
         }
+    }
+}
+
+private struct TVSettingsNavRow: View {
+    let title: String
+    let value: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 20) {
+            TVIconBadge(symbol: symbol, emphasized: true)
+            Text(title).font(TVType.body.weight(.semibold))
+            Spacer(minLength: 16)
+            Text(value)
+                .font(TVType.caption)
+                .foregroundStyle(TVTheme.note)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(TVTheme.note)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct TVSettingsInfoRow: View {
+    let title: String
+    let value: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 20) {
+            TVIconBadge(symbol: symbol, emphasized: true)
+            Text(title).font(TVType.body.weight(.semibold))
+            Spacer(minLength: 16)
+            Text(value)
+                .font(TVType.caption)
+                .foregroundStyle(TVTheme.note)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct TVHDRSettingsView: View {
+    private enum HDRFocus: Hashable {
+        case mode(TVDynamicRangeMode), matchFrameRate
+    }
+
+    @State private var hdrPrefs = TVHDRPreferences.load()
+    @FocusState private var focusedItem: HDRFocus?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "画面与 HDR", subtitle: "动态范围与刷新率输出")
+
+                Text(AVPlayer.eligibleForHDRPlayback ? "当前显示通道支持 HDR / 杜比视界输出。" : "当前显示通道仅报告 SDR，可在系统设置开启匹配动态范围。")
+                    .font(TVType.caption)
+                    .foregroundStyle(TVTheme.note)
+
+                TVFeatureSection(title: "动态范围模式") {
+                    VStack(spacing: 12) {
+                        ForEach(TVDynamicRangeMode.allCases) { mode in
+                            TVOptionCard(
+                                title: mode.title,
+                                subtitle: mode.summary,
+                                symbol: hdrPrefs.dynamicRangeMode == mode ? "tv.fill" : "tv",
+                                selected: hdrPrefs.dynamicRangeMode == mode
+                            ) {
+                                hdrPrefs.dynamicRangeMode = mode
+                                hdrPrefs.save()
+                            }
+                            .focused($focusedItem, equals: .mode(mode))
+                        }
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "显示匹配") {
+                    TVSettingsToggleRow(
+                        title: "匹配片源帧率与动态范围",
+                        subtitle: "随视频流自动切换刷新率与 HDR",
+                        symbol: hdrPrefs.matchFrameRate ? "sparkles.tv.fill" : "sparkles.tv",
+                        isOn: Binding(
+                            get: { hdrPrefs.matchFrameRate },
+                            set: { newValue in
+                                hdrPrefs.matchFrameRate = newValue
+                                hdrPrefs.save()
+                            }
+                        )
+                    )
+                    .focused($focusedItem, equals: .matchFrameRate)
+                    .focusSection()
+                }
+            }.tvPageInsets()
+        }
+        .tvContinuousInformationPage()
+        .tvNavigationBack()
+        .defaultFocus($focusedItem, .mode(hdrPrefs.dynamicRangeMode), priority: .userInitiated)
+        .onAppear { hdrPrefs = TVHDRPreferences.load() }
+    }
+}
+
+private struct TVSubtitleSettingsView: View {
+    private enum SubtitleFocus: Hashable {
+        case size(TVSubtitleSizePreset), position(TVSubtitleVerticalPosition)
+    }
+
+    @State private var subtitlePrefs = TVSubtitlePreferences.load()
+    @FocusState private var focusedItem: SubtitleFocus?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "字幕样式", subtitle: "默认字号与屏幕位置")
+
+                Text("当前：字号 \(subtitlePrefs.sizePreset.title) · 位置 \(subtitlePrefs.verticalPosition.title)")
+                    .font(TVType.caption)
+                    .foregroundStyle(TVTheme.note)
+
+                TVFeatureSection(title: "字号") {
+                    HStack(spacing: TVLayout.gap) {
+                        ForEach(TVSubtitleSizePreset.allCases) { preset in
+                            TVOptionCard(
+                                title: preset.title,
+                                symbol: "textformat.size",
+                                selected: subtitlePrefs.sizePreset == preset
+                            ) {
+                                subtitlePrefs.sizePreset = preset
+                                subtitlePrefs.save()
+                            }
+                            .focused($focusedItem, equals: .size(preset))
+                        }
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "位置") {
+                    HStack(spacing: TVLayout.gap) {
+                        ForEach(TVSubtitleVerticalPosition.allCases) { pos in
+                            TVOptionCard(
+                                title: pos.title,
+                                symbol: "rectangle.bottomhalf.inset.filled",
+                                selected: subtitlePrefs.verticalPosition == pos
+                            ) {
+                                subtitlePrefs.verticalPosition = pos
+                                subtitlePrefs.save()
+                            }
+                            .focused($focusedItem, equals: .position(pos))
+                        }
+                    }
+                    .focusSection()
+                }
+
+                Text("字幕时间微调可在视频播放控制栏中实时调整。")
+                    .font(TVType.caption)
+                    .foregroundStyle(TVTheme.note)
+            }.tvPageInsets()
+        }
+        .tvContinuousInformationPage()
+        .tvNavigationBack()
+        .defaultFocus($focusedItem, .size(subtitlePrefs.sizePreset), priority: .userInitiated)
+        .onAppear { subtitlePrefs = TVSubtitlePreferences.load() }
+    }
+}
+
+private struct TVAudioSettingsView: View {
+    private enum AudioFocus: Hashable {
+        case textDisplay(AudioTextDisplayMode), queueScope(AudioQueueSwitchingScope), particles
+    }
+
+    @AppStorage(AudioTextDisplayPreferences.storageKey) private var audioTextDisplayRaw = AudioTextDisplayMode.system.rawValue
+    @AppStorage(AudioQueueSwitchingPreferences.defaultsKey) private var audioQueueScopeRaw = AudioQueueSwitchingScope.library.rawValue
+    @AppStorage(TVAudioStagePreferences.particlesEnabledKey) private var audioParticlesEnabled = true
+    @FocusState private var focusedItem: AudioFocus?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "音频播放", subtitle: "歌词显示、切歌范围与视觉效果")
+
+                TVFeatureSection(title: "歌词与曲目文本") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: TVLayout.gap) {
+                            ForEach(AudioTextDisplayMode.allCases) { mode in
+                                TVOptionCard(
+                                    title: mode.title,
+                                    symbol: "textformat",
+                                    selected: audioTextDisplayRaw == mode.rawValue
+                                ) {
+                                    audioTextDisplayRaw = mode.rawValue
+                                }
+                                .focused($focusedItem, equals: .textDisplay(mode))
+                            }
+                        }
+                        Text("仅影响界面展示，不改变曲目与歌词匹配。")
+                            .font(TVType.caption)
+                            .foregroundStyle(TVTheme.note)
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "上下曲切换范围") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: TVLayout.gap) {
+                            ForEach(AudioQueueSwitchingScope.allCases) { scope in
+                                TVOptionCard(
+                                    title: scope.title,
+                                    symbol: "music.note.list",
+                                    selected: audioQueueScopeRaw == scope.rawValue,
+                                    identifier: "tv.settings.audio_queue_scope.\(scope.rawValue)"
+                                ) {
+                                    audioQueueScopeRaw = scope.rawValue
+                                }
+                                .focused($focusedItem, equals: .queueScope(scope))
+                            }
+                        }
+                        Text("歌单与文件夹始终保持当前列表内切换。")
+                            .font(TVType.caption)
+                            .foregroundStyle(TVTheme.note)
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "视觉效果") {
+                    TVSettingsToggleRow(
+                        title: "正在播放页两翼背景微粒",
+                        subtitle: "播放时低亮度缓慢漂动，暂停自动停止",
+                        symbol: audioParticlesEnabled ? "sparkles" : "circle.slash",
+                        isOn: $audioParticlesEnabled,
+                        identifier: "tv.settings.audio_particles"
+                    )
+                    .focused($focusedItem, equals: .particles)
+                    .focusSection()
+                }
+            }.tvPageInsets()
+        }
+        .tvContinuousInformationPage()
+        .tvNavigationBack()
+        .defaultFocus($focusedItem, .textDisplay(AudioTextDisplayMode(rawValue: audioTextDisplayRaw) ?? .system), priority: .userInitiated)
     }
 }
 struct TVPlusView: View {
@@ -4229,35 +4758,21 @@ struct TVPlusView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                #if DEBUG
-                Button {
-                    debugPlusOverride.toggle()
-                } label: {
-                    HStack(spacing: 20) {
-                        Image(systemName: "wrench.and.screwdriver")
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(TVTheme.accent)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("调试模式 · 模拟 Plus 会员")
-                                .font(TVType.body.weight(.semibold))
-                            Text("仅 Debug 构建可见。开启后可验证 Plus 权益与主题联动预览。")
-                                .font(TVType.caption)
-                                .foregroundStyle(TVTheme.note)
-                        }
-                        Spacer()
-                        Text(debugPlusOverride ? "已开启" : "已关闭")
-                            .font(TVType.body.weight(.semibold))
-                            .foregroundStyle(debugPlusOverride ? .green : .secondary)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(TVTileStyle())
-                .accessibilityIdentifier("tv.plus.debug_override")
-                #endif
-
                 NastartPlusOverview(membership: membership,
                     surface: AnyView(Color.clear.tvCardSurface(radius: TVLayout.radius)))
+
+                #if DEBUG
+                TVFeatureSection(title: "调试") {
+                    TVSettingsToggleRow(
+                        title: "调试模式 · 模拟 Plus 会员",
+                        subtitle: "仅 Debug 构建可见。开启后可验证 Plus 权益与主题联动预览。",
+                        symbol: "wrench.and.screwdriver",
+                        isOn: $debugPlusOverride,
+                        identifier: "tv.plus.debug_override"
+                    )
+                    .opacity(0.86)
+                }
+                #endif
             }
             .tvPageInsets()
         }.tvContinuousInformationPage().tvNavigationBack().accessibilityIdentifier("tv.plus.info")
@@ -4266,33 +4781,81 @@ struct TVPlusView: View {
 
 
 struct TVPrivacySecurity: View {
+    private enum PrivacyFocus: Hashable {
+        case connections, dataStorage
+    }
+
     @EnvironmentObject private var state: TVAppState
-    @FocusState private var connectionsFocused: Bool
-    @State private var returnToConnections = false
+    @FocusState private var focusedRow: PrivacyFocus?
+    @State private var rememberedRow: PrivacyFocus?
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                TVPageHeading(title: "隐私与安全", subtitle: "此电视的访问授权与数据保存")
-                Text("凭据与连接").font(TVType.section)
-                TVInformationCard(rows: [("NAS 登录配置", state.nasAccount == nil ? "未配置" : "已配置"),
-                    ("影音授权配置", state.account == nil ? "未配置" : "已配置"),
-                    ("NAS 协议配置", state.nasAccount.map { $0.server.scheme == "https" ? "HTTPS" : "HTTP · 未加密" } ?? "未配置")])
-                NavigationLink { TVConnectionsView() } label: { TVFeatureTile(title: "连接管理", subtitle: "查看或移除此电视的授权", symbol: "key") }
-                    .buttonStyle(TVTileStyle())
-                    .focused($connectionsFocused)
-                    .accessibilityIdentifier("tv.privacy.connections")
-                NastartSettingsText(key: "privacy.summary.title", fallback: "数据保存").font(TVType.section)
-                VStack(alignment: .leading, spacing: 16) { NastartPrivacyDataRows() }
-                    .padding(30).tvCardSurface(radius: TVLayout.radius).focusable()
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "隐私与安全", subtitle: "凭据存系统钥匙串，数据保留在本机与已授权服务")
+
+                TVFeatureSection(title: "凭据与连接") {
+                    VStack(spacing: 12) {
+                        TVInformationCard(rows: [
+                            ("NAS 登录配置", state.nasAccount == nil ? "未配置" : "已配置"),
+                            ("影音授权配置", state.account == nil ? "未配置" : "已配置"),
+                            ("NAS 协议配置", state.nasAccount.map { $0.server.scheme == "https" ? "HTTPS" : "HTTP · 未加密" } ?? "未配置")
+                        ])
+
+                        NavigationLink { TVConnectionsView() } label: {
+                            TVSettingsNavRow(
+                                title: "连接管理",
+                                value: "查看或移除授权",
+                                symbol: "key"
+                            )
+                        }
+                        .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                        .focused($focusedRow, equals: .connections)
+                        .accessibilityIdentifier("tv.privacy.connections")
+                    }
+                    .focusSection()
+                }
+
+                TVFeatureSection(title: "说明") {
+                    NavigationLink { TVPrivacyDataDetailView() } label: {
+                        TVSettingsNavRow(
+                            title: "数据保存说明",
+                            value: "钥匙串、本机与同步",
+                            symbol: "doc.text"
+                        )
+                    }
+                    .buttonStyle(TVTileStyle(scalesOnFocus: false))
+                    .focused($focusedRow, equals: .dataStorage)
+                    .focusSection()
+                    .accessibilityIdentifier("tv.privacy.storageDetail")
+                }
             }.tvPageInsets()
-        }.tvPageTheme(continuousCanvas: true).tvNavigationBack()
-        .defaultFocus($connectionsFocused, true, priority: .userInitiated)
-        .onChange(of: connectionsFocused) { focused in
-            if focused { returnToConnections = true }
+        }
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
+        .defaultFocus($focusedRow, rememberedRow ?? .connections, priority: .userInitiated)
+        .onChange(of: focusedRow) { value in
+            if let value { rememberedRow = value }
         }
         .onAppear {
-            if returnToConnections { connectionsFocused = true }
+            if let rememberedRow { focusedRow = rememberedRow }
         }
+    }
+}
+
+private struct TVPrivacyDataDetailView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                TVPageHeading(title: "数据保存说明", subtitle: "此电视的凭据与本地内容存放方式")
+                VStack(alignment: .leading, spacing: 16) { NastartPrivacyDataRows() }
+                    .padding(30)
+                    .tvCardSurface(radius: TVLayout.radius)
+                    .focusable()
+            }.tvPageInsets()
+        }
+        .tvPageTheme(continuousCanvas: true)
+        .tvNavigationBack()
     }
 }
 
@@ -4304,7 +4867,7 @@ struct TVCertificateSecurity: View {
     @State private var reload = UUID()
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 HStack { TVPageHeading(title: "证书安全", subtitle: "当前连接保护与 NAS 证书清单"); Spacer()
                     TVHeaderActionButton(title: "检查证书", systemImage: "arrow.clockwise") { reload = UUID() }.disabled(loading)
                 }.focusSection()

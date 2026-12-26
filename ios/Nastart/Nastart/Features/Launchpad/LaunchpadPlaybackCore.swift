@@ -197,6 +197,52 @@ struct PlaybackDownloadRateSampler {
         return rate >= 1_000_000 ? String(format: "%.1f MB/s", rate / 1_000_000)
             : String(format: "%.0f KB/s", rate / 1_000)
     }
+
+    static func displayText(
+        bytesPerSecond: Double?,
+        isPreparingTranscodeStream: Bool,
+        preparingText: String,
+        isBufferedIdle: Bool = false,
+        bufferedText: String = ""
+    ) -> String {
+        let hasMeasuredThroughput = bytesPerSecond.map { $0.isFinite && $0 > 0 } ?? false
+        if isPreparingTranscodeStream && !hasMeasuredThroughput {
+            return preparingText
+        }
+        if isBufferedIdle, !bufferedText.isEmpty, let rate = bytesPerSecond, rate.isFinite, rate == 0 {
+            return bufferedText
+        }
+        return text(bytesPerSecond: bytesPerSecond)
+    }
+
+    /// A cached VOD `.m3u8` manifest can mark `AVPlayerItem` ready before the
+    /// first transcoded segment arrives; keep showing the transcode-preparing
+    /// label until active playback (not buffering) is observed at least once.
+    static func isPreparingTranscodeStream(
+        isServerTranscodeStream: Bool,
+        hasStartedPlayback: Bool,
+        isBuffering: Bool,
+        hasObservedActivePlayback: Bool,
+        hasPendingSeek: Bool = false
+    ) -> Bool {
+        guard isServerTranscodeStream else { return false }
+        if !hasStartedPlayback { return true }
+        return isBuffering && (!hasObservedActivePlayback || hasPendingSeek)
+    }
+}
+
+enum PlaybackCellularVODPrewarmPolicy {
+    static func startSeconds(for startTimeTicks: Int?) -> Double {
+        guard let ticks = startTimeTicks, ticks > 0 else { return 0 }
+        return Double(ticks) / 10_000_000
+    }
+
+    /// Only prime segment 0 on from-head (`00:00`) starts. Resumed playback seeks
+    /// directly to `startSeconds`, so priming segment 0 would trigger a redundant
+    /// server FFmpeg transcode at `00:00`.
+    static func shouldPrimeFirstSegment(startTimeTicks: Int?) -> Bool {
+        startSeconds(for: startTimeTicks) == 0
+    }
 }
 
 enum PlaybackConnectionKind {
@@ -1226,6 +1272,8 @@ struct MediaPlaybackRequest: Identifiable {
     let compatibilityFallbackResourceLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackResource?)?
     let compatibilityFallbackRequestLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)?
     let adaptiveUpgradeRequestLoader: ((Int?, MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)?
+    let exploresCellularOriginal: Bool
+    let originalCapacityProbe: (() async -> PlaybackShadowCapacityResult)?
     let externalHandoffResourceLoader: (() async -> MediaPlaybackResource?)?
     let sourceAudioTracks: [MediaPlaybackSourceTrack]
     let sourceSubtitleTracks: [MediaPlaybackSourceTrack]
@@ -1248,6 +1296,14 @@ struct MediaPlaybackRequest: Identifiable {
     let chapters: [PlaybackChapter]
     var localResumeKey: String?
     var sourceTrackID: String?
+
+    var isServerTranscodeStream: Bool {
+        guard !url.isFileURL else { return false }
+        if let ext = fileExtensionOverride?.lowercased() {
+            return ext == "m3u8"
+        }
+        return url.pathExtension.lowercased() == "m3u8"
+    }
 
     var resolvedSongActions: AudioPlaybackSongActions? {
         if let audioSongActions { return audioSongActions }
@@ -1289,6 +1345,8 @@ struct MediaPlaybackRequest: Identifiable {
         compatibilityFallbackResourceLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackResource?)? = nil,
         compatibilityFallbackRequestLoader: ((MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)? = nil,
         adaptiveUpgradeRequestLoader: ((Int?, MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)? = nil,
+        exploresCellularOriginal: Bool = false,
+        originalCapacityProbe: (() async -> PlaybackShadowCapacityResult)? = nil,
         externalHandoffResourceLoader: (() async -> MediaPlaybackResource?)? = nil,
         sourceAudioTracks: [MediaPlaybackSourceTrack] = [],
         sourceSubtitleTracks: [MediaPlaybackSourceTrack] = [],
@@ -1343,6 +1401,8 @@ struct MediaPlaybackRequest: Identifiable {
         self.compatibilityFallbackResourceLoader = compatibilityFallbackResourceLoader
         self.compatibilityFallbackRequestLoader = compatibilityFallbackRequestLoader
         self.adaptiveUpgradeRequestLoader = adaptiveUpgradeRequestLoader
+        self.exploresCellularOriginal = exploresCellularOriginal
+        self.originalCapacityProbe = originalCapacityProbe
         self.externalHandoffResourceLoader = externalHandoffResourceLoader
         self.sourceAudioTracks = sourceAudioTracks
         self.sourceSubtitleTracks = sourceSubtitleTracks
@@ -1527,6 +1587,8 @@ struct MediaPlaybackRequest: Identifiable {
                 ? compatibilityFallbackRequestLoader
                 : nil,
             adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+            exploresCellularOriginal: exploresCellularOriginal,
+            originalCapacityProbe: originalCapacityProbe,
             externalHandoffResourceLoader: externalHandoffResourceLoader,
             sourceAudioTracks: sourceAudioTracks,
             sourceSubtitleTracks: sourceSubtitleTracks,
@@ -1626,6 +1688,8 @@ struct MediaPlaybackRequest: Identifiable {
             compatibilityFallbackResourceLoader: compatibilityFallbackResourceLoader,
             compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
             adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+            exploresCellularOriginal: exploresCellularOriginal,
+            originalCapacityProbe: originalCapacityProbe,
             externalHandoffResourceLoader: externalHandoffResourceLoader,
             sourceAudioTracks: sourceAudioTracks,
             sourceSubtitleTracks: sourceSubtitleTracks,
@@ -1681,6 +1745,8 @@ struct MediaPlaybackRequest: Identifiable {
             compatibilityFallbackResourceLoader: compatibilityFallbackResourceLoader,
             compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
             adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+            exploresCellularOriginal: exploresCellularOriginal,
+            originalCapacityProbe: originalCapacityProbe,
             externalHandoffResourceLoader: externalHandoffResourceLoader,
             sourceAudioTracks: sourceAudioTracks,
             sourceSubtitleTracks: sourceSubtitleTracks,
@@ -1739,6 +1805,8 @@ struct MediaPlaybackRequest: Identifiable {
             compatibilityFallbackResourceLoader: compatibilityFallbackResourceLoader,
             compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
             adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+            exploresCellularOriginal: exploresCellularOriginal,
+            originalCapacityProbe: originalCapacityProbe,
             externalHandoffResourceLoader: externalHandoffResourceLoader,
             sourceAudioTracks: sourceAudioTracks,
             sourceSubtitleTracks: sourceSubtitleTracks,

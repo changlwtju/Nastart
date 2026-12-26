@@ -11,6 +11,269 @@ private enum StableIdentifier {
     }
 }
 
+enum DSMFileChange {
+    case createFolder(name: String)
+    case upload(file: URL)
+    case createText(name: String, text: String)
+    case editText(item: FileItem, original: Data, text: String)
+    case rename(item: FileItem, name: String)
+    case deleteFile(item: FileItem)
+
+    static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+            && name != "." && name != ".." && name.utf8.count <= 255
+            && name.rangeOfCharacter(from: CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil
+    }
+
+    static func validFolder(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), path != "/" else { return false }
+        return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+            .allSatisfy { validName(String($0)) }
+    }
+
+    static func isDirectChild(_ item: FileItem, of folder: String) -> Bool {
+        validFolder(folder) && validName(item.name) && item.path == folder + "/" + item.name
+    }
+}
+
+enum DSMTextFormat: String, CaseIterable, Identifiable {
+    case txt, md, csv, yaml, yml, ini, conf, toml, json, xml, sh, log
+
+    static let maximumBytes = 1_048_576
+    private static let utf8BOM: [UInt8] = [0xef, 0xbb, 0xbf]
+    var id: String { rawValue }
+
+    static let supportedExtensions: Set<String> = [
+        "txt", "md", "markdown", "csv", "tsv",
+        "yaml", "yml", "ini", "conf", "cfg", "toml",
+        "json", "jsonc", "json5", "xml", "plist",
+        "env", "properties", "prop",
+        "sh", "bash", "zsh", "fish",
+        "py", "js", "mjs", "cjs", "jsx", "ts", "tsx", "swift",
+        "c", "cc", "cpp", "h", "hpp", "java", "kt", "go", "rs", "rb", "php", "lua", "r",
+        "sql", "css", "scss", "sass", "less", "html", "htm", "xhtml",
+        "log", "nfo", "lrc", "srt", "ass", "ssa", "vtt", "sub",
+        "diff", "patch", "rst", "adoc", "org", "tex",
+        "bat", "cmd", "ps1", "reg",
+        "service", "timer", "socket", "desktop", "spec", "lock",
+        "dockerignore", "gitignore", "editorconfig", "gitattributes", "htaccess", "npmrc", "gitconfig"
+    ]
+
+    static let supportedFilenames: Set<String> = [
+        "dockerfile", "makefile", "readme", "license", "changelog", "procfile",
+        "vagrantfile", "gemfile", "rakefile", "brewfile", "caddyfile", "jenkinsfile",
+        ".env", ".gitignore", ".gitattributes", ".editorconfig", ".dockerignore",
+        ".htaccess", ".npmrc", ".gitconfig", ".bashrc", ".zshrc", ".profile"
+    ]
+
+    static func supports(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        if supportedFilenames.contains(lower) || lower.hasPrefix(".env.") { return true }
+        let ext = (lower as NSString).pathExtension
+        return supportedExtensions.contains(ext)
+    }
+
+    static func normalizedCreateName(_ raw: String, format: DSMTextFormat) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let lower = trimmed.lowercased()
+        if supports(trimmed) || lower.hasSuffix("." + format.rawValue) { return trimmed }
+        return trimmed + "." + format.rawValue
+    }
+
+    static func previewableText(data: Data) -> String? {
+        guard data.count <= maximumBytes, !data.contains(0) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func downloadError(_ data: Data) -> DSMAPIErrorPayload? {
+        guard let envelope = try? JSONDecoder().decode(DSMAPIEnvelope.self, from: data), !envelope.success else { return nil }
+        return envelope.error
+    }
+
+    static func allowsDownloadedMIME(_ mimeType: String?, for filename: String) -> Bool {
+        let mime = (mimeType ?? "").lowercased()
+        let ext = (filename as NSString).pathExtension.lowercased()
+        if mime == "text/html" {
+            return ["html", "htm", "xhtml"].contains(ext)
+        }
+        return true
+    }
+
+    static func conflictCopyName(for filename: String, now: Date = Date()) -> String {
+        let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: now)
+        let lower = trimmed.lowercased()
+        let source = trimmed as NSString
+        let ext = source.pathExtension
+        let hasTextExtension = supportedExtensions.contains(ext.lowercased())
+        let environmentFile = lower == ".env" || lower.hasPrefix(".env.")
+        let stem = trimmed.isEmpty ? "draft" : (hasTextExtension && !environmentFile ? source.deletingPathExtension : trimmed)
+        let suffix = environmentFile ? ".copy-\(stamp)" : "-copy-\(stamp)." + (hasTextExtension ? ext : "txt")
+        var available = 255 - suffix.utf8.count
+        let boundedStem = stem.prefix { character in
+            available -= character.utf8.count
+            return available >= 0
+        }
+        return boundedStem + suffix
+    }
+
+    static func decode(_ bytes: Data) throws -> String {
+        guard bytes.count <= maximumBytes, !bytes.contains(0),
+              let text = String(data: bytes, encoding: .utf8) else { throw DSMFileChangeError.unsupportedText }
+        return text
+    }
+
+    static func fits(_ text: String, preservingBOMFrom original: Data? = nil) -> Bool {
+        let bytes = text.utf8
+        let extra = requiresBOM(bytes, original: original) ? utf8BOM.count : 0
+        return bytes.count <= maximumBytes - extra && !bytes.contains(0)
+    }
+
+    static func encode(_ text: String, preservingBOMFrom original: Data? = nil) throws -> Data {
+        guard fits(text, preservingBOMFrom: original) else { throw DSMFileChangeError.unsupportedText }
+        let bytes = text.utf8
+        var data = requiresBOM(bytes, original: original) ? Data(utf8BOM) : Data()
+        data.append(contentsOf: bytes)
+        return data
+    }
+
+    private static func requiresBOM(_ bytes: String.UTF8View, original: Data?) -> Bool {
+        original?.starts(with: utf8BOM) == true && !bytes.starts(with: utf8BOM)
+    }
+}
+
+enum DSMFileChangeError: LocalizedError, Equatable {
+    case invalidTarget, unavailable, sourceChanged, itemChanged, busy, unconfirmed, unreadableFile, fileExists
+    case permissionDenied, unsupportedText
+
+    var errorDescription: String? {
+        let key: String
+        switch self {
+        case .invalidTarget: key = "devices.files.change.invalid"
+        case .unavailable: key = "devices.files.change.unavailable"
+        case .sourceChanged: key = "devices.files.change.source_changed"
+        case .itemChanged: key = "devices.files.change.item_changed"
+        case .busy: key = "devices.files.change.busy"
+        case .unconfirmed: key = "devices.files.change.unconfirmed"
+        case .unreadableFile: key = "devices.files.upload.unreadable"
+        case .fileExists: key = "devices.files.upload.exists"
+        case .permissionDenied: key = "devices.files.edit.read_only"
+        case .unsupportedText: key = "devices.files.edit.unsupported"
+        }
+        return NSLocalizedString(key, comment: "")
+    }
+}
+
+struct DSMFileUploadBody {
+    let url: URL
+    let byteCount: UInt64
+    let contentType: String
+
+    static func prefix(fields: [URLQueryItem], filename: String, boundary: String) -> Data {
+        var data = Data()
+        for field in fields {
+            data.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(field.name)\"\r\n\r\n\(field.value ?? "")\r\n".utf8)
+        }
+        let name = filename.replacingOccurrences(of: "\"", with: "\\\"")
+        data.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
+        return data
+    }
+
+    static func end(boundary: String) -> Data { Data("\r\n--\(boundary)--\r\n".utf8) }
+
+    static func prepare(file: URL, fields: [URLQueryItem]) throws -> DSMFileUploadBody {
+        let boundary = "Nastart-\(UUID().uuidString)"
+        let bodyURL = FileManager.default.temporaryDirectory.appendingPathComponent(boundary)
+        let accessed = file.startAccessingSecurityScopedResource()
+        defer { if accessed { file.stopAccessingSecurityScopedResource() } }
+        guard FileManager.default.createFile(atPath: bodyURL.path, contents: nil,
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw DSMFileChangeError.unreadableFile
+        }
+        var keepBody = false
+        defer { if !keepBody { try? FileManager.default.removeItem(at: bodyURL) } }
+        let output = try FileHandle(forWritingTo: bodyURL)
+        defer { try? output.close() }
+        try output.write(contentsOf: prefix(fields: fields, filename: file.lastPathComponent, boundary: boundary))
+        var coordinationError: NSError?
+        var readError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: file, options: .withoutChanges, error: &coordinationError) { coordinatedURL in
+            do {
+                let properties = try coordinatedURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard properties.isRegularFile == true, properties.isSymbolicLink != true else {
+                    throw DSMFileChangeError.unreadableFile
+                }
+                let input = try FileHandle(forReadingFrom: coordinatedURL)
+                defer { try? input.close() }
+                try Task.checkCancellation()
+                while let chunk = try input.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                    try Task.checkCancellation()
+                    try output.write(contentsOf: chunk)
+                }
+            } catch {
+                readError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let readError { throw readError }
+        try output.write(contentsOf: end(boundary: boundary))
+        let count = try output.offset()
+        keepBody = true
+        return Self(url: bodyURL, byteCount: count, contentType: "multipart/form-data; boundary=\(boundary)")
+    }
+}
+
+/// Coalesces same-origin login preparation. The shared budget gates the credential POST.
+final class DSMLoginCooldown: @unchecked Sendable {
+    static let shared = DSMLoginCooldown(budget: .shared)
+
+    let budget: AuthenticationRequestBudget
+    private let lock = NSLock()
+    private var inFlight = Set<String>()
+
+    init(defaults: UserDefaults? = .standard, now: @escaping @Sendable () -> Date = { Date() },
+         budget: AuthenticationRequestBudget? = nil) {
+        self.budget = budget ?? AuthenticationRequestBudget(defaults: defaults, now: now)
+    }
+
+    private static func key(for url: URL) -> String {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        let identity = "\(scheme)|\(url.host?.lowercased() ?? "")|\(port)"
+        return SHA256.hash(data: Data(identity.utf8)).description
+    }
+
+    var rejection: DSMClientError? {
+        budget.cooldown.map(DSMClientError.init(cooldown:))
+    }
+
+    var sourceRejection: DSMClientError? {
+        guard let cooldown = budget.cooldown, cooldown.reason == .sourceBlocked else { return nil }
+        return DSMClientError(cooldown: cooldown)
+    }
+
+    func begin(origins: [URL]) throws -> Set<String> {
+        try lock.withLock {
+            let keys = Set(origins.map(Self.key))
+            guard inFlight.isDisjoint(with: keys) else { throw DSMClientError.loginInProgress }
+            if let rejection { throw rejection }
+            inFlight.formUnion(keys)
+            return keys
+        }
+    }
+
+    func finish(_ keys: Set<String>) {
+        lock.withLock { inFlight.subtract(keys) }
+    }
+}
+
 enum DSMClientError: LocalizedError {
     case invalidAddress
     case insecureHTTP
@@ -19,7 +282,24 @@ enum DSMClientError: LocalizedError {
     /// `SYNO.API.Auth` refused this account or source address. Repeating the
     /// request cannot succeed and can trigger DSM auto block.
     case loginRejected(code: Int)
+    case loginCoolingDown(until: Date, reason: AuthenticationRequestBudget.Rejection = .sourceBlocked)
+    case loginInProgress
     case missingSession
+
+    init(cooldown: AuthenticationRequestBudget.Cooldown) {
+        self = .loginCoolingDown(until: cooldown.until, reason: cooldown.reason)
+    }
+
+    var authenticationRejection: AuthenticationRequestBudget.Rejection? {
+        guard case .apiFailed(let code) = self else { return nil }
+        switch code {
+        case 400: return .credentials
+        case 401, 402, 408, 409, 410, 411: return .accountProtection
+        case 407: return .sourceBlocked
+        case 106, 107, 119: return .sessionExpired
+        default: return nil
+        }
+    }
 
     /// Auth codes that a retry cannot fix. 403/404/406 stay `apiFailed`: they ask for a 2FA code.
     static func rejectedLoginError(from error: Error) -> Error {
@@ -43,6 +323,9 @@ enum DSMClientError: LocalizedError {
         case .invalidResponse:
             return NSLocalizedString("connect.error.invalid_response", comment: "")
         case .apiFailed(let code):
+            if code == 106 || code == 107 || code == 119 {
+                return NSLocalizedString("connect.error.login.session_expired", comment: "")
+            }
             if code == 403 || code == 404 || code == 406 {
                 return NSLocalizedString("connect.error.otp_required", comment: "")
             }
@@ -59,6 +342,22 @@ enum DSMClientError: LocalizedError {
             case 408, 409, 410: return NSLocalizedString("connect.error.login.password_expired", comment: "")
             default: return NSLocalizedString("connect.error.login.locked", comment: "")
             }
+        case .loginCoolingDown(let deadline, let cause):
+            let remaining = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
+            let key: String
+            switch cause {
+            case .sourceBlocked: key = "connect.error.login.blocked_ip"
+            case .accountProtection: key = "connect.error.login.locked"
+            case .sessionExpired: key = "connect.error.login.session_expired"
+            case .credentials: key = "connect.error.login.credentials"
+            case .webDAVUnauthorized: key = "connect.error.login.webdav_unauthorized"
+            case .httpUnauthorized: key = "connect.error.login.http_unauthorized"
+            }
+            let reason = NSLocalizedString(key, comment: "")
+            return remaining == 0 ? reason : reason + " " + String(
+                format: NSLocalizedString("connect.error.login.cooldown", comment: ""), remaining)
+        case .loginInProgress:
+            return NSLocalizedString("connect.error.login.in_progress", comment: "")
         case .missingSession:
             return NSLocalizedString("connect.error.missing_session", comment: "")
         }
@@ -227,15 +526,40 @@ struct DSMAPIErrorPayload: Decodable {
 
 /// Label a folder operation without retaining its path or authentication data.
 struct DSMFolderDiagnosticContext {
+    final class RequestCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var get = 0
+        private var post = 0
+
+        func increment(isPost: Bool = false) {
+            lock.withLock {
+                if isPost { post += 1 } else { get += 1 }
+            }
+        }
+
+        var counts: (get: Int, post: Int) { lock.withLock { (get, post) } }
+    }
+
+    let requests = RequestCounter()
     enum Origin: String { case snapshot, browserRoot, browserFolder }
     let origin: Origin
     let session: DSMSession
+    /// Short irreversible hash of the requested folder path (never logs plaintext path).
+    let pathHash: String
     // Random operation identity only; never derive a token from credentials.
     let operationID = String(UUID().uuidString.prefix(8))
+
+    init(origin: Origin, session: DSMSession, folderPath: String = "/") {
+        self.origin = origin
+        self.session = session
+        let digest = SHA256.hash(data: Data(folderPath.utf8))
+        self.pathHash = digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
 
     func fields(attempt: Int) -> [String: String] {
         session.authenticationObservationFields.merging([
             "folderOrigin": origin.rawValue, "folderOperationID": operationID,
+            "pathHash": pathHash,
             "sessionRole": session.fileStationSID != nil ? "fileStation" : "dsmFallback",
             "requestAuthenticationGeneration": (session.fileStationGeneration ?? session.authenticationGeneration).uuidString,
             "folderAttempt": String(attempt)]) { _, new in new }
@@ -279,6 +603,14 @@ enum DSMAPIResponseDecoder {
         fields["envelopeSuccess"] = String(envelope.success)
         fields["hasData"] = String(envelope.data != nil)
         if let code = envelope.error?.code { fields["apiErrorCode"] = String(code) }
+        if let payload = envelope.data {
+            if let entries = payload.firstArray(for: ["files", "items", "list"]) {
+                fields["entryCount"] = String(entries.count)
+            }
+            if let total = payload.firstDouble(for: ["total", "total_count"]).flatMap(Int.init(exactly:)) {
+                fields["reportedTotal"] = String(total)
+            }
+        }
         fields["responseKind"] = envelope.success ? "success" : "apiFailure"
         report(fields)
         guard envelope.success else { throw DSMClientError.apiFailed(code: envelope.error?.code) }
@@ -323,6 +655,16 @@ enum DSMReachabilityProbeResult: Equatable, Sendable {
 }
 
 final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
+    static let serviceHealthUserAgent = "Nastart-ServiceHealth/1"
+
+    // Attribute the original probe even after a redirect. This label never decides trust.
+    func diagnosticStage(for request: URLRequest?) -> String {
+        guard stage == "dsmClient", request?.httpMethod == "HEAD",
+              request?.value(forHTTPHeaderField: "User-Agent") == Self.serviceHealthUserAgent
+        else { return stage }
+        return "serviceHealth"
+    }
+
     private let trustedHost: String?
     private let stage: String
     private let fallbackRequestID: String?
@@ -362,7 +704,7 @@ final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
             for: challenge,
             expectedHost: expectedHost,
             context: TLSPinDiagnosticsContext(
-                stage: stage,
+                stage: diagnosticStage(for: task.originalRequest),
                 requestID: requestID,
                 targetURL: task.currentRequest?.url ?? task.originalRequest?.url
             )
@@ -375,6 +717,28 @@ final class DSMCertificateTrustDelegate: NSObject, URLSessionTaskDelegate {
             return
         }
         completionHandler(.useCredential, credential)
+    }
+}
+
+private final class DSMUploadDelegate: NSObject, URLSessionTaskDelegate {
+    let certificateDelegate: DSMCertificateTrustDelegate?
+
+    init(certificateDelegate: DSMCertificateTrustDelegate?) {
+        self.certificateDelegate = certificateDelegate
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if let certificateDelegate {
+            certificateDelegate.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }
 
@@ -394,6 +758,7 @@ final class DSMClient {
     private let urlSession: URLSession
     private let allowsSelfSignedCertificates: Bool
     private let pinStore: CertificatePinStore
+    private let loginCooldown: DSMLoginCooldown
     private let ownsURLSession: Bool
     private let apiInfoCacheLock = NSLock()
     private var cachedFileStationAPIInfo: DSMJSONValue?
@@ -403,9 +768,11 @@ final class DSMClient {
         baseURL: URL,
         allowsSelfSignedCertificates: Bool = false,
         urlSession: URLSession? = nil,
-        pinStore: CertificatePinStore = .shared
+        pinStore: CertificatePinStore = .shared,
+        loginCooldown: DSMLoginCooldown = .shared
     ) {
         self.baseURL = baseURL
+        self.loginCooldown = loginCooldown
         self.allowsSelfSignedCertificates = allowsSelfSignedCertificates
         self.pinStore = pinStore
         ownsURLSession = urlSession == nil
@@ -570,7 +937,10 @@ final class DSMClient {
         preferredRoute: DSMConnectionRoute? = nil,
         sessionName: String = "Nastart",
         prepareConfiguredEndpoints: Bool = false,
-        urlSession: URLSession? = nil
+        manualRetry: Bool = false,
+        authenticationPath: AuthenticationRequestBudget.Path = .dsmLogin,
+        urlSession: URLSession? = nil,
+        loginCooldown: DSMLoginCooldown = .shared
     ) async throws -> DSMLoginResult {
         let candidates = endpoints
             .candidates(preferredRoute: preferredRoute)
@@ -594,9 +964,14 @@ final class DSMClient {
             throw DSMClientError.invalidAddress
         }
 
+        let origins = candidates.map(\.url)
+        if let rejection = loginCooldown.rejection {
+            recordLoginCooldown(rejection, path: authenticationPath, failures: loginCooldown.budget.cooldown?.failures)
+            throw rejection
+        }
         let clients = candidates.map {
             DSMClient(baseURL: $0.url, allowsSelfSignedCertificates: allowsSelfSignedCertificates,
-                      urlSession: urlSession)
+                      urlSession: urlSession, loginCooldown: loginCooldown)
         }
         var order = Array(candidates.indices)
         var prepared = Array(repeating: AuthenticationAPIInfo.query, count: candidates.count)
@@ -620,7 +995,8 @@ final class DSMClient {
                     oneTimeCode: oneTimeCode,
                     deviceID: deviceID,
                     sessionName: sessionName,
-                    apiInfoPreparation: prepared[index]
+                    apiInfoPreparation: prepared[index],
+                    origins: origins, authenticationPath: authenticationPath
                 )
                 let session = authenticatedSession.replacingConnection(
                     endpoints: endpoints,
@@ -636,6 +1012,14 @@ final class DSMClient {
             }
         }
         throw lastError ?? DSMClientError.missingSession
+    }
+
+    private static func recordLoginCooldown(_ error: Error, path: AuthenticationRequestBudget.Path, failures: Int?) {
+        guard case DSMClientError.loginCoolingDown(let deadline, let reason) = error else { return }
+        DiagnosticLogStore.shared.record(.warning, categoryKey: "diagnostics.category.connection",
+            messageKey: "diagnostics.login.local_cooldown", details: ["reason": reason.rawValue, "authenticationPath": path.rawValue,
+                "failuresInEpisode": failures.map(String.init) ?? "unknown", "failureLimitPerFiveMinutes": "2",
+                "remainingSecondsAtAttempt": String(max(0, Int(ceil(deadline.timeIntervalSinceNow))))])
     }
 
     private static func prepareAuthenticationEndpoints(
@@ -709,7 +1093,8 @@ final class DSMClient {
     static func shouldRetryLogin(on error: Error) -> Bool {
         if let dsmError = error as? DSMClientError {
             switch dsmError {
-            case .invalidAddress, .insecureHTTP, .invalidResponse, .apiFailed, .loginRejected, .missingSession:
+            case .invalidAddress, .insecureHTTP, .invalidResponse, .apiFailed, .loginRejected,
+                 .loginCoolingDown, .loginInProgress, .missingSession:
                 return false
             }
         }
@@ -729,10 +1114,12 @@ final class DSMClient {
         password: String,
         oneTimeCode: String = "",
         deviceID: String? = nil,
-        sessionName: String = "Nastart"
+        sessionName: String = "Nastart",
+        manualRetry: Bool = false
     ) async throws -> DSMSession {
         try await login(account: account, password: password, oneTimeCode: oneTimeCode,
-                        deviceID: deviceID, sessionName: sessionName, apiInfoPreparation: .query)
+                        deviceID: deviceID, sessionName: sessionName, apiInfoPreparation: .query,
+                        origins: [baseURL], authenticationPath: .dsmLogin)
     }
 
     private func login(
@@ -741,9 +1128,18 @@ final class DSMClient {
         oneTimeCode: String,
         deviceID: String?,
         sessionName: String,
-        apiInfoPreparation: AuthenticationAPIInfo
+        apiInfoPreparation: AuthenticationAPIInfo,
+        origins: [URL],
+        authenticationPath: AuthenticationRequestBudget.Path
     ) async throws -> DSMSession {
         try Task.checkCancellation()
+        let originsInFlight: Set<String>
+        do { originsInFlight = try loginCooldown.begin(origins: origins) }
+        catch {
+            Self.recordLoginCooldown(error, path: authenticationPath, failures: loginCooldown.budget.cooldown?.failures)
+            throw error
+        }
+        defer { loginCooldown.finish(originsInFlight) }
         record(
             .info,
             categoryKey: "diagnostics.category.connection",
@@ -794,11 +1190,7 @@ final class DSMClient {
                 // Authentication values must stay out of the URL. Apart from showing up
                 // in proxy history, URLSession can include a failed request URL in system
                 // diagnostics, which would expose the DSM account password and OTP.
-                let data = try await postFormCall(
-                    path: request.0,
-                    formItems: request.1,
-                    timeout: Self.requestTimeout
-                )
+                let data = try await authenticate(path: request.0, items: request.1, source: authenticationPath)
                 // A successful envelope without a usable SID is ambiguous:
                 // DSM may already have created the session. Do not submit the
                 // same credentials again with an older API version.
@@ -917,7 +1309,8 @@ final class DSMClient {
             password: password,
             oneTimeCode: oneTimeCode,
             deviceID: session.deviceID,
-            sessionName: "FileStation"
+            sessionName: "FileStation", apiInfoPreparation: .query,
+            origins: [baseURL] + session.endpoints.candidates.map(\.url), authenticationPath: .dsmLogin
         )
         let combined = session.attachingFileStationSession(fileStationSession)
         combined.recordAuthenticationStage(fileStationSession == nil ? .fileStationUnavailable : .fileStationAttached)
@@ -1211,12 +1604,441 @@ final class DSMClient {
         try await listFolderListing(session: session, folderPath: folderPath).items
     }
 
+    @MainActor
+    func changeFile(
+        session: DSMSession, folderPath: String, change: DSMFileChange,
+        targetIsCurrent: () -> Bool
+    ) async throws {
+        guard let fileStationSID = session.fileStationSID, !fileStationSID.isEmpty, session.baseURL == baseURL else {
+            throw DSMFileChangeError.unavailable
+        }
+        guard DSMFileChange.validFolder(folderPath) else { throw DSMFileChangeError.invalidTarget }
+        let request: (api: String, method: String, items: [URLQueryItem], target: FileItem?)
+        func array(_ key: String, _ value: String) throws -> URLQueryItem {
+            guard let encoded = Self.jsonQueryValue([value]) else { throw DSMFileChangeError.invalidTarget }
+            return URLQueryItem(name: key, value: encoded)
+        }
+        switch change {
+        case .createText(let name, let text):
+            guard DSMTextFormat.supports(name), DSMFileChange.validName(name) else { throw DSMFileChangeError.invalidTarget }
+            try await saveText(name: name, data: DSMTextFormat.encode(text), folder: folderPath, session: session,
+                               replacing: nil, targetIsCurrent: targetIsCurrent)
+            return
+        case .editText(let item, let original, let text):
+            guard !item.isFolder, DSMFileChange.isDirectChild(item, of: folderPath), DSMTextFormat.supports(item.name) else {
+                throw DSMFileChangeError.invalidTarget
+            }
+            try await saveText(name: item.name, data: DSMTextFormat.encode(text, preservingBOMFrom: original),
+                               folder: folderPath, session: session, replacing: (item, original), targetIsCurrent: targetIsCurrent)
+            return
+        case .createFolder(let name):
+            guard DSMFileChange.validName(name) else { throw DSMFileChangeError.invalidTarget }
+            request = ("SYNO.FileStation.CreateFolder", "create", [
+                try array("folder_path", folderPath), try array("name", name),
+                URLQueryItem(name: "force_parent", value: "false")
+            ], nil)
+        case .upload(let file):
+            guard file.isFileURL, DSMFileChange.validName(file.lastPathComponent) else {
+                throw DSMFileChangeError.invalidTarget
+            }
+            let path = try await checkedUploadEndpoint(session: session, folder: folderPath, name: file.lastPathComponent,
+                                                       replacing: false, targetIsCurrent: targetIsCurrent)
+            try await uploadFile(file, path: path.upload, fields: uploadFields(folder: folderPath, replacing: false),
+                                 fileStationSID: fileStationSID, targetIsCurrent: targetIsCurrent)
+            return
+        case .rename(let item, let name):
+            guard DSMFileChange.isDirectChild(item, of: folderPath),
+                  DSMFileChange.validName(name), name != item.name else { throw DSMFileChangeError.invalidTarget }
+            request = ("SYNO.FileStation.Rename", "rename", [try array("path", item.path), try array("name", name)], item)
+        case .deleteFile(let item):
+            guard !item.isFolder, DSMFileChange.isDirectChild(item, of: folderPath) else {
+                throw DSMFileChangeError.invalidTarget
+            }
+            request = ("SYNO.FileStation.Delete", "delete", [
+                try array("path", item.path), URLQueryItem(name: "recursive", value: "false")
+            ], item)
+        }
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        let listAPI = "SYNO.FileStation.List"
+        let apiInfo = try await call(path: "/webapi/query.cgi", queryItems: [
+            URLQueryItem(name: "api", value: "SYNO.API.Info"),
+            URLQueryItem(name: "version", value: "1"),
+            URLQueryItem(name: "method", value: "query"),
+            URLQueryItem(name: "query", value: request.target == nil ? request.api : request.api + "," + listAPI)
+        ])
+        func endpoint(for api: String) throws -> String { try fileChangeEndpoint(apiInfo, api: api, version: 2) }
+        let path = try endpoint(for: request.api)
+        if let item = request.target {
+            guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+            let listing = try await call(path: endpoint(for: listAPI), queryItems: sessionItems(
+                session, api: listAPI, version: "2", method: "getinfo", extra: [
+                    try array("path", item.path),
+                    URLQueryItem(name: "additional", value: Self.jsonQueryValue(["size", "time"]))
+                ]))
+            guard let file = listing.firstArray(for: ["files"])?.first,
+                  file.firstString(for: ["path"]) == item.path,
+                  file.firstBool(for: ["isdir"]) == item.isFolder,
+                  item.sizeBytes == nil || Self.fileSizeBytes(file) == item.sizeBytes,
+                  item.modifiedAt == nil || Self.fileModifiedAt(file) == item.modifiedAt
+            else { throw DSMFileChangeError.itemChanged }
+        }
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        do {
+            _ = try await postFormCall(path: path, formItems: sessionItems(
+                session, api: request.api, version: "2", method: request.method, extra: request.items))
+        } catch DSMClientError.apiFailed(let code) {
+            throw fileChangeRejection(code)
+        } catch {
+            // The server may already have applied the operation before the reply was lost.
+            throw DSMFileChangeError.unconfirmed
+        }
+    }
+
+    private func fileChangeEndpoint(_ info: DSMJSONValue, api: String, version: Double) throws -> String {
+        guard let entry = info.objectValue?[api], let raw = entry.firstString(for: ["path"]),
+              let min = entry.firstDouble(for: ["minVersion"]), let max = entry.firstDouble(for: ["maxVersion"]),
+              min <= version, max >= version else { throw DSMFileChangeError.unavailable }
+        let path = normalizedAPIPath(raw)
+        let fileStationPath = #"\A/webapi/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.cgi\z"#
+        guard path.range(of: fileStationPath, options: .regularExpression) != nil else {
+            throw DSMFileChangeError.unavailable
+        }
+        return path
+    }
+
+    @MainActor
+    func editableText(session: DSMSession, folder: String, item: FileItem, targetIsCurrent: () -> Bool) async throws -> Data {
+        guard !item.isFolder, DSMFileChange.isDirectChild(item, of: folder), DSMTextFormat.supports(item.name) else {
+            throw DSMFileChangeError.invalidTarget
+        }
+        guard (item.sizeBytes ?? 0) <= Int64(DSMTextFormat.maximumBytes) else { throw DSMFileChangeError.unsupportedText }
+        let endpoints = try await checkedUploadEndpoint(session: session, folder: folder, name: item.name, replacing: true,
+                                                        textEdit: true, targetIsCurrent: targetIsCurrent)
+        let data = try await downloadEditableText(item, session: session, path: endpoints.download)
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        _ = try DSMTextFormat.decode(data)
+        return data
+    }
+
+    @MainActor
+    private func saveText(name: String, data: Data, folder: String, session: DSMSession,
+                          replacing: (FileItem, Data)?, targetIsCurrent: () -> Bool) async throws {
+        let endpoints = try await checkedUploadEndpoint(session: session, folder: folder, name: name, replacing: replacing != nil,
+                                                       textEdit: true, targetIsCurrent: targetIsCurrent)
+        guard let sid = session.fileStationSID else { throw DSMFileChangeError.unavailable }
+        let fields = uploadFields(folder: folder, replacing: replacing != nil)
+        let formUpload: URLRequest?
+        if fileTextUsesFormSession {
+            guard let url = DSMURLBuilder.url(baseURL: baseURL, appending: endpoints.upload) else {
+                throw DSMFileChangeError.unavailable
+            }
+            var request = try fileChangeRequest(url: url, sid: sid)
+            let boundary = "Nastart-\(UUID().uuidString)"
+            let formFields = fields + [URLQueryItem(name: "_sid", value: sid)]
+            var body = DSMFileUploadBody.prefix(fields: formFields, filename: name, boundary: boundary)
+            body.append(data)
+            body.append(DSMFileUploadBody.end(boundary: boundary))
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            formUpload = request
+        } else {
+            formUpload = nil
+        }
+        if let (item, original) = replacing {
+            let current: Data
+            do {
+                current = try await downloadEditableText(item, session: session, path: endpoints.download, stage: "readBeforeSave")
+            } catch DSMFileChangeError.unsupportedText {
+                throw DSMFileChangeError.itemChanged
+            }
+            guard current == original else { throw DSMFileChangeError.itemChanged }
+        }
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        if let formUpload {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await urlSession.data(for: formUpload, delegate: fileChangeDelegate())
+                _ = try DSMAPIResponseDecoder.decode(data, response: response) { fields in
+                    self.reportFileTextResponse(stage: "upload", fields: fields)
+                }
+            } catch DSMClientError.apiFailed(let code) {
+                throw fileChangeRejection(code)
+            } catch {
+                reportFileTextTransportError(stage: "upload", error: error)
+                throw DSMFileChangeError.unconfirmed
+            }
+            return
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(name)
+        try data.write(to: file, options: .atomic)
+        try await uploadFile(file, path: endpoints.upload, fields: fields, fileStationSID: sid,
+                             textEdit: true, targetIsCurrent: targetIsCurrent)
+    }
+
+    private func uploadFields(folder: String, replacing: Bool) -> [URLQueryItem] {
+        let fields = [
+            URLQueryItem(name: "api", value: "SYNO.FileStation.Upload"), URLQueryItem(name: "version", value: "2"),
+            URLQueryItem(name: "method", value: "upload"), URLQueryItem(name: "path", value: folder),
+            URLQueryItem(name: "create_parents", value: "false")
+        ]
+        // File Station rejects a collision when the overwrite field is omitted.
+        return replacing ? fields + [URLQueryItem(name: "overwrite", value: "true")] : fields
+    }
+
+    // The direct IP route already accepts the scoped session cookie. A
+    // domain gateway may replace it, so also send the existing session in
+    // the request body on that route.
+    private var fileTextUsesFormSession: Bool { !NetworkHostClassifier.isLiteralAddress(baseURL.host) }
+
+    @MainActor
+    private func checkedUploadEndpoint(session: DSMSession, folder: String, name: String, replacing: Bool,
+                                       textEdit: Bool = false,
+                                       targetIsCurrent: () -> Bool) async throws -> (upload: String, download: String) {
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        guard session.baseURL == baseURL, let sid = session.fileStationSID,
+              let encodedFolder = Self.jsonQueryValue(folder), let encodedName = Self.jsonQueryValue(name) else {
+            throw DSMFileChangeError.unavailable
+        }
+        let checkAPI = "SYNO.FileStation.CheckPermission"
+        let uploadAPI = "SYNO.FileStation.Upload"
+        let downloadAPI = "SYNO.FileStation.Download"
+        let apis = [checkAPI, uploadAPI] + (textEdit && replacing ? [downloadAPI] : [])
+        let permissionPath: String
+        let uploadPath: String
+        let downloadPath: String
+        do {
+            let catalog = try await call(path: "/webapi/query.cgi", queryItems: [
+                URLQueryItem(name: "api", value: "SYNO.API.Info"), URLQueryItem(name: "version", value: "1"),
+                URLQueryItem(name: "method", value: "query"), URLQueryItem(name: "query", value: apis.joined(separator: ","))
+            ])
+            permissionPath = try fileChangeEndpoint(catalog, api: checkAPI, version: 3)
+            uploadPath = try fileChangeEndpoint(catalog, api: uploadAPI, version: 2)
+            downloadPath = catalog.objectValue?[downloadAPI] == nil ? "/webapi/entry.cgi"
+                : try fileChangeEndpoint(catalog, api: downloadAPI, version: 2)
+            if textEdit { reportFileTextResponse(stage: "apiDiscovery", fields: ["responseKind": "endpointsAvailable"]) }
+        } catch {
+            if textEdit {
+                var fields = ["responseKind": "discoveryFailed"]
+                if case DSMClientError.apiFailed(let code) = error, let code { fields["apiErrorCode"] = String(code) }
+                if let code = (error as? URLError)?.code.rawValue { fields["urlErrorCode"] = String(code) }
+                reportFileTextResponse(stage: "apiDiscovery", fields: fields)
+            }
+            throw error
+        }
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        let items = sessionItems(session, api: checkAPI, version: "3", method: "write", extra: [
+            URLQueryItem(name: "path", value: encodedFolder), URLQueryItem(name: "filename", value: encodedName),
+            URLQueryItem(name: "create_only", value: replacing ? "false" : "true"),
+            URLQueryItem(name: "overwrite", value: replacing ? "true" : nil)
+        ]).filter { $0.value != nil }
+        let request = try fileTextRequest(path: permissionPath, items: items, sid: sid, useForm: textEdit && fileTextUsesFormSession)
+        do {
+            let (data, response) = try await urlSession.data(for: request, delegate: fileChangeDelegate())
+            _ = try DSMAPIResponseDecoder.decode(data, response: response) { fields in
+                if textEdit { self.reportFileTextResponse(stage: "permission", fields: fields) }
+            }
+        } catch DSMClientError.apiFailed(let code) {
+            throw fileChangeRejection(code)
+        } catch {
+            if textEdit { reportFileTextTransportError(stage: "permission", error: error) }
+            throw error
+        }
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        return (uploadPath, downloadPath)
+    }
+
+    private func downloadEditableText(_ item: FileItem, session: DSMSession, path: String,
+                                      stage: String = "readEditor") async throws -> Data {
+        guard let sid = session.fileStationSID, let encodedPath = Self.jsonQueryValue([item.path]) else {
+            throw DSMFileChangeError.unavailable
+        }
+        let items = sessionItems(session, api: "SYNO.FileStation.Download", version: "2", method: "download", extra: [
+            URLQueryItem(name: "path", value: encodedPath), URLQueryItem(name: "mode", value: #""download""#)
+        ])
+        let request = try fileTextRequest(path: path, items: items, sid: sid, useForm: fileTextUsesFormSession)
+        let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+        do {
+            (bytes, response) = try await urlSession.bytes(for: request, delegate: fileChangeDelegate())
+        } catch {
+            reportFileTextTransportError(stage: stage, error: error)
+            throw error
+        }
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse else { throw DSMFileChangeError.unavailable }
+        reportFileTextResponse(stage: stage, fields: ["httpStatus": String(http.statusCode)])
+        if http.statusCode == 403 { throw DSMFileChangeError.permissionDenied }
+        guard http.statusCode == 200, DSMTextFormat.allowsDownloadedMIME(http.mimeType, for: item.name) else {
+            throw DSMFileChangeError.unavailable
+        }
+        guard response.expectedContentLength <= Int64(DSMTextFormat.maximumBytes) else {
+            throw DSMFileChangeError.unsupportedText
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        for try await byte in bytes {
+            guard data.count < DSMTextFormat.maximumBytes else { throw DSMFileChangeError.unsupportedText }
+            data.append(byte)
+        }
+        // The download API marks file bodies as attachments, including files
+        // whose actual JSON happens to resemble a File Station error.
+        let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";").first
+        let isAttachment = disposition?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
+        if !isAttachment, let error = DSMTextFormat.downloadError(data) {
+            reportFileTextResponse(stage: stage, fields: ["responseKind": "apiFailure",
+                                                          "apiErrorCode": error.code.map(String.init) ?? "unknown"])
+            throw fileChangeRejection(error.code)
+        }
+        return data
+    }
+
+    private func fileTextRequest(path: String, items: [URLQueryItem], sid: String, useForm: Bool) throws -> URLRequest {
+        guard let url = DSMURLBuilder.url(baseURL: baseURL, appending: path) else { throw DSMFileChangeError.unavailable }
+        if useForm {
+            guard let body = DSMURLBuilder.formEncodedQuery(items)?.data(using: .utf8) else { throw DSMFileChangeError.unavailable }
+            var request = try fileChangeRequest(url: url, sid: sid)
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            return request
+        }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw DSMFileChangeError.unavailable }
+        components.percentEncodedQuery = DSMURLBuilder.formEncodedQuery(items.filter { $0.name != "_sid" })
+        guard let requestURL = components.url else { throw DSMFileChangeError.unavailable }
+        return try fileChangeRequest(url: requestURL, sid: sid)
+    }
+
+    private func reportFileTextResponse(stage: String, fields: [String: String]) {
+        let details = fields.merging([
+            "stage": stage, "connectionForm": fileTextUsesFormSession ? "域名+端口" : "IP+端口",
+            "authenticationTransport": stage == "apiDiscovery" ? "none" : (fileTextUsesFormSession ? "formAndCookie" : "cookie")
+        ]) { current, _ in current }
+        record(.info, categoryKey: "diagnostics.category.dsm_api", messageKey: "diagnostics.files.text_edit_response", details: details)
+    }
+
+    private func reportFileTextTransportError(stage: String, error: Error) {
+        if let code = (error as? URLError)?.code.rawValue {
+            reportFileTextResponse(stage: stage, fields: ["urlErrorCode": String(code)])
+        }
+    }
+
+    private func fileChangeRequest(url: URL, sid: String) throws -> URLRequest {
+        let cookieOctets = #"\A[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+\z"#
+        guard sid.range(of: cookieOctets, options: .regularExpression) != nil else { throw DSMFileChangeError.unavailable }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.requestTimeout)
+        request.httpShouldHandleCookies = false
+        request.setValue("id=\(sid)", forHTTPHeaderField: "Cookie")
+        return request
+    }
+
+    private func fileChangeDelegate() -> DSMUploadDelegate {
+        let certificateDelegate = allowsSelfSignedCertificates ? DSMCertificateTrustDelegate(
+            trustedHost: baseURL.host, fallbackRequestID: diagnosticClientID, pinStore: pinStore) : nil
+        return DSMUploadDelegate(certificateDelegate: certificateDelegate)
+    }
+
+    private func fileChangeRejection(_ code: Int?) -> Error {
+        switch code {
+        case 403, 404, 405, 407, 411: return DSMFileChangeError.permissionDenied
+        case 414, 1805: return DSMFileChangeError.fileExists
+        default: return DSMClientError.apiFailed(code: code)
+        }
+    }
+
+    @MainActor
+    private func uploadFile(_ file: URL, path: String, fields: [URLQueryItem], fileStationSID: String,
+                            textEdit: Bool = false,
+                            targetIsCurrent: () -> Bool) async throws {
+        guard let url = DSMURLBuilder.url(baseURL: baseURL, appending: path) else {
+            throw DSMFileChangeError.unavailable
+        }
+        var request = try fileChangeRequest(url: url, sid: fileStationSID)
+        let staging = Task.detached(priority: .userInitiated) { try DSMFileUploadBody.prepare(file: file, fields: fields) }
+        let body: DSMFileUploadBody
+        do {
+            body = try await withTaskCancellationHandler { try await staging.value } onCancel: { staging.cancel() }
+        } catch {
+            try Task.checkCancellation()
+            throw DSMFileChangeError.unreadableFile
+        }
+        defer { try? FileManager.default.removeItem(at: body.url) }
+        try Task.checkCancellation()
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+
+        request.httpMethod = "POST"
+        request.setValue(body.contentType, forHTTPHeaderField: "Content-Type")
+        request.setValue(String(body.byteCount), forHTTPHeaderField: "Content-Length")
+        let configuration = Self.sessionConfiguration()
+        configuration.timeoutIntervalForResource = URLSessionConfiguration.default.timeoutIntervalForResource
+        let transfer = ownsURLSession ? URLSession(configuration: configuration) : urlSession
+        defer { if ownsURLSession { transfer.finishTasksAndInvalidate() } }
+        do {
+            let (data, response) = try await transfer.upload(for: request, fromFile: body.url,
+                                                             delegate: fileChangeDelegate())
+            _ = try DSMAPIResponseDecoder.decode(data, response: response) { fields in
+                if textEdit { self.reportFileTextResponse(stage: "upload", fields: fields) }
+            }
+        } catch DSMClientError.apiFailed(let code) {
+            throw fileChangeRejection(code)
+        } catch {
+            if textEdit { reportFileTextTransportError(stage: "upload", error: error) }
+            // An interrupted upload does not prove what the server committed.
+            throw DSMFileChangeError.unconfirmed
+        }
+    }
+
+    // Per bracketed page: at most eight GET and eight POST variants. Each
+    // GET may repeat once on a transport error, so the wire limit is 24
+    // listing requests, plus a separate optional API discovery GET and retry.
+    private static let maximumFolderAPIVersion = 2
+
+    private static func stopsFolderFallback(_ error: Error) -> Bool {
+        guard case DSMClientError.apiFailed(let code?) = error else { return false }
+        return [119, 407].contains(code)
+    }
+
     func listFolderListing(session: DSMSession, folderPath: String) async throws -> DSMFolderListing {
+        if let rejection = loginCooldown.sourceRejection {
+            throw rejection
+        }
         let normalizedPath = folderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : folderPath
         let folderContext = DSMFolderDiagnosticContext(
             origin: normalizedPath == "/" ? .browserRoot : .browserFolder,
-            session: session)
+            session: session,
+            folderPath: normalizedPath)
         let startedAt = Date()
+        var completed = false
+        var offset = 0
+        var allItems: [FileItem] = []
+        var pageCount = 0
+        var reportedTotal: Int?
+        var isTruncated = false
+        var pageOffsets: [Int] = []
+        defer {
+            let requests = folderContext.requests.counts
+            let cancelled = !completed && Task.isCancelled
+            let folders = allItems.filter { $0.kind == .folder }.count
+            DiagnosticLogStore.shared.record(completed || cancelled ? .info : .warning,
+                categoryKey: "diagnostics.category.dsm_api", messageKey: "diagnostics.files.folder_operation",
+                details: [
+                    "folderOperationID": folderContext.operationID, "pathHash": folderContext.pathHash,
+                    "pathDepth": String(normalizedPath.split(separator: "/").count),
+                    "listingRequests": String(requests.get + requests.post),
+                    "listingGETRequests": String(requests.get), "listingPOSTRequests": String(requests.post),
+                    "pages": String(pageCount), "pageOffsets": pageOffsets.map(String.init).joined(separator: "/"),
+                    "loadedEntries": String(allItems.count), "folders": String(folders),
+                    "files": String(allItems.count - folders),
+                    "reportedTotal": reportedTotal.map(String.init) ?? "unspecified",
+                    "finalOffset": String(offset), "truncated": String(isTruncated),
+                    "durationMs": String(Int(max(Date().timeIntervalSince(startedAt), 0) * 1_000)),
+                    "result": completed ? (allItems.isEmpty ? "empty" : "complete")
+                        : (cancelled ? "cancelled" : "failed")
+                ])
+        }
         let cachedAPIInfo = fileStationAPIInfo()
         let apiInfo: DSMJSONValue?
         if let cachedAPIInfo {
@@ -1241,87 +2063,165 @@ final class DSMClient {
                 apiName: "SYNO.FileStation.List",
                 fallbackPath: "/webapi/entry.cgi",
                 fallbackMaxVersion: 2,
-                method: "list_share"
+                method: "list_share",
+                maximumVersion: Self.maximumFolderAPIVersion
             ), folderContext: folderContext)
-            let items = DSMClient.mapSharedFolders(data)
-            record(
-                .info,
-                categoryKey: "diagnostics.category.dsm_api",
-                messageKey: "diagnostics.files.folder_loaded",
-                details: [
-                    "pathDepth": "0",
-                    "items": "\(items.count)",
-                    "pages": "1",
-                    "truncated": "false",
-                    "apiInfo": cachedAPIInfo == nil ? "network" : "cache",
-                    "durationMs": "\(Int(max(Date().timeIntervalSince(startedAt), 0) * 1_000))"
-                ]
-            )
-            return DSMFolderListing(items: items, isTruncated: false)
+            allItems = DSMClient.mapSharedFolders(data)
+            reportedTotal = Self.folderTotal(data)
+            offset = allItems.count
+            pageCount = 1
+            pageOffsets = [0]
+            completed = true
+            return DSMFolderListing(items: allItems, operationID: folderContext.operationID)
         }
         let encodedAdditional = Self.jsonQueryValue(["real_path", "size", "type", "time"])
             ?? "[\"real_path\",\"size\",\"type\",\"time\"]"
+        let jsonQuotedPath = Self.jsonQueryValue(normalizedPath)
+        // DSM GET folder_path handling is known to return an empty listing for
+        // bracketed names; only those paths need the JSON-quoted/POST recovery
+        // probes. A valid empty response for any other path is authoritative.
+        let needsEmptyRecovery = normalizedPath.contains("[") || normalizedPath.contains("]")
+        // POST-form fallback after a failed GET chain only helps when the GET
+        // query encoding itself is suspect (non-ASCII or bracketed names).
+        let needsErrorRecovery = needsEmptyRecovery
+            || normalizedPath.unicodeScalars.contains { $0.value > 127 }
         let pageSize = 500
         let maxListedItems = 25_000
-        var offset = 0
-        var allItems: [FileItem] = []
-        var pageCount = 0
-        var isTruncated = false
+        let maxPages = maxListedItems / pageSize
+        var seenPaths: Set<String> = []
 
-        while offset < maxListedItems {
+        var usePostForm = false
+        var preferredRequestIndex: Int? = nil
+
+        while offset < maxListedItems && pageCount < maxPages {
             let common = [
                 URLQueryItem(name: "limit", value: "\(pageSize)"),
                 URLQueryItem(name: "offset", value: "\(offset)"),
                 URLQueryItem(name: "sort_by", value: "name"),
                 URLQueryItem(name: "sort_direction", value: "asc")
             ]
-            let parameterVariants = [
+            var parameterVariants: [[URLQueryItem]] = [
                 [
                     URLQueryItem(name: "folder_path", value: normalizedPath),
                     URLQueryItem(name: "additional", value: encodedAdditional)
-                ] + common,
-                [URLQueryItem(name: "folder_path", value: normalizedPath)] + common
+                ] + common
             ]
-            let data = try await firstSuccessfulFolderCall(apiRequests(
+            if needsEmptyRecovery, let jsonQuotedPath, jsonQuotedPath != normalizedPath {
+                parameterVariants.append([
+                    URLQueryItem(name: "folder_path", value: jsonQuotedPath),
+                    URLQueryItem(name: "additional", value: encodedAdditional)
+                ] + common)
+            }
+            parameterVariants.append([URLQueryItem(name: "folder_path", value: normalizedPath)] + common)
+            if needsEmptyRecovery, let jsonQuotedPath, jsonQuotedPath != normalizedPath {
+                parameterVariants.append([URLQueryItem(name: "folder_path", value: jsonQuotedPath)] + common)
+            }
+            let baseRequests = apiRequests(
                 session,
                 apiInfo: apiInfo,
                 apiName: "SYNO.FileStation.List",
                 fallbackPath: "/webapi/entry.cgi",
                 fallbackMaxVersion: 2,
                 method: "list",
-                extras: parameterVariants
-            ), folderContext: folderContext)
+                extras: parameterVariants,
+                maximumVersion: Self.maximumFolderAPIVersion
+            )
+            let requests: [(String, [URLQueryItem])]
+            if let preferred = preferredRequestIndex, baseRequests.indices.contains(preferred), preferred > 0 {
+                requests = [baseRequests[preferred]] + baseRequests.enumerated().compactMap { $0.offset == preferred ? nil : $0.element }
+            } else {
+                requests = baseRequests
+            }
+            let data: DSMJSONValue
+            if usePostForm {
+                data = try await executeFolderRequests(
+                    requests,
+                    usePostForm: true,
+                    parentPath: normalizedPath,
+                    preferNonEmpty: false,
+                    folderContext: folderContext
+                ).data
+            } else {
+                do {
+                    let getResult = try await executeFolderRequests(
+                        requests,
+                        usePostForm: false,
+                        parentPath: normalizedPath,
+                        preferNonEmpty: offset == 0 && needsEmptyRecovery,
+                        folderContext: folderContext
+                    )
+                    let getPage = DSMClient.mapFileItems(getResult.data, parentPath: normalizedPath)
+                    if offset == 0 && getPage.isEmpty && needsEmptyRecovery {
+                        do {
+                            let postResult = try await executeFolderRequests(
+                                requests,
+                                usePostForm: true,
+                                parentPath: normalizedPath,
+                                preferNonEmpty: true,
+                                folderContext: folderContext
+                            )
+                            let postPage = DSMClient.mapFileItems(postResult.data, parentPath: normalizedPath)
+                            if !postPage.isEmpty {
+                                usePostForm = true
+                                preferredRequestIndex = postResult.requestIndex
+                                data = postResult.data
+                            } else {
+                                data = getResult.data
+                            }
+                        } catch {
+                            try Task.checkCancellation()
+                            if Self.stopsFolderFallback(error) { throw error }
+                            if case DSMClientError.apiFailed(code: 408) = error { throw error }
+                            data = getResult.data
+                        }
+                    } else {
+                        if offset == 0 {
+                            preferredRequestIndex = getResult.requestIndex
+                        }
+                        data = getResult.data
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    if Self.stopsFolderFallback(error) {
+                        throw error
+                    }
+                    if error is URLError {
+                        throw error
+                    }
+                    guard offset == 0, needsErrorRecovery else { throw error }
+                    let postResult = try await executeFolderRequests(
+                        requests,
+                        usePostForm: true,
+                        parentPath: normalizedPath,
+                        preferNonEmpty: true,
+                        folderContext: folderContext
+                    )
+                    usePostForm = true
+                    preferredRequestIndex = postResult.requestIndex
+                    data = postResult.data
+                }
+            }
 
             let page = DSMClient.mapFileItems(data, parentPath: normalizedPath)
+            pageOffsets.append(offset)
             pageCount += 1
-            allItems.append(contentsOf: page)
-            let total = Int(data.firstDouble(for: ["total", "total_count"]) ?? 0)
+            let newItems = page.filter { seenPaths.insert($0.path).inserted }
+            guard page.isEmpty || !newItems.isEmpty else { throw DSMClientError.invalidResponse }
+            allItems.append(contentsOf: newItems)
+            let total = Self.folderTotal(data)
+            if let total { reportedTotal = total }
             offset += page.count
-            if page.isEmpty || page.count < pageSize || (total > 0 && offset >= total) {
+            if page.isEmpty || (total.map { offset >= $0 } ?? (page.count < pageSize)) {
                 break
             }
-            if offset >= maxListedItems {
+            if offset >= maxListedItems || pageCount >= maxPages {
                 isTruncated = true
             }
         }
 
-        let items = Dictionary(grouping: allItems, by: \FileItem.path)
-            .compactMap { $0.value.first }
-            .sorted(by: DSMClient.sortFiles)
-        record(
-            .info,
-            categoryKey: "diagnostics.category.dsm_api",
-            messageKey: "diagnostics.files.folder_loaded",
-            details: [
-                "pathDepth": "\(normalizedPath.split(separator: "/").count)",
-                "items": "\(items.count)",
-                "pages": "\(pageCount)",
-                "truncated": isTruncated ? "true" : "false",
-                "apiInfo": cachedAPIInfo == nil ? "network" : "cache",
-                "durationMs": "\(Int(max(Date().timeIntervalSince(startedAt), 0) * 1_000))"
-            ]
-        )
-        return DSMFolderListing(items: items, isTruncated: isTruncated)
+        let items = allItems.sorted(by: DSMClient.sortFiles)
+        completed = true
+        return DSMFolderListing(items: items, isTruncated: isTruncated, operationID: folderContext.operationID)
     }
 
     func fileThumbnail(
@@ -1435,8 +2335,10 @@ final class DSMClient {
     }
 
     private static func jsonQueryValue<T: Encodable>(_ value: T) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
         guard
-            let data = try? JSONEncoder().encode(value),
+            let data = try? encoder.encode(value),
             let string = String(data: data, encoding: .utf8)
         else { return nil }
         return string
@@ -1462,7 +2364,7 @@ final class DSMClient {
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let requestID = Self.makeRequestID()
-        let (data, response) = try await idempotentData(for: request, requestID: requestID)
+        let (data, response) = try await idempotentData(for: request, requestID: requestID, folderRequests: folderContext?.requests)
         try Task.checkCancellation()
         return try DSMAPIResponseDecoder.decode(data, response: response) { fields in
             // File-list failures used to collapse into invalidResponse after
@@ -1474,6 +2376,10 @@ final class DSMClient {
                 details["diagnosticClientID"] = diagnosticClientID
                 details["requestID"] = requestID
             }
+            details["httpMethod"] = "GET"
+            details["offset"] = Self.folderOffset(in: queryItems).map(String.init)
+            if let encoding = Self.folderPathEncoding(in: queryItems) { details["pathEncoding"] = encoding }
+            details["hasAdditional"] = queryItems.contains(where: { $0.name == "additional" }) ? "true" : "false"
             if let version = queryItems.first(where: { $0.name == "version" })?.value,
                let number = Int(version), number > 0 { details["apiVersion"] = String(number) }
             if let method = queryItems.first(where: { $0.name == "method" })?.value,
@@ -1486,12 +2392,14 @@ final class DSMClient {
 
     private func idempotentData(
         for request: URLRequest,
-        requestID: String = DSMClient.makeRequestID()
+        requestID: String = DSMClient.makeRequestID(),
+        folderRequests: DSMFolderDiagnosticContext.RequestCounter? = nil
     ) async throws -> (Data, URLResponse) {
         var attempt = 0
         while true {
             try Task.checkCancellation()
             let attemptRequestID = attempt == 0 ? requestID : "\(requestID)-\(attempt + 1)"
+            folderRequests?.increment()
             do {
                 return try await Self.data(for: request, on: urlSession, requestID: attemptRequestID)
             } catch {
@@ -1543,10 +2451,34 @@ final class DSMClient {
         }
     }
 
+    private func authenticate(path: String, items: [URLQueryItem],
+                              source: AuthenticationRequestBudget.Path) async throws -> DSMJSONValue {
+        let budget = loginCooldown.budget
+        let ticket: AuthenticationRequestBudget.Ticket
+        do {
+            ticket = try await budget.acquire(source)
+        } catch let cooldown as AuthenticationRequestBudget.Cooldown {
+            throw DSMClientError(cooldown: cooldown)
+        }
+        do {
+            let result = try await postFormCall(path: path, formItems: items, credentialRequest: true)
+            budget.complete(ticket)
+            try Task.checkCancellation()
+            return result
+        } catch {
+            let rejection = (error as? DSMClientError)?.authenticationRejection
+                ?? ((error as? URLError)?.code == .userAuthenticationRequired ? .httpUnauthorized : nil)
+            budget.complete(ticket, rejection: rejection)
+            if rejection != nil, let cooldown = budget.cooldown { throw DSMClientError(cooldown: cooldown) }
+            throw error
+        }
+    }
+
     private func postFormCall(
         path: String,
         formItems: [URLQueryItem],
-        timeout: TimeInterval = requestTimeout
+        timeout: TimeInterval = requestTimeout,
+        credentialRequest: Bool = false
     ) async throws -> DSMJSONValue {
         guard let url = DSMURLBuilder.url(baseURL: baseURL, appending: path) else {
             throw DSMClientError.invalidAddress
@@ -1566,7 +2498,10 @@ final class DSMClient {
         )
         try Task.checkCancellation()
         let (data, response) = try await dataWithAbsoluteTimeout(for: request, timeout: timeout)
-        try Task.checkCancellation()
+        if !credentialRequest { try Task.checkCancellation() }
+        if credentialRequest, (response as? HTTPURLResponse)?.statusCode == 401 {
+            throw URLError(.userAuthenticationRequired)
+        }
         guard let httpResponse = response as? HTTPURLResponse,
               (200..<300).contains(httpResponse.statusCode) else {
             throw DSMClientError.invalidResponse
@@ -1632,12 +2567,161 @@ final class DSMClient {
             stopOnInvalidSession: false)
     }
 
+    private static func folderTotal(_ data: DSMJSONValue) -> Int? {
+        data.firstDouble(for: ["total", "total_count"]).flatMap(Int.init(exactly:)).flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    private static func folderOffset(in items: [URLQueryItem]) -> Int? {
+        items.first(where: { $0.name == "offset" })?.value.flatMap(Int.init)
+    }
+
+    private static func folderPathEncoding(in items: [URLQueryItem]) -> String? {
+        guard let value = items.first(where: { $0.name == "folder_path" })?.value else {
+            return nil
+        }
+        return value.hasPrefix("\"") && value.hasSuffix("\"") ? "json" : "raw"
+    }
+
     private func firstSuccessfulFolderCall(
         _ requests: [(String, [URLQueryItem])],
         folderContext: DSMFolderDiagnosticContext
     ) async throws -> DSMJSONValue {
         try await firstSuccessfulCallThrowing(requests, timeout: Self.snapshotRequestTimeout,
             folderContext: folderContext, stopOnInvalidSession: true)
+    }
+
+    /// Executes File Station folder-listing variants sequentially. When `preferNonEmpty` is true,
+    /// an HTTP 200 response with a missing or empty `files` array does not short-circuit remaining
+    /// parameter variants (e.g. JSON-quoted `folder_path` or omitting `additional`), so special
+    /// characters such as brackets/spaces can recover without silently returning an empty folder.
+    private func executeFolderRequests(
+        _ requests: [(String, [URLQueryItem])],
+        usePostForm: Bool,
+        parentPath: String,
+        preferNonEmpty: Bool,
+        folderContext: DSMFolderDiagnosticContext
+    ) async throws -> (data: DSMJSONValue, requestIndex: Int) {
+        var lastError: Error = DSMClientError.invalidResponse
+        var pathError: Error?
+        var firstValidEmpty: (data: DSMJSONValue, requestIndex: Int)? = nil
+        for (index, request) in requests.enumerated() {
+            try Task.checkCancellation()
+            do {
+                let responseData: DSMJSONValue
+                if usePostForm {
+                    responseData = try await postFormFolderCall(
+                        path: request.0,
+                        formItems: request.1,
+                        timeout: Self.snapshotRequestTimeout,
+                        folderContext: folderContext,
+                        folderAttempt: index + 1
+                    )
+                } else {
+                    responseData = try await callWithAbsoluteTimeout(
+                        path: request.0,
+                        queryItems: request.1,
+                        timeout: Self.snapshotRequestTimeout,
+                        folderContext: folderContext,
+                        folderAttempt: index + 1
+                    )
+                }
+                let entries = responseData.firstArray(for: ["files", "items", "list"])
+                let mapped = DSMClient.mapFileItems(responseData, parentPath: parentPath)
+                let offset = request.1.first { $0.name == "offset" }?.value.flatMap(Int.init) ?? 0
+                let total = Self.folderTotal(responseData)
+                guard let entries, entries.count == mapped.count,
+                      !mapped.isEmpty || total.map({ $0 <= offset }) != false else {
+                    lastError = DSMClientError.invalidResponse
+                    record(.warning, categoryKey: "diagnostics.category.dsm_api",
+                           messageKey: "diagnostics.files.folder_inconsistent",
+                           details: ["pathHash": folderContext.pathHash, "offset": String(offset),
+                                     "entries": entries.map { String($0.count) } ?? "missing",
+                                     "mappedItems": String(mapped.count),
+                                     "reportedTotal": total.map(String.init) ?? "unspecified"])
+                    continue
+                }
+                if !mapped.isEmpty || !preferNonEmpty {
+                    return (responseData, index)
+                }
+                if firstValidEmpty == nil {
+                    firstValidEmpty = (responseData, index)
+                }
+            } catch {
+                try Task.checkCancellation()
+                record(
+                    .warning,
+                    categoryKey: "diagnostics.category.dsm_api",
+                    messageKey: "diagnostics.api_request.failed",
+                    details: requestSummary(path: request.0, queryItems: request.1)
+                        .merging([
+                            "httpMethod": usePostForm ? "POST" : "GET",
+                            "pathHash": folderContext.pathHash,
+                            "error": diagnosticMessage(for: error)
+                        ]) { _, new in new }
+                )
+                if Self.stopsFolderFallback(error) {
+                    throw error
+                }
+                if error is URLError {
+                    throw error
+                }
+                if case DSMClientError.apiFailed(code: 408) = error { pathError = error }
+                lastError = error
+            }
+        }
+        if let pathError { throw pathError }
+        if let firstValidEmpty {
+            return firstValidEmpty
+        }
+        throw lastError
+    }
+
+    private func postFormFolderCall(
+        path: String,
+        formItems: [URLQueryItem],
+        timeout: TimeInterval,
+        folderContext: DSMFolderDiagnosticContext,
+        folderAttempt: Int
+    ) async throws -> DSMJSONValue {
+        guard let url = DSMURLBuilder.url(baseURL: baseURL, appending: path),
+              let body = DSMURLBuilder.formEncodedQuery(formItems)?.data(using: .utf8) else {
+            throw DSMClientError.invalidAddress
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(
+            "application/x-www-form-urlencoded; charset=utf-8",
+            forHTTPHeaderField: "Content-Type"
+        )
+        let requestID = Self.makeRequestID()
+        try Task.checkCancellation()
+        folderContext.requests.increment(isPost: true)
+        let (data, response) = try await dataWithAbsoluteTimeout(
+            for: request,
+            timeout: timeout,
+            requestID: requestID
+        )
+        try Task.checkCancellation()
+        return try DSMAPIResponseDecoder.decode(data, response: response) { fields in
+            var details = fields
+            details.merge(folderContext.fields(attempt: folderAttempt)) { _, new in new }
+            details["diagnosticClientID"] = diagnosticClientID
+            details["requestID"] = requestID
+            details["httpMethod"] = "POST"
+            details["offset"] = Self.folderOffset(in: formItems).map(String.init)
+            if let encoding = Self.folderPathEncoding(in: formItems) { details["pathEncoding"] = encoding }
+            details["hasAdditional"] = formItems.contains(where: { $0.name == "additional" }) ? "true" : "false"
+            if let version = formItems.first(where: { $0.name == "version" })?.value,
+               let number = Int(version), number > 0 { details["apiVersion"] = String(number) }
+            if let method = formItems.first(where: { $0.name == "method" })?.value,
+               ["list", "list_share"].contains(method) { details["method"] = method }
+            self.record(fields["responseKind"] == "success" ? .info : .warning,
+                categoryKey: "diagnostics.category.dsm_api",
+                messageKey: "diagnostics.files.folder_response", details: details)
+        }
     }
 
     private func firstSuccessfulCallThrowing(
@@ -1665,7 +2749,7 @@ final class DSMClient {
                 )
                 // A different path/version with the same SID cannot restore it.
                 // Snapshot enrichment remains best-effort; browsing retains 119.
-                if stopOnInvalidSession, case DSMClientError.apiFailed(code: 119) = error {
+                if stopOnInvalidSession, Self.stopsFolderFallback(error) {
                     throw error
                 }
                 // Directory fallbacks negotiate API compatibility. A URL loading
@@ -1965,11 +3049,12 @@ final class DSMClient {
         fallbackPath: String,
         fallbackMaxVersion: Int,
         method: String,
-        extras: [[URLQueryItem]] = [[]]
+        extras: [[URLQueryItem]] = [[]],
+        maximumVersion: Int = .max
     ) -> [(String, [URLQueryItem])] {
         let entry = apiInfoEntry(apiInfo, apiName: apiName)
         let path = normalizedAPIPath(entry?.path ?? fallbackPath)
-        let maxVersion = max(entry?.maxVersion ?? fallbackMaxVersion, 1)
+        let maxVersion = min(max(entry?.maxVersion ?? fallbackMaxVersion, 1), maximumVersion)
         return (1...maxVersion).reversed().flatMap { version in
             extras.map { extra in
                 (path, sessionItems(session, api: apiName, version: "\(version)", method: method, extra: extra))
@@ -2674,7 +3759,7 @@ final class DSMClient {
         }
     }
 
-    private struct DSMReverseProxyRule {
+    struct DSMReverseProxyRule: Equatable {
         let name: String
         let sourceHost: String?
         let sourcePort: Int
@@ -2683,8 +3768,8 @@ final class DSMClient {
         let destinationPort: Int
     }
 
-    private struct ResolvedContainerEndpoint {
-        let url: URL
+    struct ResolvedContainerEndpoint: Equatable {
+        let url: URL?
         let source: LaunchpadServiceSource
         let alternateURL: URL?
         let verifiedWebUI: Bool
@@ -2692,7 +3777,7 @@ final class DSMClient {
         let inferredCategory: NASServiceCategory?
 
         init(
-            url: URL,
+            url: URL?,
             source: LaunchpadServiceSource,
             alternateURL: URL? = nil,
             verifiedWebUI: Bool = false,
@@ -2895,6 +3980,110 @@ final class DSMClient {
         }
     }
 
+    static func resolveContainerEndpoint(
+        for container: DockerContainer,
+        reverseProxyRules: [DSMReverseProxyRule],
+        lanHosts: [String],
+        baseURL: URL,
+        sniffWebUIs: @Sendable ([URL], DockerContainer) async -> WebUIProbeResult?,
+        sniffProxyURL: @Sendable (URL, DockerContainer) async -> WebUIProbeResult?,
+        findReachable: @Sendable ([URL], String?) async -> URL?
+    ) async -> ResolvedContainerEndpoint? {
+        let candidates = endpointCandidates(
+            for: container,
+            baseURL: baseURL,
+            lanHosts: lanHosts
+        )
+        let isKnownContainer = NASServiceCategory.defaultVisibleContainer(
+            name: container.name,
+            image: container.image,
+            hasAddress: true
+        )
+        let isInfra = LaunchpadDefaultVisibilityPolicy.isInfrastructureContainer(image: container.image)
+        let shouldSniffUnknown = !isKnownContainer && !isInfra
+        let reverseProxyURL = reverseProxyEndpoint(
+            for: container,
+            rules: reverseProxyRules,
+            baseURL: baseURL
+        )
+
+        if isPrivateNetworkHost(baseURL.host) {
+            if shouldSniffUnknown,
+               let sniffed = await sniffWebUIs(candidates, container) {
+                return ResolvedContainerEndpoint(
+                    url: sniffed.finalURL,
+                    source: .container,
+                    alternateURL: reverseProxyURL,
+                    verifiedWebUI: true,
+                    sniffedTitle: sniffed.pageTitle,
+                    inferredCategory: sniffed.inferredCategory
+                )
+            }
+            let reachableEndpoint = await findReachable(candidates, container.name)
+            let endpoint = reachableEndpoint
+                ?? unverifiedFallbackEndpoint(for: container, candidates: candidates, baseURL: baseURL)
+            if let endpoint {
+                return ResolvedContainerEndpoint(
+                    url: endpoint,
+                    source: .container,
+                    alternateURL: reverseProxyURL
+                )
+            }
+        }
+        if let endpoint = reverseProxyURL {
+            let localCandidates = candidates.filter {
+                isPrivateNetworkHost($0.host)
+                    && $0.scheme?.lowercased() == "http"
+            }
+            let discoveredLocalEndpoint = isPrivateNetworkHost(baseURL.host)
+                ? await findReachable(Array(localCandidates.prefix(4)), container.name)
+                : nil
+            let localEndpoint = discoveredLocalEndpoint.flatMap { discovered in
+                isPrivateNetworkHost(discovered.host)
+                    && discovered.scheme?.lowercased() == "http"
+                    ? originURL(for: discovered)
+                    : nil
+            }
+            let sniffedProxy = shouldSniffUnknown
+                ? await sniffProxyURL(endpoint, container)
+                : nil
+            return ResolvedContainerEndpoint(
+                url: sniffedProxy?.finalURL ?? endpoint,
+                source: .reverseProxy,
+                alternateURL: localEndpoint,
+                verifiedWebUI: sniffedProxy?.isWebUI ?? false,
+                sniffedTitle: sniffedProxy?.pageTitle,
+                inferredCategory: sniffedProxy?.inferredCategory
+            )
+        }
+        if shouldSniffUnknown,
+           let sniffed = await sniffWebUIs(candidates, container) {
+            return ResolvedContainerEndpoint(
+                url: sniffed.finalURL,
+                source: .container,
+                verifiedWebUI: true,
+                sniffedTitle: sniffed.pageTitle,
+                inferredCategory: sniffed.inferredCategory
+            )
+        }
+        if let reachableEndpoint = await findReachable(candidates, container.name) {
+            return ResolvedContainerEndpoint(url: reachableEndpoint, source: .container)
+        }
+        if !isPrivateNetworkHost(baseURL.host) {
+            let lanCandidates = lanOnlyFallbackCandidates(for: container, lanHosts: lanHosts)
+            if let lanFallback = unverifiedFallbackEndpoint(for: container, candidates: lanCandidates) {
+                return ResolvedContainerEndpoint(
+                    url: nil,
+                    source: .container,
+                    alternateURL: lanFallback
+                )
+            }
+            return nil
+        }
+        return unverifiedFallbackEndpoint(for: container, candidates: candidates, baseURL: baseURL)
+            .map { ResolvedContainerEndpoint(url: $0, source: .container) }
+    }
+
     private func resolvedContainerEndpoints(
         _ containers: [DockerContainer],
         reverseProxyRules: [DSMReverseProxyRule],
@@ -2907,110 +4096,22 @@ final class DSMClient {
         ) { group in
             for container in containers where container.status == .online {
                 group.addTask {
-                    let candidates = Self.endpointCandidates(
+                    let resolved = await Self.resolveContainerEndpoint(
                         for: container,
+                        reverseProxyRules: reverseProxyRules,
+                        lanHosts: lanHosts,
                         baseURL: baseURL,
-                        lanHosts: lanHosts
-                    )
-                    let isKnownContainer = NASServiceCategory.defaultVisibleContainer(
-                        name: container.name,
-                        image: container.image,
-                        hasAddress: true
-                    )
-                    let isInfra = LaunchpadDefaultVisibilityPolicy.isInfrastructureContainer(image: container.image)
-                    let shouldSniffUnknown = !isKnownContainer && !isInfra
-                    let reverseProxyURL = Self.reverseProxyEndpoint(
-                        for: container,
-                        rules: reverseProxyRules,
-                        baseURL: baseURL
-                    )
-
-                    if Self.isPrivateNetworkHost(baseURL.host) {
-                        if shouldSniffUnknown,
-                           let sniffed = await self.firstSniffedWebUIEndpoint(candidates, container: container) {
-                            return (
-                                container.id,
-                                ResolvedContainerEndpoint(
-                                    url: sniffed.finalURL,
-                                    source: .container,
-                                    alternateURL: reverseProxyURL,
-                                    verifiedWebUI: true,
-                                    sniffedTitle: sniffed.pageTitle,
-                                    inferredCategory: sniffed.inferredCategory
-                                )
-                            )
+                        sniffWebUIs: { [self] candidates, container in
+                            await self.firstSniffedWebUIEndpoint(candidates, container: container)
+                        },
+                        sniffProxyURL: { [self] endpoint, container in
+                            await self.sniffWebUIEndpoint(endpoint, container: container)
+                        },
+                        findReachable: { [self] candidates, serviceName in
+                            await self.firstReachableWebEndpoint(candidates, serviceName: serviceName)
                         }
-                        let reachableEndpoint = await self.firstReachableWebEndpoint(
-                            candidates,
-                            serviceName: container.name
-                        )
-                        let endpoint = reachableEndpoint
-                            ?? Self.unverifiedFallbackEndpoint(for: container, candidates: candidates)
-                        if let endpoint {
-                            return (
-                                container.id,
-                                ResolvedContainerEndpoint(
-                                    url: endpoint,
-                                    source: .container,
-                                    alternateURL: reverseProxyURL
-                                )
-                            )
-                        }
-                    }
-                    if let endpoint = reverseProxyURL {
-                        let localCandidates = candidates.filter {
-                            Self.isPrivateNetworkHost($0.host)
-                                && $0.scheme?.lowercased() == "http"
-                        }
-                        let discoveredLocalEndpoint = Self.isPrivateNetworkHost(baseURL.host)
-                            ? await self.firstReachableWebEndpoint(
-                            Array(localCandidates.prefix(4)),
-                            serviceName: container.name
-                        ) : nil
-                        let localEndpoint = discoveredLocalEndpoint.flatMap { discovered in
-                            Self.isPrivateNetworkHost(discovered.host)
-                                && discovered.scheme?.lowercased() == "http"
-                                ? Self.originURL(for: discovered)
-                                : nil
-                        }
-                        let sniffedProxy = shouldSniffUnknown
-                            ? await self.sniffWebUIEndpoint(endpoint, container: container)
-                            : nil
-                        return (
-                            container.id,
-                            ResolvedContainerEndpoint(
-                                url: sniffedProxy?.finalURL ?? endpoint,
-                                source: .reverseProxy,
-                                alternateURL: localEndpoint,
-                                verifiedWebUI: sniffedProxy?.isWebUI ?? false,
-                                sniffedTitle: sniffedProxy?.pageTitle,
-                                inferredCategory: sniffedProxy?.inferredCategory
-                            )
-                        )
-                    }
-                    if shouldSniffUnknown,
-                       let sniffed = await self.firstSniffedWebUIEndpoint(candidates, container: container) {
-                        return (
-                            container.id,
-                            ResolvedContainerEndpoint(
-                                url: sniffed.finalURL,
-                                source: .container,
-                                verifiedWebUI: true,
-                                sniffedTitle: sniffed.pageTitle,
-                                inferredCategory: sniffed.inferredCategory
-                            )
-                        )
-                    }
-                    let reachableEndpoint = await self.firstReachableWebEndpoint(
-                        candidates,
-                        serviceName: container.name
                     )
-                    let endpoint = reachableEndpoint
-                        ?? Self.unverifiedFallbackEndpoint(for: container, candidates: candidates)
-                    return (
-                        container.id,
-                        endpoint.map { ResolvedContainerEndpoint(url: $0, source: .container) }
-                    )
+                    return (container.id, resolved)
                 }
             }
 
@@ -3110,21 +4211,71 @@ final class DSMClient {
         }
     }
 
-    private static func reverseProxyEndpoint(
+    static func reverseProxyEndpoint(
         for container: DockerContainer,
         rules: [DSMReverseProxyRule],
         baseURL: URL
     ) -> URL? {
         let mappings = container.ports.compactMap(portMapping(from:))
         let hostPorts = Set(mappings.map(\.hostPort))
+        let knownPorts = Set(knownWebPorts(for: container.name))
+        let compactContainer = compactServiceIdentifier(container.name)
+        let preferredScheme = baseURL.scheme?.lowercased()
+        let preferredHost = baseURL.host?.lowercased()
 
-        // An exact published destination port is the only reliable proof that a
-        // reverse-proxy rule belongs to this container.
-        guard let rule = rules
-            .filter({ hostPorts.contains($0.destinationPort) })
-            .sorted(by: { $0.sourcePort < $1.sourcePort })
-            .first
-        else { return nil }
+        func ruleMatchesContainerName(_ rule: DSMReverseProxyRule) -> Bool {
+            guard !compactContainer.isEmpty else { return false }
+            let compactName = compactServiceIdentifier(rule.name)
+            if !compactName.isEmpty && (compactName.contains(compactContainer) || compactContainer.contains(compactName)) {
+                return true
+            }
+            if let sourceHost = rule.sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !sourceHost.isEmpty, sourceHost != "*" {
+                let compactHost = compactServiceIdentifier(sourceHost)
+                if !compactHost.isEmpty && (compactHost.contains(compactContainer) || compactContainer.contains(compactHost)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func ruleSortOrder(_ lhs: DSMReverseProxyRule, _ rhs: DSMReverseProxyRule) -> Bool {
+            let lhsSchemeMatch = lhs.sourceScheme.lowercased() == preferredScheme
+            let rhsSchemeMatch = rhs.sourceScheme.lowercased() == preferredScheme
+            if lhsSchemeMatch != rhsSchemeMatch { return lhsSchemeMatch }
+
+            let lhsHost = lhs.sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rhsHost = rhs.sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let lhsHostMatch = lhsHost == preferredHost || lhsHost == nil || lhsHost == "*"
+            let rhsHostMatch = rhsHost == preferredHost || rhsHost == nil || rhsHost == "*"
+            if lhsHostMatch != rhsHostMatch { return lhsHostMatch }
+
+            let lhsNameMatch = ruleMatchesContainerName(lhs)
+            let rhsNameMatch = ruleMatchesContainerName(rhs)
+            if lhsNameMatch != rhsNameMatch { return lhsNameMatch }
+
+            return lhs.sourcePort < rhs.sourcePort
+        }
+
+        let exactPortMatches = rules.filter { hostPorts.contains($0.destinationPort) }
+        let matchedRules: [DSMReverseProxyRule]
+        if !exactPortMatches.isEmpty {
+            matchedRules = exactPortMatches
+        } else {
+            // Fallback for network_mode: host containers or empty Container Manager port lists:
+            // match by known default web port + container/rule name first.
+            let knownPortAndNameMatches = rules.filter {
+                knownPorts.contains($0.destinationPort) && ruleMatchesContainerName($0)
+            }
+            if !knownPortAndNameMatches.isEmpty {
+                matchedRules = knownPortAndNameMatches
+            } else {
+                let nameOnlyMatches = rules.filter(ruleMatchesContainerName)
+                matchedRules = nameOnlyMatches.count == 1 ? nameOnlyMatches : []
+            }
+        }
+
+        guard let rule = matchedRules.sorted(by: ruleSortOrder).first else { return nil }
         let configuredHost = rule.sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = configuredHost == nil || configuredHost == "*" ? baseURL.host : configuredHost
         guard let host, !host.isEmpty else { return nil }
@@ -3154,14 +4305,36 @@ final class DSMClient {
             .joined()
     }
 
+    static func lanOnlyFallbackCandidates(
+        for container: DockerContainer,
+        lanHosts: [String]
+    ) -> [URL] {
+        let privateHosts = uniqueStrings(lanHosts.filter { Self.isPrivateNetworkHost($0) })
+        var seen = Set<String>()
+        var results: [URL] = []
+        for host in privateHosts {
+            guard let lanBase = URL(string: "http://\(host)") else { continue }
+            for url in endpointCandidates(for: container, baseURL: lanBase, lanHosts: [host]) {
+                if Self.isPrivateNetworkHost(url.host), seen.insert(url.absoluteString).inserted {
+                    results.append(url)
+                }
+            }
+        }
+        return results
+    }
+
     static func unverifiedFallbackEndpoint(
         for container: DockerContainer,
-        candidates: [URL]
+        candidates: [URL],
+        baseURL: URL? = nil
     ) -> URL? {
-        // A published Docker port is a LAN observation, not evidence of a
-        // router mapping or reverse proxy on the DSM login domain.
+        if let baseURL, !isPrivateNetworkHost(baseURL.host) {
+            return nil
+        }
+        // Preserve the active NAS connection mode (domain+port or IP+port)
+        // encoded in the prioritized candidate list.
         return isLikelyWebContainer(container)
-            ? candidates.first { isPrivateNetworkHost($0.host) }
+            ? candidates.first
             : nil
     }
 
@@ -3694,7 +4867,7 @@ final class DSMClient {
         let knownLANHosts = lanHosts.filter { Self.isPrivateNetworkHost($0) }
         let hosts = uniqueStrings(Self.isPrivateNetworkHost(baseURL.host)
             ? [baseURL.host].compactMap { $0 } + knownLANHosts
-            : knownLANHosts + [baseURL.host].compactMap { $0 })
+            : [baseURL.host].compactMap { $0 })
         guard !hosts.isEmpty else { return [] }
         let preferredContainerPorts = preferredWebPorts(for: container.name)
         var sortedMappings = container.ports.compactMap(portMapping(from:)).filter { $0.transport == "tcp" }
@@ -3714,10 +4887,20 @@ final class DSMClient {
         }
         let mappings = Array(sortedMappings.prefix(6))
 
+        let baseScheme = baseURL.scheme?.lowercased()
+        let prefersBaseSchemeFirst = !Self.isPrivateNetworkHost(baseURL.host)
+            && (baseScheme == "https" || baseScheme == "http")
         var seen = Set<String>()
         return mappings.flatMap { mapping in
             hosts.flatMap { host in
-                preferredSchemes(for: mapping.containerPort, serviceName: container.name).compactMap { scheme -> URL? in
+                let defaultSchemes = preferredSchemes(for: mapping.containerPort, serviceName: container.name)
+                let schemes: [String]
+                if prefersBaseSchemeFirst, let baseScheme {
+                    schemes = uniqueStrings([baseScheme] + defaultSchemes)
+                } else {
+                    schemes = defaultSchemes
+                }
+                return schemes.compactMap { scheme -> URL? in
                     var components = URLComponents()
                     components.scheme = scheme
                     components.host = host

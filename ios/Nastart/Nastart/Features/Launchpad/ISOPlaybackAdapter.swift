@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import UDFRead
@@ -38,6 +39,152 @@ enum ISOPlaybackError: Error, Equatable {
     case invalidResponse
 }
 
+struct ISOIndexCacheKey: Equatable, Hashable, Sendable {
+    let sourceIdentity: String
+    let fileSize: Int64?
+    let modifiedAt: String?
+
+    var isValid: Bool {
+        let trimmed = sourceIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let fileSize, fileSize <= 0 { return false }
+        return true
+    }
+
+    var fingerprint: String {
+        let components = [
+            sourceIdentity.trimmingCharacters(in: .whitespacesAndNewlines),
+            fileSize.map(String.init) ?? "",
+            modifiedAt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        ]
+        let payload = (try? JSONEncoder().encode(components)) ?? Data(components.joined(separator: "|").utf8)
+        return SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Bounded client-side read-only cache for ISO/UDF main-title index layouts.
+/// Keyed by source identity + file size + modification time; never writes to remote storage.
+final class ISOIndexCache: @unchecked Sendable {
+    struct Entry: Codable, Equatable {
+        let fingerprint: String
+        let indexFormat: String
+        let selections: [ISOPlaybackSelection]
+        var lastAccessedAt: TimeInterval
+    }
+
+    static let shared = ISOIndexCache()
+    static let defaultMaxEntries = 64
+    static let defaultTTLSeconds: TimeInterval = 30 * 24 * 60 * 60
+    private static let maxStoredSegmentsPerEntry = 512
+
+    private let lock = NSLock()
+    private let storageURL: URL?
+    private let maxEntries: Int
+    private let ttlSeconds: TimeInterval
+    private var loadedFromDisk = false
+    private var entries: [String: Entry] = [:]
+
+    init(
+        storageURL: URL? = ISOIndexCache.defaultStorageURL(),
+        maxEntries: Int = ISOIndexCache.defaultMaxEntries,
+        ttlSeconds: TimeInterval = ISOIndexCache.defaultTTLSeconds
+    ) {
+        self.storageURL = storageURL
+        self.maxEntries = max(maxEntries, 1)
+        self.ttlSeconds = max(ttlSeconds, 60)
+    }
+
+    func load(for key: ISOIndexCacheKey?, now: Date = Date()) -> (selections: [ISOPlaybackSelection], indexFormat: String)? {
+        guard let key, key.isValid else { return nil }
+        let fingerprint = key.fingerprint
+        let nowTimestamp = now.timeIntervalSince1970
+        lock.lock()
+        defer { lock.unlock() }
+        loadFromDiskLockedIfNeeded(nowTimestamp: nowTimestamp)
+        guard var entry = entries[fingerprint] else { return nil }
+        if nowTimestamp - entry.lastAccessedAt > ttlSeconds {
+            entries.removeValue(forKey: fingerprint)
+            persistLocked()
+            return nil
+        }
+        guard Self.isValidSelections(entry.selections) else {
+            entries.removeValue(forKey: fingerprint)
+            persistLocked()
+            return nil
+        }
+        entry.lastAccessedAt = nowTimestamp
+        entries[fingerprint] = entry
+        return (entry.selections, entry.indexFormat)
+    }
+
+    func store(
+        selections: [ISOPlaybackSelection],
+        indexFormat: String,
+        for key: ISOIndexCacheKey?,
+        now: Date = Date()
+    ) {
+        guard let key, key.isValid, Self.isValidSelections(selections) else { return }
+        let totalSegments = selections.reduce(0) { $0 + $1.segments.count }
+        guard totalSegments <= Self.maxStoredSegmentsPerEntry else { return }
+        let fingerprint = key.fingerprint
+        let nowTimestamp = now.timeIntervalSince1970
+        lock.lock()
+        defer { lock.unlock() }
+        loadFromDiskLockedIfNeeded(nowTimestamp: nowTimestamp)
+        entries[fingerprint] = Entry(
+            fingerprint: fingerprint,
+            indexFormat: indexFormat,
+            selections: selections,
+            lastAccessedAt: nowTimestamp
+        )
+        pruneLocked(nowTimestamp: nowTimestamp)
+        persistLocked()
+    }
+
+    private func loadFromDiskLockedIfNeeded(nowTimestamp: TimeInterval) {
+        guard !loadedFromDisk else { return }
+        loadedFromDisk = true
+        guard let storageURL, let data = try? Data(contentsOf: storageURL),
+              let decoded = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+        for entry in decoded where nowTimestamp - entry.lastAccessedAt <= ttlSeconds && Self.isValidSelections(entry.selections) {
+            entries[entry.fingerprint] = entry
+        }
+        pruneLocked(nowTimestamp: nowTimestamp)
+    }
+
+    private func pruneLocked(nowTimestamp: TimeInterval) {
+        entries = entries.filter { nowTimestamp - $0.value.lastAccessedAt <= ttlSeconds }
+        while entries.count > maxEntries {
+            guard let oldest = entries.min(by: { $0.value.lastAccessedAt < $1.value.lastAccessedAt })?.key else { break }
+            entries.removeValue(forKey: oldest)
+        }
+    }
+
+    private func persistLocked() {
+        guard let storageURL else { return }
+        let directory = storageURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let snapshot = Array(entries.values).sorted { $0.lastAccessedAt > $1.lastAccessedAt }
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        try? data.write(to: storageURL, options: .atomic)
+    }
+
+    private static func isValidSelections(_ selections: [ISOPlaybackSelection]) -> Bool {
+        guard !selections.isEmpty else { return false }
+        return selections.allSatisfy { selection in
+            !selection.segments.isEmpty && !selection.fileExtension.isEmpty && selection.segments.allSatisfy { segment in
+                segment.sourceOffset >= 0 && segment.length > 0 && segment.sourceOffset <= Int64.max - segment.length
+            }
+        }
+    }
+
+    private static func defaultStorageURL() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("ISOIndexCache", isDirectory: true)
+            .appendingPathComponent("index-v1.json")
+    }
+}
+
 enum ISOPlaybackAdapter {
     static func release(_ url: URL) {
         ISOPlaybackProxy.shared.unregister(url)
@@ -45,22 +192,48 @@ enum ISOPlaybackAdapter {
 
     static func prepare(
         sourceURL: URL,
-        allowsSelfSignedCertificates: Bool
+        allowsSelfSignedCertificates: Bool,
+        playbackTraceID: String? = nil,
+        cacheKey: ISOIndexCacheKey? = nil,
+        indexCache: ISOIndexCache = .shared
     ) async throws -> ISOPlaybackPreparation {
         let started = ProcessInfo.processInfo.systemUptime
-        let reader = ISOHTTPRangeReader(
-            url: sourceURL,
-            allowsSelfSignedCertificates: allowsSelfSignedCertificates
-        )
         let selections: [ISOPlaybackSelection]
         let indexFormat: String
-        do {
-            selections = try await ISO9660Index.load(using: reader).selections
-            indexFormat = "iso9660"
-        } catch ISOPlaybackError.invalidImage {
-            selections = try await UDFRemoteIndex(url: sourceURL,
-                allowsSelfSignedCertificates: allowsSelfSignedCertificates).load()
-            indexFormat = "udf"
+        var indexCacheHit: Bool?
+        var prepared = false
+        defer {
+            if !prepared {
+                let cancelled = Task.isCancelled
+                DiagnosticLogStore.shared.record(cancelled ? .info : .warning,
+                    categoryKey: "diagnostics.category.media",
+                    messageKey: "diagnostics.media.iso_prepare_incomplete", details: [
+                        "playbackTraceID": PlaybackProxyRequestDiagnostics.safeTrace(playbackTraceID),
+                        "indexCacheHit": indexCacheHit.map { $0 ? "yes" : "no" } ?? "unknown",
+                        "isoIndexStatus": indexCacheHit == nil ? "indexIncomplete" : "indexReady",
+                        "result": cancelled ? "cancelled" : "failed"
+                    ], retainForPlayback: true)
+            }
+        }
+        if let cached = indexCache.load(for: cacheKey) {
+            selections = cached.selections
+            indexFormat = cached.indexFormat
+            indexCacheHit = true
+        } else {
+            let reader = ISOHTTPRangeReader(
+                url: sourceURL,
+                allowsSelfSignedCertificates: allowsSelfSignedCertificates
+            )
+            do {
+                selections = try await ISO9660Index.load(using: reader).selections
+                indexFormat = "iso9660"
+            } catch ISOPlaybackError.invalidImage {
+                selections = try await UDFRemoteIndex(url: sourceURL,
+                    allowsSelfSignedCertificates: allowsSelfSignedCertificates).load()
+                indexFormat = "udf"
+            }
+            indexCacheHit = false
+            indexCache.store(selections: selections, indexFormat: indexFormat, for: cacheKey)
         }
         let indexFinished = ProcessInfo.processInfo.systemUptime
         try Task.checkCancellation()
@@ -71,7 +244,8 @@ enum ISOPlaybackAdapter {
             sourceURL: sourceURL,
             allowsSelfSignedCertificates: allowsSelfSignedCertificates,
             segments: selection.segments,
-            fileExtension: selection.fileExtension
+            fileExtension: selection.fileExtension,
+            playbackTraceID: playbackTraceID
         )
         if Task.isCancelled {
             release(playbackURL)
@@ -79,21 +253,24 @@ enum ISOPlaybackAdapter {
         }
         let byteCount = selection.segments.reduce(Int64(0)) { $0 + $1.length }
         let preparedAt = ProcessInfo.processInfo.systemUptime
+        prepared = true
         DiagnosticLogStore.shared.record(
             .info,
             categoryKey: "diagnostics.category.media",
             messageKey: "diagnostics.media.iso_prepared",
             details: [
-                "selectedPath": selection.displayPath,
                 "segmentCount": String(selection.segments.count),
                 "titleCount": String(selections.count),
                 "virtualBytes": String(byteCount),
                 "format": selection.fileExtension,
                 "indexFormat": indexFormat,
+                "playbackTraceID": PlaybackProxyRequestDiagnostics.safeTrace(playbackTraceID),
+                "indexCacheHit": indexCacheHit == true ? "yes" : "no",
+                "isoIndexStatus": cacheKey == nil ? "noCacheIdentity" : "indexed",
                 "indexElapsedMs": String(Int((indexFinished - started) * 1000)),
                 "proxyElapsedMs": String(Int((preparedAt - indexFinished) * 1000)),
                 "preparationElapsedMs": String(Int((preparedAt - started) * 1000))
-            ]
+            ], retainForPlayback: true
         )
         return ISOPlaybackPreparation(
             playbackURL: playbackURL,
@@ -387,12 +564,12 @@ private final class UDFReadResult: @unchecked Sendable {
     var data: Data?
 }
 
-struct ISOSegment {
+struct ISOSegment: Codable, Equatable, Sendable {
     let sourceOffset: Int64
     let length: Int64
 }
 
-private struct ISOPlaybackSelection {
+struct ISOPlaybackSelection: Codable, Equatable, Sendable {
     let segments: [ISOSegment]
     let fileExtension: String
     let displayPath: String
@@ -583,12 +760,18 @@ private struct ISOProxyResource {
     let fileExtension: String
     let totalLength: Int64
     let localPort: NWEndpoint.Port
+    let playbackTraceID: String?
 }
 
 final class ISOPlaybackProxy: @unchecked Sendable {
     static let shared = ISOPlaybackProxy()
 
     private let queue = DispatchQueue(label: "com.changliwen.nastart.iso-proxy")
+    private let coldStartTracer: PlaybackColdStartTracer
+
+    init(coldStartTracer: PlaybackColdStartTracer = .shared) {
+        self.coldStartTracer = coldStartTracer
+    }
     private var listener: NWListener?
     private var port: NWEndpoint.Port?
     private var resources: [String: ISOProxyResource] = [:]
@@ -741,7 +924,8 @@ final class ISOPlaybackProxy: @unchecked Sendable {
         sourceURL: URL,
         allowsSelfSignedCertificates: Bool,
         segments: [ISOSegment],
-        fileExtension: String
+        fileExtension: String,
+        playbackTraceID: String? = nil
     ) async throws -> URL {
         try Task.checkCancellation()
         var totalLength: Int64 = 0
@@ -774,7 +958,8 @@ final class ISOPlaybackProxy: @unchecked Sendable {
             segments: segments,
             fileExtension: fileExtension,
             totalLength: totalLength,
-            localPort: activePort
+            localPort: activePort,
+            playbackTraceID: playbackTraceID
         )
         try queue.sync {
             guard port == activePort else { throw ISOPlaybackError.proxyUnavailable }
@@ -1004,7 +1189,8 @@ final class ISOPlaybackProxy: @unchecked Sendable {
         let id = ObjectIdentifier(connection)
         connections[id]?.token = token
         let bodyLength = range.upperBound - range.lowerBound + 1
-        let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
+        let httpStatus = rangeHeader == nil ? 200 : 206
+        let status = httpStatus == 206 ? "206 Partial Content" : "200 OK"
         var headers = "HTTP/1.1 \(status)\r\n"
         headers += "Content-Type: \(mimeType(for: resource.fileExtension))\r\n"
         headers += "Accept-Ranges: bytes\r\n"
@@ -1021,7 +1207,13 @@ final class ISOPlaybackProxy: @unchecked Sendable {
             }
             connections[id]?.transfer = Task {
                 defer { connection.cancel() }
-                try? await self.stream(range: range, resource: resource, token: token, to: connection)
+                try? await self.stream(
+                    range: range,
+                    resource: resource,
+                    token: token,
+                    httpStatus: httpStatus,
+                    to: connection
+                )
             }
         })
     }
@@ -1030,10 +1222,12 @@ final class ISOPlaybackProxy: @unchecked Sendable {
         range: ClosedRange<Int64>,
         resource: ISOProxyResource,
         token: String,
+        httpStatus: Int,
         to connection: NWConnection
     ) async throws {
         var cursor = range.lowerBound
         var segmentEnd: Int64 = 0
+        var didRecordFirstByte = false
         for segment in resource.segments {
             let segmentStart = segmentEnd
             segmentEnd += segment.length
@@ -1063,6 +1257,14 @@ final class ISOPlaybackProxy: @unchecked Sendable {
                 #endif
                 try Task.checkCancellation()
                 try await Self.send(data, on: connection)
+                if !didRecordFirstByte, !data.isEmpty {
+                    didRecordFirstByte = true
+                    coldStartTracer.recordFirstByte(
+                        traceID: resource.playbackTraceID,
+                        responseKind: httpStatus == 206 ? .directRange206 : .directHTTP(httpStatus),
+                        httpStatus: httpStatus
+                    )
+                }
                 cursor += Int64(data.count)
             }
             if cursor > range.upperBound { return }

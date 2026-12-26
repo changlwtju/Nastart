@@ -47,12 +47,20 @@ final class CertificatePinStore: @unchecked Sendable {
     private let service: String
     private let certificateService: String
     private let account = "trusted-hosts"
+    private let diagnostics: DiagnosticLogStore
     private let lock = NSLock()
     private var untrustedTargets: Set<String> = []
+    private struct ServiceHealthMismatch: Hashable {
+        let origin: String
+        let stored: String
+        let presented: String
+    }
+    private var serviceHealthMismatchReports: [ServiceHealthMismatch: Date] = [:]
 
-    init(servicePrefix: String = "com.nastart.app") {
+    init(servicePrefix: String = "com.nastart.app", diagnostics: DiagnosticLogStore = .shared) {
         service = servicePrefix + ".certificate-pins"
         certificateService = servicePrefix + ".trusted-certificates"
+        self.diagnostics = diagnostics
     }
 
     func credential(
@@ -80,7 +88,7 @@ final class CertificatePinStore: @unchecked Sendable {
     }
 
     func acceptPresentedCertificate(_ data: Data, host: String, port: Int, systemTrusted: Bool,
-                                    context: TLSPinDiagnosticsContext? = nil) -> Bool {
+                                    context: TLSPinDiagnosticsContext? = nil, now: Date = Date()) -> Bool {
         let fingerprint = Self.fingerprint(data)
         let key = "\(host.lowercased()):\(port)"
         lock.lock()
@@ -88,26 +96,31 @@ final class CertificatePinStore: @unchecked Sendable {
         guard var pins = loadPins() else { return false }
         if let storedFingerprint = pins[key], storedFingerprint != fingerprint {
             untrustedTargets.insert(key)
-            var components = URLComponents()
-            components.scheme = "https"
-            components.host = host.lowercased()
-            components.port = port > 0 ? port : nil
-            let redactedTarget = (context?.targetURL ?? components.url)
-                .map(DiagnosticLogStore.redactedURL) ?? "<redacted-host>:\(port)"
-            var details: [String: String] = [
-                "target": redactedTarget,
+            var logWarning = true
+            if context?.stage == "serviceHealth" {
+                let mismatch = ServiceHealthMismatch(origin: key, stored: storedFingerprint, presented: fingerprint)
+                let cutoff = now.addingTimeInterval(-15 * 60)
+                serviceHealthMismatchReports = serviceHealthMismatchReports.filter { $0.value > cutoff }
+                logWarning = serviceHealthMismatchReports[mismatch] == nil
+                if logWarning {
+                    if serviceHealthMismatchReports.count >= 64,
+                       let oldest = serviceHealthMismatchReports.min(by: { $0.value < $1.value })?.key {
+                        serviceHealthMismatchReports.removeValue(forKey: oldest)
+                    }
+                    serviceHealthMismatchReports[mismatch] = now
+                }
+            }
+            let details: [String: String] = [
+                "connectionForm": host.contains(":") || host.split(separator: ".").allSatisfy({ Int($0) != nil })
+                    ? "IP+端口" : "域名+端口",
                 "stage": context?.stage ?? "unspecified",
                 "requestID": context?.requestID ?? "-",
                 "systemTrusted": systemTrusted ? "yes" : "no",
                 "storedPinPrefix": String(storedFingerprint.prefix(8)),
                 "presentedPinPrefix": String(fingerprint.prefix(8))
             ]
-            DiagnosticLogStore.shared.record(
-                .warning,
-                categoryKey: "diagnostics.category.connection",
-                messageKey: "diagnostics.certificate.pin_mismatch",
-                details: details
-            )
+            diagnostics.recordCertificateMismatch(origin: key, storedFingerprint: storedFingerprint,
+                presentedFingerprint: fingerprint, details: details, logWarning: logWarning)
             return false
         }
         // Publish the fingerprint only once its self-signed anchor can be read.
@@ -175,6 +188,7 @@ final class CertificatePinStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         untrustedTargets.removeAll()
+        serviceHealthMismatchReports.removeAll()
         SecItemDelete(baseQuery() as CFDictionary)
         let certificatesQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -775,10 +789,12 @@ struct DSMDataSnapshot: AppDataProviding, Codable {
 struct DSMFolderListing: Sendable {
     let items: [FileItem]
     let isTruncated: Bool
+    let operationID: String?
 
-    init(items: [FileItem], isTruncated: Bool = false) {
+    init(items: [FileItem], isTruncated: Bool = false, operationID: String? = nil) {
         self.items = items
         self.isTruncated = isTruncated
+        self.operationID = operationID
     }
 }
 
@@ -826,8 +842,13 @@ final class DSMFolderCache {
 
     @MainActor
     func clear() {
-        generation = UUID()
         identity = nil
+        invalidateListings()
+    }
+
+    @MainActor
+    func invalidateListings() {
+        generation = UUID()
         pending.values.forEach { $0.task.cancel() }
         pending.removeAll()
         entries.removeAll()
@@ -902,6 +923,7 @@ final class FolderBrowserLoader: ObservableObject {
     @Published private(set) var errorKey: String?
     @Published private(set) var needsRetry = false
     private(set) var sourceID: UUID?
+    private(set) var listingOperationID: String?
     private var requestID: UUID?
 
     func invalidate() {
@@ -932,6 +954,7 @@ final class FolderBrowserLoader: ObservableObject {
             isLoading = false
             self.sourceID = sourceID
             items = []
+            listingOperationID = nil
             isTruncated = false
             didLoad = false
             errorKey = nil
@@ -947,6 +970,7 @@ final class FolderBrowserLoader: ObservableObject {
             let listing = try await operation()
             try Task.checkCancellation()
             guard requestID == id, self.sourceID == sourceID else { return }
+            listingOperationID = listing.operationID
             items = listing.items
             isTruncated = listing.isTruncated
             didLoad = true
@@ -958,6 +982,7 @@ final class FolderBrowserLoader: ObservableObject {
             } else {
                 if case DSMClientError.apiFailed(code: 119) = error {
                     items = []
+                    listingOperationID = nil
                     isTruncated = false
                     didLoad = false
                 }
@@ -988,8 +1013,15 @@ struct DSMConnectionOperations {
         try await DSMClient.login(endpoints: endpoints,
             allowsSelfSignedCertificates: credential.allowsSelfSignedCertificates,
             account: credential.account, password: credential.password, deviceID: credential.deviceID,
-            preferredRoute: credential.lastKnownRoute, prepareConfiguredEndpoints: true)
+            preferredRoute: credential.lastKnownRoute, prepareConfiguredEndpoints: true, authenticationPath: .restore)
     }
+    var manualLogin: @MainActor (StoredNASCredential, DSMConnectionEndpoints) async throws -> DSMLoginResult = { credential, endpoints in
+        try await DSMClient.login(endpoints: endpoints,
+            allowsSelfSignedCertificates: credential.allowsSelfSignedCertificates,
+            account: credential.account, password: credential.password, deviceID: credential.deviceID,
+            preferredRoute: credential.lastKnownRoute, prepareConfiguredEndpoints: true, manualRetry: true, authenticationPath: .restore)
+    }
+    var loginCooldown: DSMLoginCooldown = .shared
     var discoverFallback: @MainActor () async -> [URL] = { await LANDiscoveryService.discoverDSMEndpoints() }
     var discoverLAN: @MainActor (URL) async -> URL? = { await AppDataStore.discoverSmartLANAddress(for: $0) }
     var attachFileStation: @MainActor (DSMLoginResult, StoredNASCredential, String) async -> DSMSession = { result, credential, code in
@@ -1031,6 +1063,8 @@ final class AppDataStore: ObservableObject {
     @Published private(set) var connectionRecoveryState: NASConnectionRecoveryState = .idle
     /// Set when DSM refused the saved login, as opposed to being unreachable.
     @Published private(set) var connectionRecoveryRejection: DSMClientError?
+    private var connectionRecoveryRejectionAt: Date?
+    static let connectionRecoveryRejectionCooldown: TimeInterval = 15 * 60
     var isRestoringConnection: Bool { connectionRecoveryState == .restoring }
     @Published private(set) var isForegroundRefreshing = false
     @Published private(set) var isDSMReachable = false
@@ -1050,6 +1084,7 @@ final class AppDataStore: ObservableObject {
     }
     @Published private(set) var sourceKind: NASDataSourceKind
     @Published private(set) var folderSourceID = UUID()
+    private var fileChangeInFlight = false
     @Published private(set) var serviceVisibilityOverrides: [String: Bool]
     @Published private(set) var launchpadServiceOrder: [String: [String]]
 
@@ -1153,6 +1188,8 @@ final class AppDataStore: ObservableObject {
     private var lastSuccessfulDSMContactAt: Date?
     private var lastForegroundRefreshAt: Date?
     private var serviceHealthRefreshID: UUID?
+    private var serviceHealthCooldownUntil: [String: Date] = [:]
+    static let serviceHealthFailureCooldown: TimeInterval = 300
     private var connectionGeneration = UUID()
     private var activeRefreshID: UUID?
     private var foregroundRefreshID: UUID?
@@ -1751,7 +1788,10 @@ final class AppDataStore: ObservableObject {
     @MainActor
     func refreshServiceHealth(
         defaults: UserDefaults = .standard,
-        agentConnection: StoredAgentConnection? = nil
+        agentConnection: StoredAgentConnection? = nil,
+        respectFailureCooldown: Bool = false,
+        now: Date = Date(),
+        performProbe: (@Sendable (ServiceHealthTarget) async -> ServiceHealthSnapshot)? = nil
     ) async {
         guard !isOfflineFixture else { return }
         guard serviceHealthRefreshID == nil else { return }
@@ -1775,11 +1815,14 @@ final class AppDataStore: ObservableObject {
             return ServiceHealthTarget(
                 id: service.id,
                 url: endpoint,
-                allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(for: endpoint, session: session)
+                allowsSelfSignedCertificates: ServiceCertificatePolicy.allowsBypass(for: endpoint, session: session),
+                checksAuthenticationService: service.name.caseInsensitiveCompare("DSM") == .orderedSame
+                    || service.name.localizedCaseInsensitiveContains("webdav")
             )
         }
         guard !candidates.isEmpty else {
             serviceHealth.removeAll()
+            serviceHealthCooldownUntil.removeAll()
             return
         }
 
@@ -1790,10 +1833,30 @@ final class AppDataStore: ObservableObject {
         let candidateIDs = Set(candidates.map(\.id))
         serviceHealth = serviceHealth.filter { candidateIDs.contains($0.key) }
         let grouped = Dictionary(grouping: candidates, by: { $0.url.absoluteString })
-        let representatives = grouped.values.compactMap(\.first)
-        let probed = await ServiceHealthProbe.check(representatives) { [weak self] id, health in
+        let activeKeys = Set(grouped.keys)
+        serviceHealthCooldownUntil = serviceHealthCooldownUntil.filter { activeKeys.contains($0.key) }
+        let representatives = grouped.compactMap { key, targets -> ServiceHealthTarget? in
+            guard let first = targets.first(where: \.checksAuthenticationService) ?? targets.first else { return nil }
+            if respectFailureCooldown,
+               let cooldownUntil = serviceHealthCooldownUntil[key],
+               cooldownUntil > now,
+               serviceHealth[first.id] != nil {
+                return nil
+            }
+            return first
+        }
+        guard !representatives.isEmpty else { return }
+        let onResult: @MainActor @Sendable (UUID, ServiceHealthSnapshot) -> Void = { [weak self] id, health in
             guard let self, !Task.isCancelled, self.serviceHealthRefreshID == refreshID else { return }
-            let matchingIDs = Set(grouped.values.first(where: { $0.first?.id == id })?.map(\.id) ?? [])
+            let matchingEntry = grouped.first(where: { $0.value.contains { $0.id == id } })
+            let matchingIDs = Set(matchingEntry?.value.map(\.id) ?? [])
+            if let urlKey = matchingEntry?.key {
+                if Self.shouldCooldownServiceProbe(for: health) {
+                    self.serviceHealthCooldownUntil[urlKey] = now.addingTimeInterval(Self.serviceHealthFailureCooldown)
+                } else {
+                    self.serviceHealthCooldownUntil.removeValue(forKey: urlKey)
+                }
+            }
             for targetID in matchingIDs { self.serviceHealth[targetID] = health }
             // Publish each completed endpoint; an unrelated timeout must not
             // hold all successful service cards in the unknown state.
@@ -1801,9 +1864,15 @@ final class AppDataStore: ObservableObject {
                 matchingIDs.contains(service.id) ? service.replacing(status: health.status) : service
             }
         }
+        let probed: [UUID: ServiceHealthSnapshot]
+        if let performProbe {
+            probed = await ServiceHealthProbe.check(representatives, perform: performProbe, onResult: onResult)
+        } else {
+            probed = await ServiceHealthProbe.check(representatives, onResult: onResult)
+        }
         var snapshots: [UUID: ServiceHealthSnapshot] = [:]
         for targets in grouped.values {
-            guard let first = targets.first, let health = probed[first.id] else { continue }
+            guard let health = targets.lazy.compactMap({ probed[$0.id] }).first else { continue }
             for target in targets { snapshots[target.id] = health }
         }
         guard !Task.isCancelled, serviceHealthRefreshID == refreshID, !snapshots.isEmpty else { return }
@@ -1813,6 +1882,11 @@ final class AppDataStore: ObservableObject {
             guard let snapshot = serviceHealth[service.id] else { return service }
             return service.replacing(status: snapshot.status)
         }
+    }
+
+    private static func shouldCooldownServiceProbe(for snapshot: ServiceHealthSnapshot) -> Bool {
+        guard let code = snapshot.httpStatusCode else { return false }
+        return code == 401 || code == 403 || code == 502 || code == 503
     }
 
     func healthSnapshot(for service: LaunchpadService) -> ServiceHealthSnapshot? {
@@ -1913,7 +1987,7 @@ final class AppDataStore: ObservableObject {
         if let session = connectionStore.dsmSession {
             _ = await refreshDSM(session: session, useAgent: connectionStore.usesAgent, force: true)
         } else {
-            await restoreDSMConnection(using: connectionStore)
+            await restoreDSMConnection(using: connectionStore, manualRetry: true)
         }
     }
 
@@ -1977,7 +2051,7 @@ final class AppDataStore: ObservableObject {
         } else {
             await refreshAgentHealthIfNeeded(using: connectionStore, force: false)
         }
-        await refreshServiceHealth()
+        await refreshServiceHealth(respectFailureCooldown: true)
         if agentHealth?.state != previousAgentState {
             runTaskAutoDetection(connectionStore: connectionStore)
         }
@@ -2295,9 +2369,14 @@ final class AppDataStore: ObservableObject {
             }
             return
         }
-        // DSM counts each refused login toward auto block. Returning to the
-        // foreground must not repeat one; the user retries from the recovery card.
-        guard connectionRecoveryRejection == nil else { return }
+        if case .loginCoolingDown(let deadline, _) = connectionRecoveryRejection, deadline > now { return }
+        // DSM counts each refused login toward auto block. Suppress foreground
+        // retries during the cooldown window, then allow recovery after it expires.
+        if let rejectionAt = connectionRecoveryRejectionAt,
+           case .loginRejected = connectionRecoveryRejection,
+           now.timeIntervalSince(rejectionAt) < Self.connectionRecoveryRejectionCooldown {
+            return
+        }
         let foregroundID = UUID()
         foregroundRefreshID = foregroundID
         isForegroundRefreshing = true
@@ -2379,6 +2458,7 @@ final class AppDataStore: ObservableObject {
         isRefreshing = false
         connectionRecoveryState = .idle
         connectionRecoveryRejection = nil
+        connectionRecoveryRejectionAt = nil
         foregroundRefreshID = nil
         isForegroundRefreshing = false
     }
@@ -2562,6 +2642,56 @@ final class AppDataStore: ObservableObject {
     }
 
     @MainActor
+    func changeDSMFile(
+        folderPath: String, change: DSMFileChange, sourceID: UUID, using connectionStore: NASConnectionStore
+    ) async throws {
+        guard !isOfflineFixture, let source = activeDataSource as? DSMNASDataSource else {
+            throw DSMFileChangeError.unavailable
+        }
+        func targetIsCurrent() -> Bool { matchesFileMutationSession(source.session, sourceID: sourceID, using: connectionStore) }
+        guard targetIsCurrent() else { throw DSMFileChangeError.sourceChanged }
+        guard !fileChangeInFlight else { throw DSMFileChangeError.busy }
+        fileChangeInFlight = true
+        defer {
+            fileChangeInFlight = false
+            if targetIsCurrent() { folderCache.invalidateListings() }
+        }
+        try await source.client.changeFile(session: source.session, folderPath: folderPath,
+                                           change: change, targetIsCurrent: targetIsCurrent)
+    }
+
+    @MainActor
+    func loadEditableDSMText(folderPath: String, item: FileItem, sourceID: UUID,
+                             using connectionStore: NASConnectionStore) async throws -> Data {
+        #if DEBUG
+        if isOfflineFixture, ProcessInfo.processInfo.arguments.contains("--offline-ui-retry-text-load"),
+           sourceID == folderSourceID, DSMFileChange.isDirectChild(item, of: folderPath) {
+            if !offlineTextReadTimedOut {
+                offlineTextReadTimedOut = true
+                throw URLError(.timedOut)
+            }
+            return Data("Existing fixture text".utf8)
+        }
+        #endif
+        guard !isOfflineFixture, let source = activeDataSource as? DSMNASDataSource else { throw DSMFileChangeError.unavailable }
+        return try await source.client.editableText(session: source.session, folder: folderPath, item: item) {
+            matchesFileMutationSession(source.session, sourceID: sourceID, using: connectionStore)
+        }
+    }
+
+    #if DEBUG
+    private var offlineTextReadTimedOut = false
+    #endif
+
+    @MainActor
+    private func matchesFileMutationSession(_ session: DSMSession, sourceID: UUID, using connectionStore: NASConnectionStore) -> Bool {
+        guard folderSourceID == sourceID, let current = connectionStore.dsmSession else { return false }
+        return current.authenticationGeneration == session.authenticationGeneration
+            && current.fileStationGeneration == session.fileStationGeneration
+            && current.baseURL == session.baseURL
+    }
+
+    @MainActor
     func loadFolder(
         path: String,
         forceRefresh: Bool = false,
@@ -2615,6 +2745,9 @@ final class AppDataStore: ObservableObject {
             }
             return DSMFolderListing(items: items, isTruncated: false)
         }
+        if activeDataSource is DSMNASDataSource, let rejection = operations.loginCooldown.sourceRejection {
+            throw rejection
+        }
         if !forceRefresh, let cachedListing = folderCache.freshListing(for: normalizedPath) {
             DiagnosticLogStore.shared.record(
                 .info, categoryKey: "diagnostics.category.dsm_api",
@@ -2652,13 +2785,26 @@ final class AppDataStore: ObservableObject {
                                 try await recoveredSource.loadFolderListing(path: normalizedPath)
                             }
                         }
+                        if let rejection = operations.loginCooldown.rejection {
+                            throw rejection
+                        }
                     }
                     throw error
+                }
+                if let dsmError = error as? DSMClientError {
+                    switch dsmError {
+                    case .loginCoolingDown, .apiFailed(code: 407), .apiFailed(code: 408):
+                        throw error
+                    default: break
+                    }
                 }
                 let localItems = localChildren(for: normalizedPath, in: files)
                 if !localItems.isEmpty { return DSMFolderListing(items: localItems, isTruncated: false) }
                 throw error
             }
+        }
+        if operations.loadCredential() != nil, let rejection = operations.loginCooldown.rejection {
+            throw rejection
         }
         return DSMFolderListing(items: localChildren(for: normalizedPath, in: files), isTruncated: false)
     }
@@ -2777,6 +2923,7 @@ final class AppDataStore: ObservableObject {
 
     @MainActor
     func restoreDSMConnection(using connectionStore: NASConnectionStore,
+                              manualRetry: Bool = false,
                               operations: DSMConnectionOperations = DSMConnectionOperations()) async {
         guard !isOfflineFixture else { return }
         guard !Task.isCancelled, !isRefreshing else { return }
@@ -2792,7 +2939,6 @@ final class AppDataStore: ObservableObject {
         activeRefreshID = restoreID
         isRefreshing = true
         connectionRecoveryState = .restoring
-        connectionRecoveryRejection = nil
         defer {
             if activeRefreshID == restoreID {
                 activeRefreshID = nil
@@ -2817,9 +2963,10 @@ final class AppDataStore: ObservableObject {
                 endpoints = DSMConnectionEndpoints(legacyBaseURL: baseURL)
             }
             let usesStoredAgent = operations.usesAgent()
+            let login = manualRetry ? operations.manualLogin : operations.login
             let loginResult: DSMLoginResult
             do {
-                loginResult = try await operations.login(credential, endpoints)
+                loginResult = try await login(credential, endpoints)
             } catch {
                 try checkRestoreOwnership()
                 // A timed-out credential POST may already have reached DSM.
@@ -2857,7 +3004,7 @@ final class AppDataStore: ObservableObject {
                     messageKey: "diagnostics.restore.fallback_found",
                     details: ["target": DiagnosticLogStore.redactedURL(discoveredLAN)]
                 )
-                loginResult = try await operations.login(credential, endpoints)
+                loginResult = try await login(credential, endpoints)
             }
             let mainSession = Self.sessionByClearingStaleLANIfNeeded(loginResult.session)
             sessionToLogout = mainSession
@@ -2875,8 +3022,16 @@ final class AppDataStore: ObservableObject {
                 && !Task.isCancelled && !(error is CancellationError)
             if ownsFailure {
                 connectionRecoveryState = .failed
-                if let dsmError = error as? DSMClientError, case .loginRejected = dsmError {
-                    connectionRecoveryRejection = dsmError
+                if let dsmError = error as? DSMClientError {
+                    switch dsmError {
+                    case .loginRejected:
+                        connectionRecoveryRejection = dsmError
+                        connectionRecoveryRejectionAt = operations.currentTime()
+                    case .loginCoolingDown:
+                        connectionRecoveryRejection = dsmError
+                        connectionRecoveryRejectionAt = nil
+                    default: break
+                    }
                 }
                 isDSMReachable = false
                 lastRefreshSummaryKey = "data.refresh.restore_failed"
@@ -2902,6 +3057,8 @@ final class AppDataStore: ObservableObject {
             case .invalidResponse: return "invalidResponse"
             case .apiFailed(let code): return "apiFailed:\(code.map(String.init) ?? "-")"
             case .loginRejected(let code): return "loginRejected:\(code)"
+            case .loginCoolingDown(_, let reason): return "loginCooldown:\(reason.rawValue)"
+            case .loginInProgress: return "loginInProgress"
             case .missingSession: return "missingSession"
             }
         }
@@ -2913,6 +3070,8 @@ final class AppDataStore: ObservableObject {
         consecutiveDSMReachabilityFailures = 0
         lastSuccessfulDSMContactAt = Date()
         isDSMReachable = true
+        connectionRecoveryRejection = nil
+        connectionRecoveryRejectionAt = nil
         untrustedActiveDSMCertificate = false
         updateHasUntrustedCertificate()
     }
@@ -3536,6 +3695,7 @@ enum PlusStatus {
 enum PlusFeature: String {
     case iCloudSync
     case advancedThemes
+    case photoIntelligence
 }
 
 enum LaunchpadTheme: String, CaseIterable, Identifiable, Hashable {
@@ -3655,16 +3815,35 @@ final class AppearanceStore: ObservableObject {
     /// 隔离宿主（离线界面测试）传入临时偏好域与空通知，避免触碰用户数据或同步。
     private let defaults: UserDefaults
     private let noteChange: () -> Void
+    private var isReloadingFromDefaults = false
 
     @Published var launchpadTheme: LaunchpadTheme {
         didSet {
+            guard !isReloadingFromDefaults, launchpadTheme != oldValue else { return }
             defaults.set(launchpadTheme.rawValue, forKey: LaunchpadTheme.storageKey)
+            noteChange()
+        }
+    }
+
+    @Published var appLanguageRaw: String {
+        didSet {
+            guard !isReloadingFromDefaults, appLanguageRaw != oldValue else { return }
+            defaults.set(appLanguageRaw, forKey: AppLanguage.storageKey)
+            noteChange()
+        }
+    }
+
+    @Published var appThemeModeRaw: String {
+        didSet {
+            guard !isReloadingFromDefaults, appThemeModeRaw != oldValue else { return }
+            defaults.set(appThemeModeRaw, forKey: AppThemeMode.storageKey)
             noteChange()
         }
     }
 
     @Published var compactMetrics: Bool {
         didSet {
+            guard !isReloadingFromDefaults, compactMetrics != oldValue else { return }
             defaults.set(compactMetrics, forKey: AppearancePreferenceKeys.compactMetrics)
             noteChange()
         }
@@ -3672,7 +3851,16 @@ final class AppearanceStore: ObservableObject {
 
     @Published var showServiceStatus: Bool {
         didSet {
+            guard !isReloadingFromDefaults, showServiceStatus != oldValue else { return }
             defaults.set(showServiceStatus, forKey: AppearancePreferenceKeys.showServiceStatus)
+            noteChange()
+        }
+    }
+
+    @Published var showCardSubtitle: Bool {
+        didSet {
+            guard !isReloadingFromDefaults, showCardSubtitle != oldValue else { return }
+            defaults.set(showCardSubtitle, forKey: AppearancePreferenceKeys.showCardSubtitle)
             noteChange()
         }
     }
@@ -3683,16 +3871,33 @@ final class AppearanceStore: ObservableObject {
         self.noteChange = noteChange
         let savedTheme = defaults.string(forKey: LaunchpadTheme.storageKey)
         launchpadTheme = savedTheme.flatMap(LaunchpadTheme.init(rawValue:)) ?? .cleanGrid
+        appLanguageRaw = defaults.string(forKey: AppLanguage.storageKey) ?? AppLanguage.system.rawValue
+        appThemeModeRaw = defaults.string(forKey: AppThemeMode.storageKey) ?? AppThemeMode.system.rawValue
         compactMetrics = defaults.object(forKey: AppearancePreferenceKeys.compactMetrics) as? Bool ?? true
         showServiceStatus = defaults.object(forKey: AppearancePreferenceKeys.showServiceStatus) as? Bool ?? true
+        showCardSubtitle = defaults.object(forKey: AppearancePreferenceKeys.showCardSubtitle) as? Bool ?? false
     }
 
     @MainActor
     func reloadFromDefaults() {
-        launchpadTheme = defaults.string(forKey: LaunchpadTheme.storageKey)
+        isReloadingFromDefaults = true
+        defer { isReloadingFromDefaults = false }
+        let nextTheme = defaults.string(forKey: LaunchpadTheme.storageKey)
             .flatMap(LaunchpadTheme.init(rawValue:)) ?? .cleanGrid
-        compactMetrics = defaults.object(forKey: AppearancePreferenceKeys.compactMetrics) as? Bool ?? true
-        showServiceStatus = defaults.object(forKey: AppearancePreferenceKeys.showServiceStatus) as? Bool ?? true
+        if launchpadTheme != nextTheme { launchpadTheme = nextTheme }
+        let nextLanguage = defaults.string(forKey: AppLanguage.storageKey) ?? AppLanguage.system.rawValue
+        if appLanguageRaw != nextLanguage { appLanguageRaw = nextLanguage }
+        let nextThemeMode = defaults.string(forKey: AppThemeMode.storageKey) ?? AppThemeMode.system.rawValue
+        if appThemeModeRaw != nextThemeMode { appThemeModeRaw = nextThemeMode }
+        let nextCompact = defaults.object(forKey: AppearancePreferenceKeys.compactMetrics) as? Bool ?? true
+        if compactMetrics != nextCompact { compactMetrics = nextCompact }
+        let nextStatus = defaults.object(forKey: AppearancePreferenceKeys.showServiceStatus) as? Bool ?? true
+        if showServiceStatus != nextStatus { showServiceStatus = nextStatus }
+        let nextSubtitle = defaults.object(forKey: AppearancePreferenceKeys.showCardSubtitle) as? Bool ?? false
+        if showCardSubtitle != nextSubtitle { showCardSubtitle = nextSubtitle }
+        if defaults === UserDefaults.standard {
+            MediaAppearancePreferences.shared.reloadFromDefaults()
+        }
     }
 }
 
@@ -3952,7 +4157,7 @@ final class EntitlementStore: ObservableObject {
 
     func canUse(_ feature: PlusFeature) -> Bool {
         switch feature {
-        case .iCloudSync, .advancedThemes:
+        case .iCloudSync, .advancedThemes, .photoIntelligence:
             return hasPlus
         }
     }

@@ -79,17 +79,79 @@ public final class NetworkMediaReadTimingRecorder: @unchecked Sendable {
     }
 }
 
+public enum WebDAVPlaybackFailure: LocalizedError, Equatable, Sendable {
+    case coolingDown(seconds: Int)
+    case unauthorized
+    case unreachable
+
+    public var errorDescription: String? {
+        switch self {
+        case .coolingDown(let seconds):
+            return networkL("本机鉴权请求已暂停，约 \(seconds) 秒后可重试。")
+        case .unauthorized:
+            return networkL("WebDAV 服务器返回 HTTP 401。请在连接管理核对账号和密码。若同一账号在其他网络可用，请管理员检查当前网络来源是否被封锁。")
+        case .unreachable:
+            return networkL("当前网络无法连接 WebDAV 服务器。请检查网络与已保存的服务器地址后重试。")
+        }
+    }
+}
+
 /// WebDAV reads stay in bounded windows, each checked against the indexed version.
 struct WebDAVMediaByteReader: NetworkMediaByteReader {
+    private final class TransportBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private let originURL: URL
+        private var currentTransport: DAVPlaybackTransport
+        private var playbackFailure: WebDAVPlaybackFailure?
+
+        init(originURL: URL) {
+            self.originURL = originURL
+            self.currentTransport = DAVPlaybackTransport(certificateAnchor: DAVCertificateAnchor(originURL))
+        }
+
+        func transport() -> DAVPlaybackTransport {
+            lock.lock()
+            defer { lock.unlock() }
+            return currentTransport
+        }
+
+        func failure() -> WebDAVPlaybackFailure? {
+            lock.lock()
+            defer { lock.unlock() }
+            return playbackFailure
+        }
+
+        func recordFailure(_ failure: WebDAVPlaybackFailure?) {
+            lock.lock()
+            defer { lock.unlock() }
+            playbackFailure = failure
+        }
+
+        func reset(replacing failed: DAVPlaybackTransport) {
+            lock.lock()
+            defer { lock.unlock() }
+            if currentTransport === failed {
+                currentTransport = DAVPlaybackTransport(certificateAnchor: DAVCertificateAnchor(originURL))
+            }
+        }
+    }
+
     let resource: WebDAVMediaResource
     let credential: WebDAVCredential?
-    private let transport: DAVPlaybackTransport
-    init(resource: WebDAVMediaResource, credential: WebDAVCredential?) {
+    private let transportBox: TransportBox
+    private let retryDelaysNanoseconds: [UInt64]
+
+    init(resource: WebDAVMediaResource, credential: WebDAVCredential?,
+         retryDelaysNanoseconds: [UInt64] = [100_000_000, 250_000_000]) {
         self.resource = resource; self.credential = credential
-        transport = DAVPlaybackTransport(certificateAnchor: DAVCertificateAnchor(resource.originURL))
+        self.transportBox = TransportBox(originURL: resource.originURL)
+        self.retryDelaysNanoseconds = retryDelaysNanoseconds
     }
+
     var byteCount: Int64 { resource.byteCount }
     var fileName: String { resource.path.name }
+    var playbackFailure: WebDAVPlaybackFailure? { transportBox.failure() }
+
     func stream(offset: Int64, count: Int64, deliver: (Data) async throws -> Void) async throws {
         var position = offset
         let end = offset + count
@@ -97,10 +159,86 @@ struct WebDAVMediaByteReader: NetworkMediaByteReader {
         while position < end {
             try Task.checkCancellation()
             let window = Int(min(Int64(next), end - position))
-            try await deliver(try await resource.read(offset: position, count: window, credential: credential, transport: transport))
+            try await streamWindowWithTransientRetry(offset: position, count: window, deliver: deliver)
             position += Int64(window)
             next = WebDAVMediaResource.nextReadBytes(after: next)
         }
+    }
+
+    /// Verify the same versioned range used by playback, with the same
+    /// connection pool. Only one byte is requested before presenting the player.
+    func prepareForPlayback() async throws {
+        do {
+            try await streamWindowWithTransientRetry(offset: 0, count: 1, preparing: true) { _ in }
+        } catch let error as URLError where Self.isTransientReadError(error) {
+            throw WebDAVPlaybackFailure.unreachable
+        }
+    }
+
+    /// Streams one window chunk by chunk so the first network bytes reach
+    /// `deliver` (and the proxy's 206 head) without waiting for the whole
+    /// window. A transient failure is retried only while nothing of this
+    /// window was delivered yet; bytes already handed downstream cannot be
+    /// replayed, so a later failure ends the stream instead.
+    private func streamWindowWithTransientRetry(offset: Int64, count: Int, preparing: Bool = false, deliver: (Data) async throws -> Void) async throws {
+        final class DeliveredCounter: @unchecked Sendable { var value = 0 }
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let activeTransport = transportBox.transport()
+            let delivered = DeliveredCounter()
+            do {
+                _ = try await resource.streamRange(offset: offset, count: count, credential: credential,
+                    transport: activeTransport, timeout: preparing ? 8 : 20,
+                    authenticationPath: preparing ? .preload : .playback) { chunk in
+                    delivered.value += chunk.count
+                    try await deliver(chunk)
+                }
+                if preparing { transportBox.recordFailure(nil) }
+                return
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                if case NetworkMediaError.http(401) = error {
+                    transportBox.recordFailure(.unauthorized)
+                    throw WebDAVPlaybackFailure.unauthorized
+                }
+                if let cooldown = error as? AuthenticationRequestBudget.Cooldown {
+                    let failure = WebDAVPlaybackFailure.coolingDown(
+                        seconds: max(1, Int(ceil(cooldown.until.timeIntervalSinceNow))))
+                    transportBox.recordFailure(failure)
+                    throw failure
+                }
+                guard !preparing, delivered.value == 0, attempt < retryDelaysNanoseconds.count,
+                      Self.isTransientReadError(error) else {
+                    throw error
+                }
+                transportBox.reset(replacing: activeTransport)
+                let delay = retryDelaysNanoseconds[attempt]
+                attempt += 1
+                if delay > 0 {
+                    try await Task.sleep(nanoseconds: delay)
+                }
+            }
+        }
+    }
+
+    static func isTransientReadError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .networkConnectionLost, .timedOut, .cannotConnectToHost,
+                 .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet, .badServerResponse:
+                return true
+            default:
+                return false
+            }
+        }
+        if case let NetworkMediaError.http(code) = error {
+            return code == 429 || code == 502 || code == 503 || code == 504
+        }
+        if case NetworkMediaPlaybackError.invalidRangeResponse = error {
+            return true
+        }
+        return false
     }
 }
 
@@ -108,10 +246,14 @@ struct WebDAVMediaByteReader: NetworkMediaByteReader {
 /// or a way to borrow credentials from another NAS/protocol/account.
 public struct WebDAVMediaResource: Sendable {
     public static let maximumReadBytes = 4 * 1024 * 1024
-    /// A window is delivered only once complete, so small first reads keep seeks and probing quick.
-    /// A range that keeps reading is sequential playback, where larger windows cost fewer round trips.
-    static let firstReadBytes = 1024 * 1024
-    static func nextReadBytes(after current: Int) -> Int { min(current * 2, maximumReadBytes) }
+    /// Windows stream chunk by chunk, and a small first window keeps seeks
+    /// and probing quick (a cancelled probe wastes little). A range that
+    /// keeps reading is sequential playback, where larger windows cost
+    /// fewer round trips: 256 KiB -> 1 MiB -> 2 MiB -> 4 MiB.
+    static let firstReadBytes = 256 * 1024
+    static func nextReadBytes(after current: Int) -> Int {
+        current < 1024 * 1024 ? 1024 * 1024 : min(current * 2, maximumReadBytes)
+    }
     public let libraryID: UUID
     public let path: DAVPath
     public let byteCount: Int64
@@ -157,13 +299,38 @@ public struct WebDAVMediaResource: Sendable {
         let anchor = transport == nil ? DAVCertificateAnchor(originURL) : transport?.certificateAnchor
         let operation = DAVRequestOperation(request: request, credential: credential,
             limit: count, status: 206, certificateAnchor: anchor,
-            exactBodyLength: count, transport: transport, validateResponse: { response in
+            exactBodyLength: count, transport: transport, authenticationPath: .playback, validateResponse: { response in
                 try validate(response, offset: offset, count: count)
             })
         do {
             let data = try await withTaskCancellationHandler(operation: { try await operation.run() }, onCancel: { operation.cancel() })
             try Task.checkCancellation()
             return data
+        } catch NetworkMediaError.http(412) { throw NetworkMediaPlaybackError.staleFile }
+    }
+
+    /// Streaming twin of `read`: each network chunk is handed to `onChunk`
+    /// as it arrives. The response is validated exactly as in `read`
+    /// (206, exact Content-Range, version, exact total length) before
+    /// success is reported. Returns the delivered byte count.
+    func streamRange(offset: Int64, count: Int, credential: WebDAVCredential?, transport: DAVPlaybackTransport?,
+                     timeout: TimeInterval = 20, authenticationPath: AuthenticationRequestBudget.Path = .playback,
+                     onChunk: (Data) async throws -> Void) async throws -> Int {
+        try Task.checkCancellation()
+        var request = try request(offset: offset, count: count)
+        request.timeoutInterval = timeout
+        let anchor = transport == nil ? DAVCertificateAnchor(originURL) : transport?.certificateAnchor
+        let operation = DAVRequestOperation(request: request, credential: credential,
+            limit: count, status: 206, certificateAnchor: anchor,
+            exactBodyLength: count, transport: transport, authenticationPath: authenticationPath, validateResponse: { response in
+                try validate(response, offset: offset, count: count)
+            })
+        do {
+            let delivered = try await withTaskCancellationHandler(
+                operation: { try await operation.runStreaming(onChunk: onChunk) },
+                onCancel: { operation.cancel() })
+            try Task.checkCancellation()
+            return delivered
         } catch NetworkMediaError.http(412) { throw NetworkMediaPlaybackError.staleFile }
     }
 

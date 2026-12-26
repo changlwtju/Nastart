@@ -15,19 +15,100 @@ import UniformTypeIdentifiers
 import MobileVLCKit
 #endif
 
+@MainActor
+final class LaunchpadGroupPreferences: ObservableObject {
+    static let shared = LaunchpadGroupPreferences()
+    private let defaults: UserDefaults
+
+    @Published var showCardSubtitle: Bool {
+        didSet { if showCardSubtitle != oldValue { defaults.set(showCardSubtitle, forKey: AppearancePreferenceKeys.showCardSubtitle) } }
+    }
+    @Published var groupFavoritesExpanded: Bool {
+        didSet { if groupFavoritesExpanded != oldValue { defaults.set(groupFavoritesExpanded, forKey: AppearancePreferenceKeys.groupFavoritesExpanded) } }
+    }
+    @Published var groupMediaExpanded: Bool {
+        didSet { if groupMediaExpanded != oldValue { defaults.set(groupMediaExpanded, forKey: AppearancePreferenceKeys.groupMediaExpanded) } }
+    }
+    @Published var groupDownloadsExpanded: Bool {
+        didSet { if groupDownloadsExpanded != oldValue { defaults.set(groupDownloadsExpanded, forKey: AppearancePreferenceKeys.groupDownloadsExpanded) } }
+    }
+    @Published var groupNetworkExpanded: Bool {
+        didSet { if groupNetworkExpanded != oldValue { defaults.set(groupNetworkExpanded, forKey: AppearancePreferenceKeys.groupNetworkExpanded) } }
+    }
+    @Published var groupToolsExpanded: Bool {
+        didSet { if groupToolsExpanded != oldValue { defaults.set(groupToolsExpanded, forKey: AppearancePreferenceKeys.groupToolsExpanded) } }
+    }
+    @Published var groupOrderRaw: String {
+        didSet { if groupOrderRaw != oldValue { defaults.set(groupOrderRaw, forKey: AppearancePreferenceKeys.groupOrder) } }
+    }
+    @Published var groupDefaultVersion: Int {
+        didSet { if groupDefaultVersion != oldValue { defaults.set(groupDefaultVersion, forKey: AppearancePreferenceKeys.groupDefaultVersion) } }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.showCardSubtitle = defaults.object(forKey: AppearancePreferenceKeys.showCardSubtitle) as? Bool ?? false
+        self.groupFavoritesExpanded = defaults.object(forKey: AppearancePreferenceKeys.groupFavoritesExpanded) as? Bool ?? true
+        self.groupMediaExpanded = defaults.object(forKey: AppearancePreferenceKeys.groupMediaExpanded) as? Bool ?? true
+        self.groupDownloadsExpanded = defaults.object(forKey: AppearancePreferenceKeys.groupDownloadsExpanded) as? Bool ?? true
+        self.groupNetworkExpanded = defaults.object(forKey: AppearancePreferenceKeys.groupNetworkExpanded) as? Bool ?? true
+        self.groupToolsExpanded = defaults.object(forKey: AppearancePreferenceKeys.groupToolsExpanded) as? Bool ?? true
+        self.groupOrderRaw = defaults.string(forKey: AppearancePreferenceKeys.groupOrder) ?? ServiceCategory.defaultOrderStorageValue
+        self.groupDefaultVersion = defaults.object(forKey: AppearancePreferenceKeys.groupDefaultVersion) as? Int ?? 0
+    }
+
+    func reloadFromDefaults() {
+        let subtitle = defaults.object(forKey: AppearancePreferenceKeys.showCardSubtitle) as? Bool ?? false
+        if showCardSubtitle != subtitle { showCardSubtitle = subtitle }
+        let favorites = defaults.object(forKey: AppearancePreferenceKeys.groupFavoritesExpanded) as? Bool ?? true
+        if groupFavoritesExpanded != favorites { groupFavoritesExpanded = favorites }
+        let media = defaults.object(forKey: AppearancePreferenceKeys.groupMediaExpanded) as? Bool ?? true
+        if groupMediaExpanded != media { groupMediaExpanded = media }
+        let downloads = defaults.object(forKey: AppearancePreferenceKeys.groupDownloadsExpanded) as? Bool ?? true
+        if groupDownloadsExpanded != downloads { groupDownloadsExpanded = downloads }
+        let network = defaults.object(forKey: AppearancePreferenceKeys.groupNetworkExpanded) as? Bool ?? true
+        if groupNetworkExpanded != network { groupNetworkExpanded = network }
+        let tools = defaults.object(forKey: AppearancePreferenceKeys.groupToolsExpanded) as? Bool ?? true
+        if groupToolsExpanded != tools { groupToolsExpanded = tools }
+        let order = defaults.string(forKey: AppearancePreferenceKeys.groupOrder) ?? ServiceCategory.defaultOrderStorageValue
+        if groupOrderRaw != order { groupOrderRaw = order }
+        let version = defaults.object(forKey: AppearancePreferenceKeys.groupDefaultVersion) as? Int ?? 0
+        if groupDefaultVersion != version { groupDefaultVersion = version }
+    }
+}
+
 struct LaunchpadView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @EnvironmentObject private var entitlementStore: EntitlementStore
     @EnvironmentObject private var appearanceStore: AppearanceStore
-    @AppStorage(AppearancePreferenceKeys.showCardSubtitle) private var showCardSubtitle = false
-    @AppStorage(AppearancePreferenceKeys.groupFavoritesExpanded) private var groupFavoritesExpanded = true
-    @AppStorage(AppearancePreferenceKeys.groupMediaExpanded) private var groupMediaExpanded = true
-    @AppStorage(AppearancePreferenceKeys.groupDownloadsExpanded) private var groupDownloadsExpanded = true
-    @AppStorage(AppearancePreferenceKeys.groupNetworkExpanded) private var groupNetworkExpanded = true
-    @AppStorage(AppearancePreferenceKeys.groupToolsExpanded) private var groupToolsExpanded = true
-    @AppStorage(AppearancePreferenceKeys.groupOrder) private var groupOrderRaw = ServiceCategory.defaultOrderStorageValue
-    @AppStorage(AppearancePreferenceKeys.groupDefaultVersion) private var groupDefaultVersion = 0
+    @ObservedObject private var groupPrefs = LaunchpadGroupPreferences.shared
+    private var showCardSubtitle: Bool { groupPrefs.showCardSubtitle }
+    private var groupFavoritesExpanded: Bool {
+        get { groupPrefs.groupFavoritesExpanded }
+        nonmutating set { groupPrefs.groupFavoritesExpanded = newValue }
+    }
+    private var groupMediaExpanded: Bool {
+        get { groupPrefs.groupMediaExpanded }
+        nonmutating set { groupPrefs.groupMediaExpanded = newValue }
+    }
+    private var groupDownloadsExpanded: Bool {
+        get { groupPrefs.groupDownloadsExpanded }
+        nonmutating set { groupPrefs.groupDownloadsExpanded = newValue }
+    }
+    private var groupNetworkExpanded: Bool {
+        get { groupPrefs.groupNetworkExpanded }
+        nonmutating set { groupPrefs.groupNetworkExpanded = newValue }
+    }
+    private var groupToolsExpanded: Bool {
+        get { groupPrefs.groupToolsExpanded }
+        nonmutating set { groupPrefs.groupToolsExpanded = newValue }
+    }
+    private var groupOrderRaw: String { groupPrefs.groupOrderRaw }
+    private var groupDefaultVersion: Int {
+        get { groupPrefs.groupDefaultVersion }
+        nonmutating set { groupPrefs.groupDefaultVersion = newValue }
+    }
     @State private var showSearch = false
     @State private var showConnectionFlow = false
     @State private var showAgentPairing = false
@@ -44,7 +125,7 @@ struct LaunchpadView: View {
                     GeometryReader { viewport in
                         ScrollViewReader { proxy in
                             ScrollView {
-                                VStack(alignment: .leading, spacing: 12) {
+                                VStack(alignment: .leading, spacing: NastartPageRhythm.cardGap) {
                                     if !connectionStore.isConnected, dataStore.connectionRecoveryState != .idle {
                                         NASConnectionRecoveryView(state: dataStore.connectionRecoveryState,
                                             compact: true,
@@ -75,9 +156,8 @@ struct LaunchpadView: View {
                                     }
                                     launchpadContent(scroll: proxy, contentWidth: MediaInformationPageLayout.contentWidth(for: viewport.size.width))
                                 }
-                                .nastartPageContent()
-                                .padding(.top, connectionStore.isConnected ? AppTheme.inlineContentSpacing : 6)
-                                .padding(.bottom, 18)
+                                .nastartFeaturePageContent()
+                                .padding(.bottom, NastartPageRhythm.groupGap)
                             }
                             .background {
                                 if !connectionStore.isConnected { NastartThemeBackground() }
@@ -205,6 +285,7 @@ struct LaunchpadView: View {
                 LaunchpadSearchView(services: launchpadServices)
             }
             .onAppear {
+                groupPrefs.reloadFromDefaults()
                 applyGroupDefaultMigrationIfNeeded()
             }
             .task {
@@ -247,24 +328,10 @@ struct LaunchpadView: View {
 
     @ViewBuilder
     private func launchpadContent(scroll: ScrollViewProxy, contentWidth: CGFloat) -> some View {
-        switch selectedTheme {
-        case .cleanGrid:
-            ProductLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices,
-                             categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState,
-                             nasStatus: nasStatus, groupDefaultExpanded: isGroupExpandedByDefault)
-                .id(themedGroupIdentity)
-        case .commandCenter:
-            CommandCenterLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices,
-                                   categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState,
-                                   nasStatus: nasStatus, groupDefaultExpanded: isGroupExpandedByDefault, contentWidth: contentWidth) { category in
-                scroll.scrollTo(category)
-            }
-        case .glassDeck:
-            GlassDeckLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices,
-                               categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState,
-                               nasStatus: nasStatus, groupDefaultExpanded: isGroupExpandedByDefault)
-                .id(themedGroupIdentity)
-        }
+        ProductLaunchpad(device: dataStore.device, services: launchpadServices, hiddenServices: hiddenLaunchpadServices,
+                         categories: orderedCategories, options: displayOptions, isConnected: liveNASConnectionState,
+                         nasStatus: nasStatus, groupDefaultExpanded: isGroupExpandedByDefault)
+            .id(themedGroupIdentity)
     }
 
     private var themedGroupIdentity: String {
@@ -913,28 +980,6 @@ struct BuiltInMediaPlayerView: View {
                         }
                     )
                     .ignoresSafeArea(edges: .bottom)
-
-                    if request.qualityOptions.count > 1 {
-                        VStack {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    systemQualityPanelPresented = true
-                                } label: {
-                                    Image(systemName: "4k.tv")
-                                        .font(.title3.weight(.semibold))
-                                        .frame(width: 44, height: 44)
-                                        .background(.black.opacity(0.48), in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.white)
-                                .accessibilityLabel(Text("player.quality"))
-                            }
-                            Spacer()
-                        }
-                        .padding(.top, 22)
-                        .padding(.trailing, 18)
-                    }
                 }
 
                 if let errorMessage = session.errorMessage {
@@ -4261,12 +4306,54 @@ final class PlaybackDownloadStatus: ObservableObject {
 
     func follow<Session: PlaybackUIEngineSession>(_ session: Session, request: MediaPlaybackRequest) async {
         var sampler = PlaybackDownloadRateSampler()
-        text = PlaybackDownloadRateSampler.text(bytesPerSecond: nil)
+        var hasObservedActivePlayback = session.hasStartedPlayback && !session.isBuffering
+        let preparingText = NSLocalizedString("player.status.preparing_transcode", comment: "")
+        let bufferedText = NSLocalizedString("player.status.buffered", comment: "")
+        let mode: String?
+        if let bitrate = request.streamBitrateCeiling {
+            let value = (Double(bitrate) / 1_000_000).formatted(.number.precision(.fractionLength(0...2)))
+            mode = String(format: NSLocalizedString("player.status.mode.transcode_bitrate", comment: ""), value)
+        } else if request.source == .jellyfin, !request.url.isFileURL, !request.isServerTranscodeStream {
+            mode = NSLocalizedString("player.status.mode.direct", comment: "")
+        } else if request.source == .jellyfin, request.isServerTranscodeStream {
+            mode = NSLocalizedString("player.status.mode.transcode", comment: "")
+        } else {
+            mode = nil
+        }
+        func withMode(_ status: String) -> String {
+            mode.map { "\($0) · \(status)" } ?? status
+        }
+        text = withMode(PlaybackDownloadRateSampler.displayText(
+            bytesPerSecond: nil,
+            isPreparingTranscodeStream: PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+                isServerTranscodeStream: request.isServerTranscodeStream,
+                hasStartedPlayback: session.hasStartedPlayback,
+                isBuffering: session.isBuffering,
+                hasObservedActivePlayback: hasObservedActivePlayback,
+                hasPendingSeek: session.hasPendingSeek
+            ),
+            preparingText: preparingText
+        ))
         while !Task.isCancelled {
+            if session.hasStartedPlayback && !session.isBuffering {
+                hasObservedActivePlayback = true
+            }
             let sample = PlaybackDownloadMeter.shared.sample(traceID: request.playbackTraceID)
                 ?? session.downloadByteSample
-            text = PlaybackDownloadRateSampler.text(bytesPerSecond:
-                sampler.update(sample, now: ProcessInfo.processInfo.systemUptime))
+            let rate = sampler.update(sample, now: ProcessInfo.processInfo.systemUptime)
+            text = withMode(PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: rate,
+                isPreparingTranscodeStream: PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+                    isServerTranscodeStream: request.isServerTranscodeStream,
+                    hasStartedPlayback: session.hasStartedPlayback,
+                    isBuffering: session.isBuffering,
+                    hasObservedActivePlayback: hasObservedActivePlayback,
+                    hasPendingSeek: session.hasPendingSeek
+                ),
+                preparingText: preparingText,
+                isBufferedIdle: session.hasStartedPlayback && !session.isBuffering && session.isPlaying,
+                bufferedText: bufferedText
+            ))
             do { try await Task.sleep(nanoseconds: 1_000_000_000) }
             catch { break }
         }
@@ -4372,11 +4459,18 @@ private struct PlaybackSeekBar<Session: PlaybackUIEngineSession>: View {
     let playbackTraceID: String?
     let commit: (Double) -> Void
     let editingChanged: (Bool) -> Void
+    let coordinateSpace: Namespace.ID
+    let trackFrameChanged: (CGRect) -> Void
     @State private var position = 0.0
     @State private var editing = false
+    @GestureState private var trackingTouch = false
+
+    private var hasDuration: Bool { session.durationSeconds.isFinite && session.durationSeconds > 0 }
+    private var canCommit: Bool { canSeek && hasDuration }
+    private var durationText: String { hasDuration ? session.durationText : "—" }
 
     private var timeText: String {
-        guard editing, session.durationSeconds.isFinite, session.durationSeconds > 0 else {
+        guard editing, hasDuration else {
             return session.currentTimeText
         }
         let seconds = Int((session.durationSeconds * position).rounded(.down))
@@ -4387,45 +4481,57 @@ private struct PlaybackSeekBar<Session: PlaybackUIEngineSession>: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            PlaybackTimelineClock(timeText: timeText, durationText: session.durationText)
+            PlaybackTimelineClock(timeText: timeText, durationText: durationText)
             GeometryReader { proxy in
+                let track = proxy.frame(in: .global)
                 let width = proxy.size.width
-                let thumb = CGFloat(position) * max(0, width - 16) + 8
+                let progress = CGFloat(position) * width
+                let direction: CGFloat = layoutDirection == .rightToLeft ? -1 : 1
                 ZStack(alignment: .leading) {
                     Capsule().fill(.secondary.opacity(0.4)).frame(height: 4)
-                    Capsule().fill(AppTheme.accent).frame(width: thumb, height: 4)
+                    Capsule().fill(AppTheme.accent).frame(width: progress, height: 4)
                     Circle().fill(AppTheme.accent).frame(width: 16, height: 16)
-                        .padding(.leading, max(0, thumb - 8))
+                        .offset(x: (progress - 8) * direction)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
+                    .updating($trackingTouch) { _, isTracking, _ in isTracking = true }
                     .onChanged { value in
-                        guard canSeek, width > 0 else { return }
-                        position = normalizedPosition(at: value.location.x, width: width)
+                        guard canCommit, let fraction = normalizedPosition(at: value.location.x, width: width) else { return }
+                        position = fraction
                         if !editing {
                             editing = true
-                            recordEditingBoundary(active: true)
+                            recordEditingBoundary(active: true, x: value.location.x, track: track)
                             editingChanged(true)
                         }
                     }
                     .onEnded { value in
-                        guard editing else { return }
-                        if width > 0 { position = normalizedPosition(at: value.location.x, width: width) }
+                        let wasEditing = editing
                         editing = false
-                        recordEditingBoundary(active: false)
-                        if canSeek { commit(position) } else { followClock(session.position) }
-                        editingChanged(false)
+                        if canCommit, let fraction = normalizedPosition(at: value.location.x, width: width) {
+                            // Touch-up is sufficient for a stationary tap as well as a drag.
+                            position = fraction
+                            recordEditingBoundary(active: false, x: value.location.x, track: track,
+                                input: hypot(value.translation.width, value.translation.height) > 4 ? "drag" : "tap")
+                            commit(fraction)
+                            editingChanged(false)
+                        } else if wasEditing {
+                            followClock(session.position)
+                            editingChanged(false)
+                        }
                     })
             }
-            .disabled(!canSeek)
             .frame(height: 44)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(coordinateSpace)) } action: { frame in
+                if !frame.isEmpty { trackFrameChanged(frame) }
+            }
             .accessibilityElement()
             .accessibilityLabel(Text("player.timeline"))
             .accessibilityValue(Text(timeText))
             .accessibilityIdentifier("playback.timeline.seek")
             .accessibilityAdjustableAction { direction in
-                guard canSeek, session.durationSeconds.isFinite, session.durationSeconds > 0 else { return }
+                guard canCommit else { return }
                 let step = 15 / session.durationSeconds
                 switch direction {
                 case .increment: commit(min(1, position + step))
@@ -4433,23 +4539,36 @@ private struct PlaybackSeekBar<Session: PlaybackUIEngineSession>: View {
                 @unknown default: break
                 }
             }
-            Text(session.durationText)
+            .disabled(!canCommit)
+            Text(durationText)
+                .accessibilityLabel(Text(verbatim: durationText))
+                .accessibilityIdentifier("playback.timeline.duration")
         }
         .font(.caption.monospacedDigit())
-        .onAppear { followClock(session.position) }
-        .onChange(of: session.position) { followClock($0) }
-        .onChange(of: canSeek) { enabled in
-            guard !enabled, editing else { return }
-            editing = false
+        .onAppear {
             followClock(session.position)
-            editingChanged(false)
+            recordAvailability()
+        }
+        .onDisappear { recordAvailability(visible: false) }
+        .onChange(of: session.position) { followClock($0) }
+        .onChange(of: trackingTouch) { tracking in
+            if !tracking { endCancelledEdit() }
+        }
+        .onChange(of: canCommit) { enabled in
+            recordAvailability()
+            if !enabled { endCancelledEdit() }
         }
     }
 
-    private func normalizedPosition(at x: CGFloat, width: CGFloat) -> Double {
-        let fraction = width > 16 ? (x - 8) / (width - 16) : x / width
-        let physical = min(1, max(0, Double(fraction)))
-        return layoutDirection == .rightToLeft ? 1 - physical : physical
+    private func endCancelledEdit() {
+        guard editing else { return }
+        editing = false
+        followClock(session.position)
+        editingChanged(false)
+    }
+
+    private func normalizedPosition(at x: CGFloat, width: CGFloat) -> Double? {
+        VideoPlayerGesturePolicy.timelineFraction(at: x, width: width, rightToLeft: layoutDirection == .rightToLeft)
     }
 
     private func followClock(_ value: Double) {
@@ -4457,17 +4576,30 @@ private struct PlaybackSeekBar<Session: PlaybackUIEngineSession>: View {
         position = min(max(value, 0), 1)
     }
 
-    private func recordEditingBoundary(active: Bool) {
-#if DEBUG
+    private func recordAvailability(visible: Bool = true) {
+        guard let playbackTraceID else { return }
+        DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.seek_control_available", details: [
+                "playbackTraceID": playbackTraceID, "canSeek": String(canCommit),
+                "durationSeconds": hasDuration ? String(session.durationSeconds) : "unknown",
+                "visible": String(visible), "uptimeSeconds": String(ProcessInfo.processInfo.systemUptime)
+            ], retainForPlayback: true)
+    }
+
+    private func recordEditingBoundary(active: Bool, x: CGFloat, track: CGRect, input: String = "touch") {
         // The App's slider callback is distinct from physical touch-up and
         // the engine's seek_started event. Never use it as presentation proof.
-        guard let playbackTraceID, position.isFinite,
-              session.durationSeconds.isFinite, session.durationSeconds > 0 else { return }
+        guard let playbackTraceID, position.isFinite, hasDuration else { return }
         DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
             messageKey: "diagnostics.media.seek_input_boundary", details: [
                 "playbackTraceID": playbackTraceID,
                 "phase": active ? "sliderEditingBegan" : "sliderEditingEndedBeforeCommit",
                 "normalizedPosition": String(position),
+                "input": input,
+                "trackX": String(Double(x)),
+                "trackWidth": String(Double(track.width)),
+                "trackGlobalX": String(Double(track.minX)),
+                "trackGlobalY": String(Double(track.minY)),
                 "durationSeconds": String(session.durationSeconds),
                 "seekTargetSeconds": String(session.durationSeconds * position),
                 "currentSeconds": String(session.currentTimeSeconds),
@@ -4475,8 +4607,7 @@ private struct PlaybackSeekBar<Session: PlaybackUIEngineSession>: View {
                 "canSeek": String(canSeek),
                 "uptimeSeconds": String(ProcessInfo.processInfo.systemUptime),
                 "evidence": "appSliderCallbackNotPhysicalTouchOrPresentation"
-            ])
-#endif
+            ], retainForPlayback: !active)
     }
 }
 
@@ -4511,10 +4642,13 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     private var downloadStatus: PlaybackDownloadStatus { externalDownloadStatus ?? localDownloadStatus }
     @State private var controlsLocked = false
     @State private var controlsRevision = 0
+    @State private var controlsAutoHideDelayNanoseconds: UInt64 = 4_500_000_000
     @State private var gestureStartPosition: Double?
     @State private var gestureTargetPosition: Double?
     @State private var panMode: VideoPanMode?
     @State private var dragRejected = false
+    @Namespace private var playerGestureSpace
+    @State private var lastTimelineFrame: CGRect = .null
     @State private var topControlsHeight: CGFloat = 88
     @State private var bottomControlsHeight: CGFloat = 128
     @State private var brightnessGestureStart: Double?
@@ -4556,6 +4690,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     @State private var showsLocalSubtitlePicker = false
     @State private var localSubtitleImport: Task<Void, Never>?
     @State private var localSubtitleError: LocalizedStringKey?
+    @State private var qualitySwitchBannerText: String?
+    @State private var qualitySwitchBannerTask: Task<Void, Never>?
 
     init(
         request: MediaPlaybackRequest,
@@ -4650,6 +4786,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     .accessibilityHidden(true)
 
                 Color.clear
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .gesture(
                         SpatialTapGesture(count: 2)
@@ -4664,13 +4801,14 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                             )
                     )
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 18)
+                        DragGesture(minimumDistance: 18, coordinateSpace: .named(playerGestureSpace))
                             .onChanged { value in
                                 updatePlayerGesture(value, playerSize: proxy.size)
                             }
                             .onEnded { _ in
                                 finishPlayerGesture()
-                            }
+                            },
+                        including: activePanel == nil ? .all : .none
                     )
                     .allowsHitTesting(!controlsLocked)
                     .accessibilityRepresentation {
@@ -4712,6 +4850,29 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
                 if hudVisible, let activeHUD {
                     gestureHUDView(activeHUD)
+                }
+
+                if let bannerText = qualitySwitchBannerText {
+                    HStack(spacing: 8) {
+                        if sourceTrackChangeInProgress {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                        }
+                        Text(bannerText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.76), in: Capsule())
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("playback.quality.banner")
+                    .transition(.opacity)
                 }
 
                 if controlsLocked {
@@ -4843,7 +5004,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.bottom, accessoryBottomInset(isLandscape: landscapeLayout, height: proxy.size.height))
+                    .padding(.bottom, panelBottomInset(panel: activePanel, isLandscape: landscapeLayout, height: proxy.size.height))
                     .padding(.top, 8)
                     // Keep the episode panel's hit area in place during an
                     // explicit close/reopen instead of sliding it over controls.
@@ -4852,6 +5013,10 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
 
             }
 
+            .coordinateSpace(name: playerGestureSpace)
+            .onChange(of: proxy.size) { _ in
+                if !controlsVisible { lastTimelineFrame = .null }
+            }
         }
         .statusBarHidden(true)
         .overlay {
@@ -4901,6 +5066,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         .onDisappear {
             localSubtitleImport?.cancel()
             localSubtitleImport = nil
+            qualitySwitchBannerTask?.cancel()
+            qualitySwitchBannerTask = nil
             PlaybackSleepTimer.shared.clearPauseHandler(owner: sleepTimerOwner)
             session.stop()
         }
@@ -4918,7 +5085,12 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         }
         .onChange(of: sourceTrackChangeInProgress) { inProgress in
             creditsAutoSkip.resetSample()
+            controlsRevision += 1
             guard !inProgress else { return }
+            if qualitySwitchBannerText != nil {
+                let title = currentQualityOption?.title ?? currentQualityBadgeText
+                showQualitySwitchBanner("已切换到 \(title) · \(currentPlaybackModeLabel)", autoDismissSeconds: 2.2)
+            }
             let state = session.runtimeState(orientationMode: orientationMode)
             subtitleOverlayModel.setDelay(subtitleDelaySeconds)
             session.setSubtitleDelay(subtitleDelaySeconds)
@@ -4962,6 +5134,11 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             creditsAutoSkip.resetSample()
             controlsRevision += 1
         }
+        .onChange(of: session.isBuffering) { buffering in
+            if !buffering, controlsVisible {
+                controlsRevision += 1
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIScene.willDeactivateNotification)) { notification in
             guard markerStore.autoSkipCredits, let scene = playbackScene(), notification.object as? UIScene === scene else { return }
             creditsAutoSkip.resetSample()
@@ -4991,9 +5168,10 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             }
         }
         .task(id: controlsRevision) {
-            guard controlsVisible, session.isPlaying, activePanel == nil, !episodeChangeInProgress else { return }
-            try? await Task.sleep(nanoseconds: 4_500_000_000)
-            guard !Task.isCancelled, session.isPlaying, activePanel == nil, !episodeChangeInProgress else { return }
+            guard controlsVisible, session.isPlaying, !session.isBuffering, !editingPlaybackTimeline, activePanel == nil, !episodeChangeInProgress, !sourceTrackChangeInProgress else { return }
+            let delay = controlsAutoHideDelayNanoseconds
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled, session.isPlaying, !session.isBuffering, !editingPlaybackTimeline, activePanel == nil, !episodeChangeInProgress, !sourceTrackChangeInProgress else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 controlsVisible = false
             }
@@ -5107,49 +5285,40 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 commit: commitSeek, editingChanged: { editing in
                     editingPlaybackTimeline = editing
                     creditsAutoSkip.resetSample()
-                    revealControls()
-                })
+                    revealControls(keepVisibleLonger: true)
+                }, coordinateSpace: playerGestureSpace, trackFrameChanged: { lastTimelineFrame = $0 })
+                .allowsHitTesting(activePanel == nil)
 
-            if let fileControls {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: AppTheme.controlSpacing) {
-                        HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
-                        Spacer(minLength: 8)
-                        FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
-                    }
-                    VStack(spacing: 6) {
-                        HStack(spacing: AppTheme.controlSpacing) {
-                            Spacer(minLength: 0)
-                            FolderTransportRow(controls: fileControls, didInteract: revealControls) { playPauseButton }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AppTheme.controlSpacing) {
+                    HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    if let fileControls {
+                        FolderTransportRow(controls: fileControls, didInteract: revealControls, layout: .inline) {
+                            seekAndPlayButtons
                         }
-                        HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
+                    } else {
+                        seekAndPlayButtons
                     }
                 }
-                .font(.system(size: 20, weight: .regular))
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: AppTheme.controlSpacing) {
-                        HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
-                        Spacer(minLength: 8)
-                        HStack(spacing: AppTheme.controlSpacing) {
-                            seekStepButton(forward: false)
-                            playPauseButton
-                            seekStepButton(forward: true)
+                VStack(spacing: 6) {
+                    if let fileControls {
+                        ViewThatFits(in: .horizontal) {
+                            FolderTransportRow(controls: fileControls, didInteract: revealControls, layout: .inline) {
+                                seekAndPlayButtons
+                            }
+                            FolderTransportRow(controls: fileControls, didInteract: revealControls, layout: .stacked) {
+                                seekAndPlayButtons
+                            }
                         }
+                    } else {
+                        seekAndPlayButtons
                     }
-                    VStack(spacing: 6) {
-                        HStack(spacing: AppTheme.controlSpacing) {
-                            Spacer(minLength: 0)
-                            seekStepButton(forward: false)
-                            playPauseButton
-                            seekStepButton(forward: true)
-                            Spacer(minLength: 0)
-                        }
-                        HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
-                    }
+                    HStack(spacing: AppTheme.controlSpacing) { playbackUtilityButtons(isLandscape: isLandscape) }
                 }
-                .font(.system(size: 20, weight: .regular))
             }
+            .font(.system(size: 20, weight: .regular))
         }
         .foregroundStyle(.white)
         .padding(.horizontal, isLandscape ? 28 : 18)
@@ -5163,6 +5332,15 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             )
             .ignoresSafeArea(edges: .bottom)
         )
+    }
+
+    private var seekAndPlayButtons: some View {
+        HStack(spacing: AppTheme.controlSpacing) {
+            seekStepButton(forward: false)
+            playPauseButton
+            seekStepButton(forward: true)
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var playPauseButton: some View {
@@ -5187,8 +5365,13 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         ) {
             if usesEpisodeNavigation { episode?() }
             else { jump(by: forward ? PlaybackControlDesign.seekStep : -PlaybackControlDesign.seekStep) }
-            revealControls()
+            revealControls(keepVisibleLonger: !usesEpisodeNavigation)
         }
+        .accessibilityIdentifier(
+            usesEpisodeNavigation
+                ? (forward ? "playback.episode.next" : "playback.episode.previous")
+                : (forward ? "playback.seek.forward15" : "playback.seek.backward15")
+        )
         .disabled(usesEpisodeNavigation && episode == nil)
         .opacity(usesEpisodeNavigation && episode == nil ? 0.35 : 1)
     }
@@ -5219,18 +5402,6 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         .accessibilityIdentifier("playback.subtitleMenu")
         .accessibilityFocused($accessoryFocus, equals: .subtitles)
 
-        if qualityChange != nil, !request.qualityOptions.isEmpty {
-            Button {
-                presentPanel(.quality)
-            } label: {
-                Image(systemName: "4k.tv")
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("player.quality"))
-            .accessibilityIdentifier("playback.qualityMenu")
-            .accessibilityFocused($accessoryFocus, equals: .quality)
-        }
 
         if !availableChapters.isEmpty {
             Button {
@@ -5310,51 +5481,73 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         return min(preferred, height / 3)
     }
 
+    private func panelBottomInset(panel: VLCPlayerPanel, isLandscape: Bool, height: CGFloat) -> CGFloat {
+        if panel == .subtitles, controlsVisible && !controlsLocked {
+            return bottomControlsHeight + 8
+        }
+        return accessoryBottomInset(isLandscape: isLandscape, height: height)
+    }
+
     private func playerPanel(
         _ panel: VLCPlayerPanel,
         isLandscape: Bool,
         availableHeight: CGFloat
     ) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: panelSystemImage(panel))
-                    .foregroundStyle(.secondary)
-                Text(panelTitle(panel))
-                    .font(.subheadline.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button {
-                    dismissPanel()
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 44, height: 44)
+        let compactSubtitles = panel == .subtitles && isLandscape && availableHeight <= 440
+        return VStack(spacing: 0) {
+            if compactSubtitles {
+                HStack(spacing: 0) {
+                    subtitlePanelTabBar(compact: true)
+                    if localSubtitleMediaKey != nil { compactLocalSubtitleMenu }
+                    panelCloseButton
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("action.close"))
-                .accessibilityIdentifier("playback.accessory.close")
+                .padding(.trailing, 8)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: panelSystemImage(panel))
+                        .foregroundStyle(.secondary)
+                    Text(panelTitle(panel))
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    panelCloseButton
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 8)
+                .frame(minHeight: 48)
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 8)
-            .frame(minHeight: 48)
 
             Divider()
 
-            panelContent(panel)
+            panelContent(panel, compactSubtitles: compactSubtitles)
         }
         .foregroundStyle(.primary)
         .frame(maxWidth: isLandscape ? 360 : 420)
-        .frame(maxHeight: min(accessoryTextSize.isAccessibilitySize ? 420 : (isLandscape ? 288 : 366),
-                              max(0, availableHeight - accessoryBottomInset(isLandscape: isLandscape, height: availableHeight) - 8)))
+        .frame(maxHeight: min(accessoryTextSize.isAccessibilitySize ? 420 : (isLandscape ? 320 : 366),
+                              max(0, availableHeight - panelBottomInset(panel: panel, isLandscape: isLandscape, height: availableHeight) - 8)))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(.white.opacity(0.14), lineWidth: 1)
         }
+        .contentShape(Rectangle())
         .environment(\.colorScheme, .dark)
     }
 
+    private var panelCloseButton: some View {
+        Button {
+            dismissPanel()
+        } label: {
+            Image(systemName: "xmark")
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("action.close"))
+        .accessibilityIdentifier("playback.accessory.close")
+    }
+
     @ViewBuilder
-    private func panelContent(_ panel: VLCPlayerPanel) -> some View {
+    private func panelContent(_ panel: VLCPlayerPanel, compactSubtitles: Bool) -> some View {
         switch panel {
         case .settings:
             settingsPanel
@@ -5392,11 +5585,13 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             }
         case .subtitles:
             VStack(spacing: 0) {
-                subtitlePanelTabBar
-                Divider()
+                if !compactSubtitles {
+                    subtitlePanelTabBar(compact: false)
+                    Divider()
+                }
                 if subtitlePanelTab == .tracks {
                     ScrollView {
-                        localSubtitleRows
+                        if !compactSubtitles { localSubtitleRows }
                         if let sourceTrackChange {
                             trackRows(
                                 tracks: [VLCPlayerTrackOption(
@@ -5405,7 +5600,8 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                                 )] + request.sourceSubtitleTracks.map {
                                     VLCPlayerTrackOption(id: Int32(clamping: $0.id), name: $0.name)
                                 },
-                                selectedID: importedSubtitleURL == nil ? Int32(clamping: selectedSourceSubtitleTrackID ?? -1) : nil
+                                selectedID: importedSubtitleURL == nil ? Int32(clamping: selectedSourceSubtitleTrackID ?? -1) : nil,
+                                accessibilityID: { $0.id == -1 ? "playback.subtitles.off" : "playback.subtitles.track.\($0.id)" }
                             ) { id in
                                 guard acceptsTrackAndSeek() else { return }
                                 let sourceID = id < 0 ? nil : Int(id)
@@ -5415,14 +5611,14 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                                 if importedSubtitleURL != nil, sourceID == nil {
                                     selectedSourceSubtitleTrackID = nil
                                     _ = session.selectExternalSubtitle(nil)
-                                    revealControls()
+                                    dismissPanel()
                                     return
                                 }
                                 if importedSubtitleURL == nil, sourceTrack?.externalURL == nil,
                                    sourceID == selectedSourceSubtitleTrackID,
                                    sourceID == request.selectedSourceSubtitleTrackID,
                                    sourceID != nil || request.greenfieldSubtitlesDisabled {
-                                    revealControls()
+                                    dismissPanel()
                                     return
                                 }
                                 selectedSourceSubtitleTrackID = sourceID
@@ -5443,7 +5639,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                                         runtimeStateForSourceChange()
                                     )
                                 }
-                                revealControls()
+                                dismissPanel()
                             }
                         } else {
                             let tracks = session.subtitleTracks.map { VLCPlayerTrackOption(id: $0.id, name: $0.name) }
@@ -5451,21 +5647,24 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                             trackRows(
                                 tracks: needsOff ? [VLCPlayerTrackOption(id: -1,
                                     name: NSLocalizedString("player.subtitles.off", comment: ""))] + tracks : tracks,
-                                selectedID: importedSubtitleURL == nil ? session.selectedSubtitleTrackID : nil
+                                selectedID: importedSubtitleURL == nil ? session.selectedSubtitleTrackID : nil,
+                                accessibilityID: { $0.id == -1 ? "playback.subtitles.off" : "playback.subtitles.track.\($0.id)" }
                             ) { id in
                                 guard acceptsTrackAndSeek() else { return }
                                 if importedSubtitleURL != nil, id == -1 {
                                     _ = session.selectExternalSubtitle(nil)
-                                    revealControls()
+                                    dismissPanel()
                                     return
                                 }
                                 guard let track = session.subtitleTracks.first(where: { $0.id == id }) else { return }
                                 session.selectSubtitle(track)
                                 session.setSubtitleDelay(subtitleDelaySeconds)
-                                revealControls()
+                                dismissPanel()
                             }
                         }
                     }
+                    .accessibilityIdentifier("playback.subtitles.trackList")
+                    .padding(.bottom, compactSubtitles ? 0 : 12)
                 } else {
                     ScrollView { subtitleTuningSection }
                         .accessibilityIdentifier("playback.subtitles.tuningList")
@@ -5526,24 +5725,9 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         if localSubtitleMediaKey != nil {
             VStack(alignment: .leading, spacing: 12) {
                 if let localSubtitle {
-                    Button {
-                        selectLocalSubtitle(localSubtitle)
-                    } label: {
-                        Label(localSubtitle.name, systemImage: importedSubtitleURL == localSubtitle.url
-                              ? "checkmark.circle.fill" : "doc.text")
-                            .lineLimit(2)
-                    }
-                    .accessibilityIdentifier("playback.subtitles.localFile")
-                    .accessibilityAddTraits(importedSubtitleURL == localSubtitle.url ? .isSelected : [])
+                    localSubtitleSelectionButton(localSubtitle)
                 }
-                Button {
-                    localSubtitleError = nil
-                    showsLocalSubtitlePicker = true
-                    revealControls()
-                } label: {
-                    Label("player.subtitles.import", systemImage: "folder")
-                }
-                .accessibilityIdentifier("playback.subtitles.import")
+                localSubtitlePickerButton
                 if !allowsLocalSubtitlePresentation {
                     Text("player.subtitles.import_burn_in").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -5554,12 +5738,60 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 if localSubtitleImport != nil { ProgressView() }
             }
             .buttonStyle(.plain)
-            .disabled(!allowsLocalSubtitlePresentation || !session.hasStartedPlayback || localSubtitleImport != nil
-                || sourceTrackChangeInProgress || episodeChangeInProgress)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             Divider()
         }
+    }
+
+    private var compactLocalSubtitleMenu: some View {
+        Menu {
+            if let localSubtitle { localSubtitleSelectionButton(localSubtitle) }
+            localSubtitlePickerButton
+            if !allowsLocalSubtitlePresentation { Text("player.subtitles.import_burn_in") }
+            if let localSubtitleError { Text(localSubtitleError) }
+        } label: {
+            Group {
+                if localSubtitleImport != nil {
+                    ProgressView()
+                } else {
+                    Image(systemName: localSubtitleError == nil ? "folder" : "exclamationmark.circle")
+                }
+            }
+            .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(Text("player.subtitles.import"))
+        .accessibilityIdentifier("playback.subtitles.localMenu")
+    }
+
+    private var localSubtitleActionsDisabled: Bool {
+        !allowsLocalSubtitlePresentation || !session.hasStartedPlayback || localSubtitleImport != nil
+            || sourceTrackChangeInProgress || episodeChangeInProgress
+    }
+
+    private var localSubtitlePickerButton: some View {
+        Button {
+            localSubtitleError = nil
+            showsLocalSubtitlePicker = true
+            revealControls()
+        } label: {
+            Label("player.subtitles.import", systemImage: "folder")
+        }
+        .disabled(localSubtitleActionsDisabled)
+        .accessibilityIdentifier("playback.subtitles.import")
+    }
+
+    private func localSubtitleSelectionButton(_ subtitle: PlaybackLocalSubtitle) -> some View {
+        Button {
+            selectLocalSubtitle(subtitle)
+        } label: {
+            Label(subtitle.name, systemImage: importedSubtitleURL == subtitle.url ? "checkmark.circle.fill" : "doc.text")
+                .lineLimit(2)
+        }
+        .disabled(localSubtitleActionsDisabled)
+        .accessibilityIdentifier("playback.subtitles.localFile")
+        .accessibilityAddTraits(importedSubtitleURL == subtitle.url ? .isSelected : [])
     }
 
     private func selectLocalSubtitle(_ subtitle: PlaybackLocalSubtitle) {
@@ -5569,7 +5801,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         localSubtitleError = nil
         subtitleOverlayModel.setURL(subtitle.url)
         subtitleOverlayModel.update(time: session.currentTimeSeconds)
-        revealControls()
+        dismissPanel()
     }
 
     private func importLocalSubtitle(_ result: Result<URL, Error>) {
@@ -6058,11 +6290,61 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         }
     }
 
+    private var currentQualityOption: MediaPlaybackQualityOption? {
+        let activeID = request.selectedQualityID ?? "auto"
+        return request.qualityOptions.first { $0.id == activeID }
+            ?? request.qualityOptions.first { $0.id == "auto" }
+    }
+
+    private var currentQualityBadgeText: String {
+        guard let option = currentQualityOption else { return NSLocalizedString("player.quality.auto", comment: "") }
+        return option.title
+    }
+
+    private var currentPlaybackModeLabel: String {
+        if request.streamBitrateCeiling != nil || request.fileExtensionHint == "m3u8" {
+            return "转码"
+        }
+        return "直连"
+    }
+
+    private func showQualitySwitchBanner(_ text: String, autoDismissSeconds: Double? = nil) {
+        qualitySwitchBannerTask?.cancel()
+        qualitySwitchBannerTask = nil
+        withAnimation(.easeInOut(duration: 0.18)) {
+            qualitySwitchBannerText = text
+        }
+        guard let autoDismissSeconds else { return }
+        qualitySwitchBannerTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(autoDismissSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                qualitySwitchBannerText = nil
+            }
+        }
+    }
+
     private var qualityList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: currentPlaybackModeLabel == "转码" ? "arrow.triangle.2.circlepath" : "bolt.horizontal.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("当前：\(currentQualityBadgeText) · \(currentPlaybackModeLabel)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                Divider()
                 ForEach(request.qualityOptions) { option in
                     Button {
+                        let targetLabel = option.detail.map { "\(option.title) (\($0))" } ?? option.title
+                        if (request.selectedQualityID ?? "auto") != option.id {
+                            showQualitySwitchBanner("正在切换到 \(targetLabel)…", autoDismissSeconds: 8.0)
+                        }
                         qualityChange?(
                             option.id,
                             runtimeStateForSourceChange()
@@ -6070,10 +6352,10 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                         dismissPanel()
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: request.selectedQualityID == option.id
+                            Image(systemName: (request.selectedQualityID ?? "auto") == option.id
                                   ? "checkmark.circle.fill"
                                   : "circle")
-                                .foregroundStyle(request.selectedQualityID == option.id
+                                .foregroundStyle((request.selectedQualityID ?? "auto") == option.id
                                                  ? AppTheme.accent
                                                  : .secondary)
                             VStack(alignment: .leading, spacing: 2) {
@@ -6093,7 +6375,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("playback.qualityOption.\(option.id)")
-                    .accessibilityAddTraits(request.selectedQualityID == option.id ? .isSelected : [])
+                    .accessibilityAddTraits((request.selectedQualityID ?? "auto") == option.id ? .isSelected : [])
                     if option.id != request.qualityOptions.last?.id {
                         Divider().padding(.leading, 44)
                     }
@@ -6339,16 +6621,18 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     private func trackRows(
         tracks: [VLCPlayerTrackOption],
         selectedID: Int32?,
+        accessibilityID: ((VLCPlayerTrackOption) -> String)? = nil,
         select: @escaping (Int32) -> Void
     ) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(tracks, id: \.id) { track in
+                let isSelected = selectedID == track.id
                 Button {
                     select(track.id)
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: selectedID == track.id ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selectedID == track.id ? AppTheme.accent : .secondary)
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isSelected ? AppTheme.accent : .secondary)
                         Text(track.name)
                             .font(.subheadline)
                             .multilineTextAlignment(.leading)
@@ -6360,8 +6644,9 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("playback.track.\(track.id)")
-                .accessibilityValue(selectedID == track.id ? "已选择" : "未选择")
+                .accessibilityIdentifier(accessibilityID?(track) ?? "playback.track.\(track.id)")
+                .accessibilityValue(isSelected ? "已选择" : "未选择")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
 
                 if track.id != tracks.last?.id {
                     Divider().padding(.leading, 44)
@@ -6407,7 +6692,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         case tuning
     }
 
-    private var subtitlePanelTabBar: some View {
+    private func subtitlePanelTabBar(compact: Bool) -> some View {
         HStack(spacing: 6) {
             ForEach([(SubtitlePanelTab.tracks, "player.subtitles.tab.tracks"),
                      (SubtitlePanelTab.tuning, "player.subtitles.tab.tuning")], id: \.0.rawValue) { tab, titleKey in
@@ -6430,7 +6715,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.vertical, compact ? 2 : 6)
     }
 
     private var subtitleTuningSection: some View {
@@ -6685,7 +6970,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 controlsVisible = false
             }
         } else {
-            revealControls()
+            revealControls(keepVisibleLonger: true)
         }
 #if DEBUG
         (session as? GreenfieldPlaybackControls)?.event("controls_toggle", metrics: [
@@ -6808,15 +7093,15 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     }
 
     private func updatePlayerGesture(_ value: DragGesture.Value, playerSize: CGSize) {
-        guard activePanel == nil, session.errorMessage == nil else { return }
-        if dragRejected { return }
+        guard session.errorMessage == nil, !dragRejected else { return }
         if panMode == nil {
             guard VideoPlayerGesturePolicy.allowsDragStart(
                 location: value.startLocation,
                 playerSize: playerSize,
                 controlsVisible: controlsVisible,
                 topBarExclusion: topControlsHeight,
-                bottomBarExclusion: bottomControlsHeight
+                bottomBarExclusion: bottomControlsHeight,
+                panelOpen: activePanel != nil
             ) else {
                 dragRejected = true
                 return
@@ -6826,6 +7111,17 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
                 translation: value.translation,
                 playerWidth: playerSize.width
             ) else {
+                return
+            }
+            if mode == .volume, !VideoPlayerGesturePolicy.allowsVolumeDrag(at: value.startLocation, playerSize: playerSize) {
+                dragRejected = true
+                return
+            }
+            if mode == .seeking, !controlsVisible, lastTimelineFrame.contains(value.startLocation) {
+                // A drag on the last visible timeline must never turn into a relative seek.
+                dragRejected = true
+                recordSurfaceSeekInput(phase: "hiddenTimelineRevealed", target: nil)
+                revealControls(keepVisibleLonger: true)
                 return
             }
             panMode = mode
@@ -6845,6 +7141,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             }
         }
 
+        guard activePanel == nil else { return }
         switch panMode {
         case .seeking:
             updateSeekGesture(value, playerWidth: playerSize.width)
@@ -6985,6 +7282,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     private func updateSeekGesture(_ value: DragGesture.Value, playerWidth: CGFloat) {
         guard
             canSeek,
+            session.durationSeconds.isFinite,
             session.durationSeconds > 0,
             playerWidth > 0
         else {
@@ -7010,9 +7308,21 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
             gestureTargetPosition = nil
         }
         guard acceptsTrackAndSeek(), let targetPosition = gestureTargetPosition else { return }
+        recordSurfaceSeekInput(phase: "surfaceDragEndedBeforeCommit", target: targetPosition * session.durationSeconds)
         commitSeek(to: targetPosition)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         revealControls()
+    }
+
+    private func recordSurfaceSeekInput(phase: String, target: Double?) {
+        guard let traceID = request.playbackTraceID else { return }
+        DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.seek_input_boundary", details: [
+                "playbackTraceID": traceID, "phase": phase, "input": "surfaceDrag",
+                "durationSeconds": String(session.durationSeconds), "currentSeconds": String(session.currentTimeSeconds),
+                "seekTargetSeconds": target.map { String($0) } ?? "none", "canSeek": String(canSeek),
+                "uptimeSeconds": String(ProcessInfo.processInfo.systemUptime)
+            ], retainForPlayback: true)
     }
 
     private static func formatPlayerTime(_ seconds: Double) -> String {
@@ -7100,7 +7410,7 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
         if isVolume {
             let start = volumeGestureStart ?? volumeController.currentSystemVolume
             volumeGestureStart = start
-            let target = VideoPlayerGesturePolicy.clampedLevel(
+            let target = VideoPlayerGesturePolicy.volumeLevel(
                 startValue: start,
                 translationHeight: value.translation.height,
                 playerHeight: playerHeight
@@ -7123,6 +7433,11 @@ struct SharedBuiltInPlayerView<Session: PlaybackUIEngineSession, Surface: View>:
     }
 
     private func revealControls() {
+        revealControls(keepVisibleLonger: false)
+    }
+
+    private func revealControls(keepVisibleLonger: Bool) {
+        controlsAutoHideDelayNanoseconds = keepVisibleLonger ? 8_000_000_000 : 4_500_000_000
         withAnimation(.easeInOut(duration: 0.2)) {
             controlsVisible = true
         }
@@ -8097,7 +8412,7 @@ private final class JellyfinLibraryStore: ObservableObject {
         Task { await verifyLANPlaybackEndpoint() }
     }
 
-    private static func originURL(for url: URL) -> URL? {
+    nonisolated private static func originURL(for url: URL) -> URL? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
@@ -9055,7 +9370,9 @@ private final class JellyfinLibraryStore: ObservableObject {
         forcesExperimentalOriginalPlayback: Bool = false,
         prefersFastStartupDirectPlay: Bool = false,
         selectedQualityID: String? = nil,
-        usesGreenfieldPlayback: Bool = false
+        usesGreenfieldPlayback: Bool = false,
+        playbackTraceID: String? = nil,
+        entrySource: String? = nil
     ) async throws -> MediaPlaybackRequest? {
         let preferenceKey = playbackPreferenceKey(for: entry)
         let resumeEntry = usesGreenfieldPlayback && forcedStartTimeTicks == nil && forcedServerReason == nil
@@ -9086,7 +9403,8 @@ private final class JellyfinLibraryStore: ObservableObject {
                             forcedServerReason: forcedServerReason, forcesOriginalPlayback: forcesOriginalPlayback,
                             forcesExperimentalOriginalPlayback: forcesExperimentalOriginalPlayback,
                             prefersFastStartupDirectPlay: prefersFastStartupDirectPlay, selectedQualityID: selectedQualityID,
-                            usesGreenfieldPlayback: usesGreenfieldPlayback, requestedAt: requestedAt)
+                            usesGreenfieldPlayback: usesGreenfieldPlayback, requestedAt: requestedAt,
+                            playbackTraceID: attempt == 0 ? playbackTraceID : nil, entrySource: entrySource)
                         guard !Task.isCancelled else {
                             request?.playbackTracker?.releasePreparedResources()
                             throw CancellationError()
@@ -9502,12 +9820,27 @@ private final class JellyfinLibraryStore: ObservableObject {
         prefersFastStartupDirectPlay: Bool = false,
         selectedQualityID: String? = nil,
         usesGreenfieldPlayback: Bool = false,
-        requestedAt: Date
+        requestedAt: Date,
+        playbackTraceID providedTraceID: String? = nil,
+        entrySource: String? = nil
     ) async throws -> MediaPlaybackRequest? {
         guard let client, entry.isPlayable else { return nil }
         if let context = scopedPlaybackContext, !playbackContextIsCurrent(context) { throw CancellationError() }
         recordPlaybackRouteState(stage: "playbackPreparation")
-        let playbackTraceID = UUID().uuidString.prefix(8).description
+        let playbackTraceID = (providedTraceID?.isEmpty == false ? providedTraceID! : PlaybackColdStartTracer.makeTraceID())
+        if entry.kind != .audio {
+            let plannedTicks = max(forcedStartTimeTicks ?? entry.effectivePlaybackPositionTicks ?? 0, 0)
+            let plannedSeconds = Double(plannedTicks) / 10_000_000
+            PlaybackColdStartTracer.shared.recordPlayTap(
+                traceID: playbackTraceID,
+                entrySource: entrySource ?? forcedServerReason ?? "jellyfin.store",
+                isResume: plannedTicks > 0,
+                plannedStartSeconds: plannedSeconds,
+                container: Self.firstContainer(entry.container),
+                bitrate: entry.mediaBitrate,
+                networkType: PlaybackNetworkObserver.shared.snapshot().cacheKey
+            )
+        }
         record("diagnostics.jellyfin.resume_request_created", level: .info,
                details: resumeDiagnosticDetails(for: entry).merging([
                    "playbackTraceID": playbackTraceID,
@@ -9563,9 +9896,16 @@ private final class JellyfinLibraryStore: ObservableObject {
                 playbackTraceID: playbackTraceID) else {
                 throw JellyfinLibraryError.missingPlaybackURL
             }
+            let isoCacheKey = ISOIndexCacheKey(
+                sourceIdentity: "jellyfin|\(endpoint.host ?? "")|\(entry.id)|\(entry.mediaSourceID ?? "")|\(entry.mediaPath ?? "")",
+                fileSize: entry.mediaSize.map(Int64.init),
+                modifiedAt: nil
+            )
             let prepared = try await ISOPlaybackAdapter.prepare(
                 sourceURL: route.handoffURL,
-                allowsSelfSignedCertificates: route.allowsSelfSignedCertificates
+                allowsSelfSignedCertificates: route.allowsSelfSignedCertificates,
+                playbackTraceID: playbackTraceID,
+                cacheKey: isoCacheKey
             )
             return MediaPlaybackRequest(
                 requestedAt: requestedAt,
@@ -9625,9 +9965,20 @@ private final class JellyfinLibraryStore: ObservableObject {
         let routeAssessment = routeCapacityAssessment(
             routeKey: startupRouteKey, networkKey: startupNetwork.cacheKey)
         let knownCapacity = routeAssessment.capacity
+        let exploresCellularRoute = usesGreenfieldPlayback && startupNetwork.cacheKey == "cellular"
+            && !playbackRouteIsPrivate && forcedServerBitrate == nil && forcedServerReason == nil
+            && !forcesOriginalPlayback && !forcesExperimentalOriginalPlayback
         let originalVerdict = PlaybackRouteDecisionPolicy.originalVerdict(
-            sourceBitrate: entry.mediaBitrate, assessment: routeAssessment)
-        PlaybackRecentThroughputStore.shared.bindRoute(traceID: playbackTraceID, routeKey: startupRouteKey)
+            sourceBitrate: entry.mediaBitrate, assessment: routeAssessment,
+            exploresCellular: exploresCellularRoute)
+        let exploresOriginal = exploresCellularRoute
+            && (originalVerdict == .explore || originalVerdict == .unknownDemand)
+        PlaybackRecentThroughputStore.shared.bindRoute(traceID: playbackTraceID, routeKey: startupRouteKey,
+            awaitingOriginalValidation: exploresOriginal || forcedServerReason == "bitrateUpshift")
+        if exploresOriginal {
+            scheduleBitrateMeasurementIfNeeded(client: client, originalSourceBitrate: entry.mediaBitrate,
+                networkSnapshot: startupNetwork)
+        }
         record("diagnostics.jellyfin.playback_preparing", level: .info, details: [
             "stage": "routeCapacityEvidence", "playbackTraceID": playbackTraceID,
             "network": startupNetwork.cacheKey,
@@ -9725,11 +10076,15 @@ private final class JellyfinLibraryStore: ObservableObject {
         // policy ceiling. The legacy probe budget above no longer caps it.
         let renditionCeiling = PlaybackRouteDecisionPolicy.renditionCeiling(
             networkBitrateCap: startupNetwork.bitrateCap)
-        let assessedRendition: Int? = usesGreenfieldPlayback && !playbackRouteIsPrivate
+        let deliveryRendition: Int? = usesGreenfieldPlayback && !playbackRouteIsPrivate
             ? PlaybackRouteDecisionPolicy.startupBitrate(
                 capacity: knownCapacity, ceiling: renditionCeiling,
                 unknownCapacityBitrate: startupNetwork.fallbackBitrate)
             : nil
+        let assessedRendition = deliveryRendition.map { ceiling in
+            knownInsufficientOriginalBandwidth && ceiling >= 8_000_000
+                ? PlaybackTranscodeSupplyPolicy.reserveRendition(ceiling) : ceiling
+        }
 #if DEBUG
         // A one-process, explicitly launched test fixture can hold the initial
         // rendition constant while the media proxy changes delivery speed.
@@ -9963,6 +10318,12 @@ private final class JellyfinLibraryStore: ObservableObject {
                         "prepareMs": Self.elapsedMilliseconds(since: requestedAt)
                     ]
                 )
+                PlaybackColdStartTracer.shared.recordMediaURLReady(
+                    traceID: playbackTraceID,
+                    playbackInfoMs: nil,
+                    route: .direct,
+                    viaLocalProxy: PlaybackColdStartTracer.isLoopbackProxy(directURL)
+                )
             } else {
                 // A failed explicit original switch must leave the previous
                 // stream playing, not label a new server transcode as original.
@@ -10129,7 +10490,8 @@ private final class JellyfinLibraryStore: ObservableObject {
                         sourceTraceID: playbackTraceID,
                         startTimeTicks: Self.jellyfinTicks(for: resolved.positionSeconds),
                         runtimeState: runtimeState,
-                        usesGreenfieldPlayback: usesGreenfieldPlayback
+                        usesGreenfieldPlayback: usesGreenfieldPlayback,
+                        reducesOriginalWiFiDemand: prepared.playMethod == .directPlay
                     )
                 }
             let adaptiveUpgradeRequestLoader: ((Int?, MediaPlaybackRuntimeState?) async -> MediaPlaybackRequest?)? =
@@ -10223,7 +10585,10 @@ private final class JellyfinLibraryStore: ObservableObject {
             } else {
                 serverSeekRequestLoader = nil
             }
-            let qualityOptions = Self.videoQualityOptions(sourceBitrate: entry.mediaBitrate)
+            let qualityOptions = Self.videoQualityOptions(
+                sourceBitrate: entry.mediaBitrate,
+                sourceVideoDescription: entry.videoDescription
+            )
             let effectiveQualityID = selectedQualityID ?? "auto"
             let qualityRequestLoader: ((String, MediaPlaybackRuntimeState) async -> MediaPlaybackRequest?) = {
                 [weak self] qualityID, runtimeState in
@@ -10291,6 +10656,40 @@ private final class JellyfinLibraryStore: ObservableObject {
                 && prepared.resource.subtitleURL != nil
             let disablesServerRenderedSubtitleForFastStartup = prepared.playMethod == .directPlay
                 && defersServerRenderedSubtitleForFastStartup
+            let validatesOriginal = prepared.playMethod == .directPlay
+                && (exploresOriginal || forcedServerReason == "bitrateUpshift")
+            if !validatesOriginal {
+                PlaybackRecentThroughputStore.shared.validateOriginalRoute(traceID: playbackTraceID)
+            }
+            let bandwidthRendition = forcedServerReason == "bitrateFallback" || forcedServerReason == "bitrateUpshift"
+            let permitsShadowRoute = !playbackRouteIsPrivate || (startupNetwork.cacheKey == "wifi" && bandwidthRendition)
+            let canProbeOriginal = usesGreenfieldPlayback && prepared.playMethod == .transcode
+                && permitsShadowRoute && (startupNetwork.cacheKey == "cellular" || startupNetwork.cacheKey == "wifi")
+                && PlaybackAdaptiveBitratePolicy.allowsAutomaticAdjustment(selectedQualityID: selectedQualityID)
+                && !requiresSelectedAudioTranscode && !requiresDeviceCompatibilityTranscode
+                && !requiresServerSubtitleRendering
+            let probeContext = JellyfinPreparedContextScope.current
+            let shadowProbe: (() async -> PlaybackShadowCapacityResult)?
+            if canProbeOriginal, let probeContext {
+                shadowProbe = { [weak self] in
+                    guard let self else { return .init(.ownerReleased) }
+                    return await self.measureOriginalHeadroom(context: probeContext, network: startupNetwork)
+                }
+            } else {
+                shadowProbe = nil
+            }
+            if usesGreenfieldPlayback, prepared.playMethod == .transcode {
+                record("diagnostics.jellyfin.shadow_capacity_route", level: .info, details: [
+                    "playbackTraceID": playbackTraceID, "enabled": String(shadowProbe != nil),
+                    "network": startupNetwork.cacheKey, "privateRoute": String(playbackRouteIsPrivate),
+                    "bandwidthRendition": String(bandwidthRendition),
+                    "automatic": String(PlaybackAdaptiveBitratePolicy.allowsAutomaticAdjustment(selectedQualityID: selectedQualityID)),
+                    "audioRequiresTranscode": String(requiresSelectedAudioTranscode),
+                    "deviceRequiresTranscode": String(requiresDeviceCompatibilityTranscode),
+                    "subtitleRequiresTranscode": String(requiresServerSubtitleRendering),
+                    "contextAvailable": String(probeContext != nil)
+                ])
+            }
             return MediaPlaybackRequest(
                 requestedAt: requestedAt,
                 url: prepared.resource.url,
@@ -10334,6 +10733,8 @@ private final class JellyfinLibraryStore: ObservableObject {
                 externalHandoffResource: prepared.externalHandoffResource,
                 compatibilityFallbackRequestLoader: compatibilityFallbackRequestLoader,
                 adaptiveUpgradeRequestLoader: adaptiveUpgradeRequestLoader,
+                exploresCellularOriginal: validatesOriginal,
+                originalCapacityProbe: shadowProbe,
                 sourceAudioTracks: entry.audioTracks.map {
                     MediaPlaybackSourceTrack(id: $0.index, name: $0.title)
                 },
@@ -10424,7 +10825,15 @@ private final class JellyfinLibraryStore: ObservableObject {
         }
     }
 
-    private static func videoQualityOptions(sourceBitrate: Int?) -> [MediaPlaybackQualityOption] {
+    private static func videoQualityOptions(
+        sourceBitrate: Int?,
+        sourceVideoDescription: String? = nil
+    ) -> [MediaPlaybackQualityOption] {
+        let sourceHeight = Self.sourceResolutionHeight(from: sourceVideoDescription)
+        let originalDetailParts = [
+            sourceHeight.map { Self.resolutionLabel(for: $0) },
+            sourceBitrate.flatMap { $0 > 0 ? Self.bitrateLabel($0) : nil }
+        ].compactMap { $0 }
         var options = [
             MediaPlaybackQualityOption(
                 id: "auto",
@@ -10434,19 +10843,49 @@ private final class JellyfinLibraryStore: ObservableObject {
             MediaPlaybackQualityOption(
                 id: "original",
                 title: NSLocalizedString("player.quality.original", comment: ""),
-                detail: sourceBitrate.map { Self.bitrateLabel($0) }
+                detail: originalDetailParts.isEmpty ? nil : originalDetailParts.joined(separator: " · ")
             )
         ]
-        let bitrates = [30_000_000, 20_000_000, 12_000_000,
-                        10_000_000, 8_000_000, 4_000_000, 2_000_000]
-        options.append(contentsOf: bitrates.map { bitrate in
+        let ladder: [(bitrate: Int, tierHeight: Int, title: String)] = [
+            (30_000_000, 2160, "4K"),
+            (20_000_000, 1080, "1080p"),
+            (12_000_000, 1080, "1080p"),
+            (10_000_000, 1080, "1080p"),
+            (8_000_000, 720, "720p"),
+            (4_000_000, 480, "480p"),
+            (2_000_000, 480, "480p")
+        ]
+        let filtered = ladder.filter { tier in
+            if let sourceHeight, tier.tierHeight > sourceHeight {
+                return false
+            }
+            if let sourceBitrate, sourceBitrate > 0, tier.bitrate >= sourceBitrate {
+                return false
+            }
+            return true
+        }
+        options.append(contentsOf: filtered.map { tier in
             MediaPlaybackQualityOption(
-                id: String(bitrate),
-                title: Self.qualityTitle(for: bitrate),
-                detail: Self.bitrateLabel(bitrate)
+                id: String(tier.bitrate),
+                title: tier.title,
+                detail: Self.bitrateLabel(tier.bitrate)
             )
         })
         return options
+    }
+
+    private static func sourceResolutionHeight(from description: String?) -> Int? {
+        guard let normalized = description?.uppercased(), !normalized.isEmpty else { return nil }
+        if normalized.contains("4K") || normalized.contains("2160") { return 2160 }
+        if normalized.contains("1080") { return 1080 }
+        if normalized.contains("720") { return 720 }
+        if normalized.contains("480") { return 480 }
+        if normalized.contains("360") { return 360 }
+        return nil
+    }
+
+    private static func resolutionLabel(for height: Int) -> String {
+        height >= 2000 ? "4K" : "\(height)p"
     }
 
     private static func qualityTitle(for bitrate: Int) -> String {
@@ -10459,7 +10898,11 @@ private final class JellyfinLibraryStore: ObservableObject {
     }
 
     private static func bitrateLabel(_ bitrate: Int) -> String {
-        String(format: "%.0f Mbps", Double(bitrate) / 1_000_000)
+        let mbps = Double(bitrate) / 1_000_000
+        if mbps >= 10 || abs(mbps.rounded() - mbps) < 0.05 {
+            return String(format: "%.0f Mbps", mbps)
+        }
+        return String(format: "%.1f Mbps", mbps)
     }
 
     private func adaptiveFallbackRequest(
@@ -10471,7 +10914,8 @@ private final class JellyfinLibraryStore: ObservableObject {
         sourceTraceID: String,
         startTimeTicks: Int?,
         runtimeState: MediaPlaybackRuntimeState?,
-        usesGreenfieldPlayback: Bool
+        usesGreenfieldPlayback: Bool,
+        reducesOriginalWiFiDemand: Bool
     ) async -> MediaPlaybackRequest? {
         guard client != nil else { return nil }
         let network = PlaybackNetworkObserver.shared.snapshot()
@@ -10486,9 +10930,17 @@ private final class JellyfinLibraryStore: ObservableObject {
         let measuredCapacity = routeAssessment.capacity
         let capacity = PlaybackRouteDecisionPolicy.fallbackCapacity(
             live: observedCapacity, route: measuredCapacity)
-        guard let computedFallback = PlaybackAdaptiveBitratePolicy.target(
+        guard let target = PlaybackAdaptiveBitratePolicy.target(
             currentCeiling: initialBitrate, capacity: capacity,
             networkKey: network.cacheKey) else { return nil }
+        let boundedOriginal = reducesOriginalWiFiDemand && network.cacheKey == "wifi"
+        let boundedTarget = min(target, PlaybackRouteDecisionPolicy.renditionCeiling(
+            networkBitrateCap: network.bitrateCap))
+        let computedFallback = boundedOriginal
+            ? PlaybackTranscodeSupplyPolicy.reserveRendition(
+                PlaybackRouteDecisionPolicy.conservativeWiFiRendition(target: target, capacity: capacity))
+            : (reducesOriginalWiFiDemand ? PlaybackTranscodeSupplyPolicy.reserveRendition(boundedTarget)
+                                         : boundedTarget)
 #if DEBUG
         let debugFallbackOverride = Int(ProcessInfo.processInfo.environment[
             "NASTART_TEST_DOWNSHIFT_TARGET_BPS"] ?? "").flatMap {
@@ -10561,6 +11013,11 @@ private final class JellyfinLibraryStore: ObservableObject {
     ) async -> MediaPlaybackRequest? {
         guard client != nil else { return nil }
         let network = PlaybackNetworkObserver.shared.snapshot()
+        let cappedTarget = targetBitrate.map { target in
+            let limit = min(target, network.bitrateCap ?? target)
+            return PlaybackAdaptiveBitratePolicy.ladder.first { $0 <= limit } ?? limit
+        }
+        if let cappedTarget, cappedTarget <= currentBitrate { return nil }
         let observedCapacity = PlaybackRecentThroughputStore.shared.estimate(
             traceID: sourceTraceID, now: ProcessInfo.processInfo.systemUptime)
         do {
@@ -10570,7 +11027,7 @@ private final class JellyfinLibraryStore: ObservableObject {
                     audioStreamIndex: audioStreamIndex,
                     subtitleStreamIndex: subtitleStreamIndex
                 ),
-                forcedServerBitrate: targetBitrate,
+                forcedServerBitrate: cappedTarget,
                 forcedStartTimeTicks: startTimeTicks,
                 forcedServerReason: "bitrateUpshift",
                 forcesOriginalPlayback: targetBitrate == nil,
@@ -10578,6 +11035,7 @@ private final class JellyfinLibraryStore: ObservableObject {
             )
             guard let replacement else { return nil }
             if let resolvedCeiling = replacement.streamBitrateCeiling, resolvedCeiling <= currentBitrate {
+                replacement.playbackTracker?.releasePreparedResources()
                 return nil
             }
             record(
@@ -10719,6 +11177,7 @@ private final class JellyfinLibraryStore: ObservableObject {
                 usesGreenfield: usesGreenfieldPlayback),
             userID: userID
         )
+        let playbackInfoStartedAt = ProcessInfo.processInfo.systemUptime
         let response = try await client.send(
             Paths.getPostedPlaybackInfo(
                 itemID: entry.id,
@@ -10726,6 +11185,7 @@ private final class JellyfinLibraryStore: ObservableObject {
                 requestBody
             )
         ).value
+        let playbackInfoMs = Int(((ProcessInfo.processInfo.systemUptime - playbackInfoStartedAt) * 1000).rounded())
         let mediaSource = response.mediaSources?.first(where: { source in
             source.id == entry.mediaSourceID
         }) ?? response.mediaSources?.first
@@ -10785,20 +11245,28 @@ private final class JellyfinLibraryStore: ObservableObject {
         }
         if prewarmsCellularVOD, usesGreenfieldPlayback, playMethod == .transcode,
            extensionHint == "m3u8", internalStreamURL.host == "127.0.0.1",
-           PlaybackNetworkObserver.shared.snapshot().cacheKey == "cellular",
+           AuthenticatedMediaStreamProxy.shared.isRegisteredPlaylistRoot(internalStreamURL),
            entry.kind == .movie || entry.kind == .episode {
-            let started = ProcessInfo.processInfo.systemUptime
-            do {
-                let warmed = try await AuthenticatedMediaStreamProxy.shared.prewarmVODPlaylist(internalStreamURL)
-                try Task.checkCancellation()
-                record("diagnostics.jellyfin.playback_preparing", level: .info, details: [
-                    "stage": "cellularVODPlaylistPrewarm", "result": warmed ? "cachedVOD" : "notCacheable",
-                    "elapsedMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
-                    "playbackTraceID": playbackTraceID ?? "-", "network": "cellular"
-                ])
-            } catch {
-                AuthenticatedMediaStreamProxy.shared.unregister(internalStreamURL)
-                throw error
+            let startSeconds = PlaybackCellularVODPrewarmPolicy.startSeconds(for: startTimeTicks)
+            if startSeconds > 0 {
+                AuthenticatedMediaStreamProxy.shared.setPlaylistStart(internalStreamURL, seconds: startSeconds,
+                                                                      primesResume: true)
+            } else if PlaybackNetworkObserver.shared.snapshot().cacheKey == "cellular" {
+                let started = ProcessInfo.processInfo.systemUptime
+                do {
+                    let warmed = try await AuthenticatedMediaStreamProxy.shared.prewarmVODPlaylist(
+                        internalStreamURL, primesFirstSegment: true)
+                    try Task.checkCancellation()
+                    record("diagnostics.jellyfin.playback_preparing", level: .info, details: [
+                        "stage": "cellularVODPlaylistPrewarm", "result": warmed ? "cachedVOD" : "notCacheable",
+                        "primesFirstSegment": "1",
+                        "elapsedMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+                        "playbackTraceID": playbackTraceID ?? "-", "network": "cellular"
+                    ])
+                } catch {
+                    AuthenticatedMediaStreamProxy.shared.unregister(internalStreamURL)
+                    throw error
+                }
             }
         }
         let externalHandoffResource = MediaPlaybackResource(
@@ -10838,6 +11306,7 @@ private final class JellyfinLibraryStore: ObservableObject {
             level: .info,
             details: [
                 "mode": mode,
+                "playMethod": playMethod.rawValue,
                 "playbackTraceID": playbackTraceID ?? "-",
                 "container": extensionHint,
                 "playSession": response.playSessionID == nil ? "missing" : "present",
@@ -10867,6 +11336,12 @@ private final class JellyfinLibraryStore: ObservableObject {
                     : resource.url.scheme?.lowercased() ?? "serverURL",
                 "prepareMs": Self.elapsedMilliseconds(since: requestedAt)
             ]
+        )
+        PlaybackColdStartTracer.shared.recordMediaURLReady(
+            traceID: playbackTraceID,
+            playbackInfoMs: playbackInfoMs,
+            route: playMethod == .transcode ? .transcode : .direct,
+            viaLocalProxy: PlaybackColdStartTracer.isLoopbackProxy(resource.url)
         )
         return JellyfinPreparedPlayback(
             resource: resource,
@@ -11034,6 +11509,73 @@ private final class JellyfinLibraryStore: ObservableObject {
         await task?.value
     }
 
+    private func measureOriginalHeadroom(context: JellyfinPreparedContext,
+                                         network: PlaybackNetworkSnapshot) async -> PlaybackShadowCapacityResult {
+        let client = context.client
+        // The playback client was selected in a task-local context. The
+        // library's unscoped endpoint can be different during the rendition.
+        let route = context.endpoint
+        func rejectionReason() -> PlaybackShadowCapacityResult.Reason? {
+            if Task.isCancelled { return .cancelled }
+            guard context.owner == playbackContextOwnerID, playbackContextCredentialsCurrent(context)
+            else { return .credentialsOrSessionChanged }
+            let current = PlaybackNetworkObserver.shared.snapshot()
+            guard current.pathGeneration == network.pathGeneration,
+                  current.cacheKey == network.cacheKey else { return .pathChanged }
+            guard let routeOrigin = Self.originURL(for: route),
+                  Self.originURL(for: client.configuration.url) == routeOrigin else { return .originMismatch }
+            return nil
+        }
+        if let reason = rejectionReason() { return .init(reason) }
+        let started = ProcessInfo.processInfo.systemUptime
+        let size = PlaybackShadowCapacityPolicy.probeBytes
+        let budget = AuthenticationRequestBudget.current
+        do {
+            let result = try await withThrowingTaskGroup(of: PlaybackShadowCapacityResult.self) { group in
+                group.addTask {
+                    let ticket = try await budget.acquire(.playback)
+                    var rejection: AuthenticationRequestBudget.Rejection?
+                    defer { budget.complete(ticket, rejection: rejection) }
+                    try Task.checkCancellation()
+                    do {
+                        let response = try await client.send(Paths.getBitrateTestBytes(size: size)) { request in
+                            request.cachePolicy = .reloadIgnoringLocalCacheData
+                            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+                            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                        }
+                        if response.statusCode == 401 { rejection = .httpUnauthorized }
+                        if response.statusCode == 407 { rejection = .sourceBlocked }
+                        return PlaybackShadowCapacityResult.response(status: response.statusCode ?? 0,
+                            bytes: response.value.count, fetch: response.metrics?.transactionMetrics.last?.resourceFetchType,
+                            originMatches: response.response.url.flatMap(Self.originURL(for:)) == Self.originURL(for: route),
+                            elapsed: ProcessInfo.processInfo.systemUptime - started, origin: route)
+                    } catch {
+                        switch JellyfinHTTPStatus.code(for: error) {
+                        case 401: rejection = .httpUnauthorized
+                        case 407: rejection = .sourceBlocked
+                        default: break
+                        }
+                        throw error
+                    }
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(PlaybackShadowCapacityPolicy.deadlineSeconds))
+                    return .init(.timedOut)
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? .init(.cancelled)
+            }
+            if let reason = rejectionReason() { return .init(reason) }
+            return result
+        } catch {
+            if Task.isCancelled { return .init(.cancelled) }
+            if error is AuthenticationRequestBudget.Cooldown { return .init(.cooldown) }
+            let status = JellyfinHTTPStatus.code(for: error)
+            if status == 401 || status == 407 { return .init(.authenticationRejected, statusCode: status) }
+            return .init(status == nil ? .transport : .status, statusCode: status)
+        }
+    }
+
     private func measureMaximumBitrate(
         client: JellyfinClient,
         network: PlaybackNetworkSnapshot,
@@ -11048,9 +11590,18 @@ private final class JellyfinLibraryStore: ObservableObject {
         let startedAt = Date()
         let startedUptime = ProcessInfo.processInfo.systemUptime
         let delegate = PlaybackBandwidthProbeDelegate()
+        let authBudget = AuthenticationRequestBudget.current
+        var ticket: AuthenticationRequestBudget.Ticket?
+        var rejection: AuthenticationRequestBudget.Rejection?
+        defer {
+            if let ticket { authBudget.complete(ticket, rejection: rejection) }
+        }
         do {
+            ticket = try await authBudget.acquire(.preload)
+            try Task.checkCancellation()
             let data = try await client.send(Paths.getBitrateTestBytes(size: testSize), delegate: delegate).value
             try Task.checkCancellation()
+            guard PlaybackNetworkObserver.shared.snapshot().pathGeneration == network.pathGeneration else { return }
             guard data.count == testSize,
                   let sample = delegate.sample(bytes: data.count,
                     totalSeconds: ProcessInfo.processInfo.systemUptime - startedUptime)
@@ -11075,6 +11626,16 @@ private final class JellyfinLibraryStore: ObservableObject {
             )
         } catch {
             guard !Task.isCancelled else { return }
+            let status = JellyfinHTTPStatus.code(for: error)
+            if status == 401 { rejection = .httpUnauthorized }
+            if status == 407 { rejection = .sourceBlocked }
+            if rejection != nil || error is AuthenticationRequestBudget.Cooldown {
+                record("diagnostics.jellyfin.bitrate_measured", level: .warning, details: [
+                    "mode": "authenticationStopped", "responseStatusCode": status.map(String.init) ?? "-",
+                    "network": network.cacheKey
+                ])
+                return
+            }
             let fallbackBitrate = min(
                 network.bitrateCap ?? network.fallbackBitrate,
                 network.fallbackBitrate
@@ -12394,7 +12955,9 @@ struct JellyfinLibraryView: View {
                 JellyfinHomeView(store: store)
             }
         }
-        .background { NastartThemeBackground() }
+        .nastartPageTheme(continuousCanvas: true)
+        .navigationTitle(service.name)
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: dsmPlaybackContextID) {
             store.updateDSMPlaybackContext(
                 session: dsmSession,
@@ -12461,7 +13024,7 @@ private struct JellyfinLoginView: View {
                         .font(.title2.weight(.bold))
                     Text("jellyfin.login.description")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
 
                 VStack(spacing: 0) {
@@ -12563,7 +13126,7 @@ private struct JellyfinHomeView: View {
                             .font(.headline.weight(.semibold))
                         Text("jellyfin.library.connected")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                     }
                     Spacer()
                     if store.isLoading { ProgressView() }
@@ -12657,12 +13220,12 @@ private struct JellyfinHomeView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "rectangle.stack.badge.play")
                             .font(.system(size: 34))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                         Text("jellyfin.library.empty")
                             .font(.headline)
                         Text("jellyfin.library.empty_detail")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
@@ -12675,7 +13238,6 @@ private struct JellyfinHomeView: View {
             .padding(.bottom, 32)
             .frame(maxWidth: .infinity)
         }
-        .background { NastartThemeBackground() }
         .refreshable { await store.refresh() }
         }
     }
@@ -12725,7 +13287,7 @@ private struct JellyfinShelfHeader: View {
             if let count {
                 Text("\(count)")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
         }
     }
@@ -12791,7 +13353,8 @@ private struct JellyfinCyclingBackdrop: View {
     let imageWidth: Int
     var prefersBackdrop: Bool = true
     var onImageLoaded: ((UIImage) -> Void)? = nil
-    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
+    @ObservedObject private var mediaAppearance = MediaAppearancePreferences.shared
+    private var livePosterPreview: Bool { mediaAppearance.livePosterPreview }
     @State private var backdropIndex = 0
 
     private var backdropCount: Int {
@@ -12993,7 +13556,7 @@ private struct JellyfinPosterCard: View {
             if !item.subtitle.isEmpty {
                 Text(item.subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DeviceInformationStyle.note)
                     .lineLimit(1)
             }
         }
@@ -13030,7 +13593,7 @@ private struct JellyfinFavoritesView: View {
                 JellyfinResultGrid(store: store, items: store.favorites)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle("jellyfin.favorites.title")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -13073,10 +13636,13 @@ private struct JellyfinSearchView: View {
                 JellyfinResultGrid(store: store, items: results)
             }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle("jellyfin.search.title")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $query, prompt: "jellyfin.search.placeholder")
+        .toolbar(.visible, for: .navigationBar)
+        .searchable(text: $query,
+                    placement: UIDevice.current.userInterfaceIdiom == .pad ? .navigationBarDrawer(displayMode: .always) : .automatic,
+                    prompt: "jellyfin.search.placeholder")
         .task(id: Trigger(query: query, retry: retry)) {
             guard !cleanedQuery.isEmpty else {
                 results = []
@@ -13097,6 +13663,46 @@ private struct JellyfinSearchView: View {
         }
     }
 }
+
+#if DEBUG
+/// The real grid, empty state and search screens with no server or restored credentials.
+struct NastartOfflineJellyfinPresentation: View {
+    @StateObject private var store = JellyfinLibraryStore(
+        endpoint: URL(string: "https://jellyfin.invalid")!,
+        playbackEndpoint: URL(string: "https://jellyfin.invalid")!, allowsSelfSignedCertificates: false)
+
+    var body: some View {
+        List {
+            NavigationLink("搜索") { JellyfinSearchView(store: store) }
+                .accessibilityIdentifier("offline.jellyfin.search")
+            NavigationLink("收藏") { JellyfinFavoritesView(store: store) }
+                .accessibilityIdentifier("offline.jellyfin.favorites")
+            NavigationLink("电影") {
+                JellyfinResultGrid(store: store, items: [movie])
+                    .nastartPageTheme(continuousCanvas: true)
+                    .navigationTitle("电影")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+            .accessibilityIdentifier("offline.jellyfin.grid")
+            NavigationLink("回退条目") { NastartOfflineFallbackMediaDetail() }
+                .accessibilityIdentifier("offline.media.fallback")
+        }
+        .nastartInlineStackedPageList()
+        .nastartRootNavigationTitle("Jellyfin")
+    }
+
+    private let movie = JellyfinMediaEntry(
+        id: "offline-movie", title: "合成电影", subtitle: "2026", overview: "", kind: .movie,
+        collectionType: nil, imageItemID: "", imageTag: nil, logoImageTag: nil, thumbImageTag: nil,
+        backdropImageTag: nil, backdropImageTags: [], container: nil, mediaSourceID: nil,
+        defaultAudioStreamIndex: nil, preferredSubtitleStreamIndex: nil, preferredSubtitleCodec: nil,
+        audioTracks: [], subtitleTracks: [], progress: nil, playbackPositionTicks: nil, runTimeTicks: nil,
+        seriesID: nil, seriesName: nil, seasonNumber: nil, episodeNumber: nil, chapters: [], isFavorite: false,
+        genres: [], communityRating: nil, officialRating: nil, videoDescription: nil, audioDescription: nil,
+        originalTitle: nil, tagline: nil, productionYear: 2026, premiereDate: nil, people: [], studios: [],
+        externalLinks: [], mediaPath: nil, mediaSize: nil, mediaBitrate: nil, dolbyVideo: PlaybackDolbySourceInfo())
+}
+#endif
 
 private struct JellyfinResultGrid: View {
     @ObservedObject var store: JellyfinLibraryStore
@@ -13129,7 +13735,6 @@ private struct JellyfinResultGrid: View {
         }
         .scrollDismissesKeyboard(.interactively)
         }
-        .background { NastartThemeBackground() }
     }
 }
 
@@ -13217,9 +13822,8 @@ private struct JellyfinCollectionView: View {
             .frame(minHeight: items.isEmpty ? max(0, geometry.size.height - 32) : nil)
             .padding(.horizontal, 16).padding(.vertical, 16)
         }
-        .background { NastartThemeBackground() }
         }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(library.title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "jellyfin.search.placeholder")
@@ -13321,8 +13925,7 @@ private struct JellyfinMusicAlbumView: View {
             }
             .mediaDetailScrollContainer()
         }
-        .background { NastartThemeBackground() }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(album.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: album.id) { await loadTracks() }
@@ -13443,9 +14046,7 @@ private struct JellyfinSeriesView: View {
             }
         }
         .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
-        .environment(\.colorScheme, .dark)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .mediaCinemaDetailChrome()
         .navigationTitle(series.title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadEpisodes() }
@@ -13611,7 +14212,7 @@ private struct JellyfinMediaDetailView: View {
                     )
                     .padding(.horizontal, 18)
                     .padding(.top, 14)
-                    .padding(.bottom, 36)
+                    .padding(.bottom, 56)
                     .frame(maxWidth: .infinity)
                     .zIndex(1)
                 }
@@ -13621,9 +14222,7 @@ private struct JellyfinMediaDetailView: View {
             .ignoresSafeArea(.container, edges: .top)
         }
         .background { MediaAmbientBackdropCanvas(palette: ambientPalette) }
-        .environment(\.colorScheme, .dark)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .mediaCinemaDetailChrome()
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: store.playbackStopSnapshot?.revision) { _ in
@@ -13852,6 +14451,23 @@ private struct JellyfinMediaDetailView: View {
             itemToPlay.playbackPositionTicks = 0
         }
         let entry = itemToPlay
+        let coldStartTraceID = PlaybackColdStartTracer.makeTraceID()
+        let plannedTicks = fromBeginning ? 0 : max(entry.effectivePlaybackPositionTicks ?? 0, 0)
+        let plannedStartSeconds = Double(plannedTicks) / 10_000_000
+        let isResume = !fromBeginning && plannedTicks > 0
+        let entrySource = fromBeginning ? "jellyfin.detail.restart" : (isResume ? "jellyfin.detail.continue" : "jellyfin.detail.play")
+        if entry.kind != .audio {
+            let containerHint = entry.container?.split(separator: ",", maxSplits: 1).first.map(String.init)
+            PlaybackColdStartTracer.shared.recordPlayTap(
+                traceID: coldStartTraceID,
+                entrySource: entrySource,
+                isResume: isResume,
+                plannedStartSeconds: plannedStartSeconds,
+                container: containerHint,
+                bitrate: entry.mediaBitrate,
+                networkType: PlaybackNetworkObserver.shared.snapshot().cacheKey
+            )
+        }
         preparation.start { preparationID in
             do {
                 let requestsGreenfield = usesGreenfieldPlayer
@@ -13863,7 +14479,9 @@ private struct JellyfinMediaDetailView: View {
                     ),
                     forcedStartTimeTicks: fromBeginning ? 0 : nil,
                     prefersFastStartupDirectPlay: requestsGreenfield,
-                    usesGreenfieldPlayback: requestsGreenfield
+                    usesGreenfieldPlayback: requestsGreenfield,
+                    playbackTraceID: coldStartTraceID,
+                    entrySource: entrySource
                 )
                 if request != nil {
                     await preparation.holdPreparedResultForDebugIfRequested(preparationID, entry: "jellyfin")
@@ -14132,8 +14750,9 @@ private struct JellyfinDetailHeader: View {
     var ambientPalette: MediaAmbientPalette = .fallback
     var onPaletteChange: ((MediaAmbientPalette) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
-    @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var mediaAppearance = MediaAppearancePreferences.shared
+    private var livePosterPreview: Bool { mediaAppearance.livePosterPreview }
+    private var liveClipPreviewOnWiFi: Bool { mediaAppearance.liveClipPreviewOnWiFi }
     @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var previewSource: MediaLivePreviewSource?
     @StateObject private var logo = JellyfinPosterImageLoader()

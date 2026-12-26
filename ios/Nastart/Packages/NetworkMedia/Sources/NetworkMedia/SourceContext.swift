@@ -165,38 +165,76 @@ public struct MediaNavigationActionButton: View {
 
     public var body: some View {
         Button(action: action) {
+            #if os(tvOS)
+            Label { title } icon: { Image(systemName: systemImage) }
+            #else
             Image(systemName: systemImage)
-                #if os(tvOS)
-                .font(.system(size: 23, weight: .semibold))
-                .frame(width: 56, height: 56)
-                #else
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                #endif
                 .foregroundStyle(.primary)
+            #endif
         }
         #if os(tvOS)
-        .buttonStyle(MediaNavigationIconStyle(accent: accent))
+        .buttonStyle(MediaTVToolbarStyle(accent: accent))
         #endif
         .accessibilityLabel(title)
     }
 }
 
 #if os(tvOS)
-private struct MediaNavigationIconStyle: ButtonStyle {
-    let accent: Color?
+/// Page-level commands use fixed focus geometry so the remote can move between
+/// peers without shifting their frames or competing with surrounding cards.
+public struct MediaTVToolbarStyle: ButtonStyle {
+    public static let height: CGFloat = 56
+    public static let spacing: CGFloat = 16
+
+    private let accent: Color?
+    private let minimumWidth: CGFloat?
+    private let focusStroke: CGFloat
     @Environment(\.networkAppearance) private var appearance
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
 
+    public init(accent: Color? = nil, minimumWidth: CGFloat? = nil, focusStroke: CGFloat = 2) {
+        self.accent = accent
+        self.minimumWidth = minimumWidth
+        self.focusStroke = focusStroke
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let hasFocus = focused && enabled
+        let invertedInk = scheme == .dark ? Color(white: 0.13) : Color(white: 0.97)
+        let focusFill = scheme == .dark ? Color(white: 0.94) : Color(white: 0.17)
+        let warningInk = scheme == .dark ? Color(red: 1, green: 0.67, blue: 0.62)
+            : Color(red: 0.62, green: 0.19, blue: 0.16)
+        let idleInk = configuration.role == .destructive ? warningInk : .primary
+        return configuration.label
+            .labelStyle(MediaTVToolbarLabelStyle())
+            .font(.system(size: 24, weight: .medium))
+            .foregroundStyle(hasFocus ? invertedInk : idleInk.opacity(enabled ? 1 : 0.48))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 6)
+            .frame(minWidth: minimumWidth, minHeight: Self.height)
+            .background(hasFocus ? focusFill : Color.primary.opacity(enabled ? 0.065 : 0.025), in: shape)
+            .overlay {
+                shape.strokeBorder(hasFocus ? (accent ?? appearance.accent) : Color.primary.opacity(0.16),
+                                   lineWidth: hasFocus ? focusStroke : 1)
+            }
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.76 : 1)
+    }
+}
+
+private struct MediaTVToolbarLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background { Circle().fill(Color.primary.opacity(focused ? 0.17 : 0.08)) }
-            .overlay { Circle().strokeBorder(focused ? (accent ?? appearance.accent) : Color.primary.opacity(0.14),
-                                             lineWidth: focused ? 2 : 1) }
-            .contentShape(Circle())
-            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.4)
+        HStack(spacing: 10) {
+            configuration.icon.font(.system(size: 21, weight: .medium)).frame(width: 24)
+                .accessibilityHidden(true)
+            configuration.title
+        }
     }
 }
 #endif
@@ -220,6 +258,7 @@ struct NetworkContentPage<Content: View>: View {
     let title: String
     var subtitle: String? = nil
     var headerActionTitle: String? = nil
+    var headerActionSymbol: String = "plus"
     var headerActionIdentifier: String = "network.page.action"
     var headerAction: (() -> Void)? = nil
     var backAction: (() -> Void)? = nil
@@ -231,8 +270,8 @@ struct NetworkContentPage<Content: View>: View {
     var body: some View {
         #if os(tvOS)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 32) {
-                HStack(alignment: .center, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                HStack(alignment: .center, spacing: MediaTVToolbarStyle.spacing) {
                     if let headerBackTitle, let backAction {
                         MediaNavigationActionButton(Text(networkText(headerBackTitle)), systemImage: "chevron.backward", action: backAction)
                             .disabled(dismissal?.enabled == false)
@@ -244,16 +283,14 @@ struct NetworkContentPage<Content: View>: View {
                     }
                     Spacer(minLength: 24)
                     if let headerActionTitle, let headerAction {
-                        Button(action: headerAction) { Label(networkText(headerActionTitle), systemImage: "plus") }
-                            .buttonStyle(NetworkTVCompactStyle()).accessibilityIdentifier(headerActionIdentifier)
+                        Button(action: headerAction) { Label(networkText(headerActionTitle), systemImage: headerActionSymbol) }
+                            .buttonStyle(MediaTVToolbarStyle()).accessibilityIdentifier(headerActionIdentifier)
                     }
                     if let dismissal { dismissal.button }
                 }
                 .focusSection()
                 content
-            }.frame(maxWidth: 1500, alignment: .leading)
-                .padding(.horizontal, 70).padding(.top, 24).padding(.bottom, 60)
-                .frame(maxWidth: .infinity)
+            }.modifier(NetworkTVPageContainerFrame())
         }.font(.system(size: 28)).buttonStyle(NetworkTVActionStyle())
             .modifier(NetworkPageStyle()).navigationTitle("")
             .onExitCommand(perform: usesNativeBack ? nil : exitPage)
@@ -284,6 +321,28 @@ struct NetworkContentPage<Content: View>: View {
     #endif
 }
 
+#if os(tvOS)
+private struct NetworkTVPageContainerFrame: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(tvOS 17.0, *) {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 70)
+                .padding(.top, 24)
+                .padding(.bottom, 60)
+                .containerRelativeFrame(.horizontal, alignment: .leading)
+        } else {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 70)
+                .padding(.top, 24)
+                .padding(.bottom, 60)
+                .frame(maxWidth: .infinity)
+        }
+    }
+}
+#endif
+
 #if os(iOS)
 /// The exterior of App-owned information cards. Posters, articles and
 /// system presentations choose their own column widths.
@@ -292,6 +351,7 @@ public enum MediaInformationPageLayout {
     public static let maximumContentWidth: CGFloat = 1080
     public static let rowInset: CGFloat = 16
     public static let stackedColumnSpacing: CGFloat = 24
+    public static let sectionHeaderHeight: CGFloat = 40
 
     public static func usesStackedColumns(width: CGFloat, accessibilitySize: Bool) -> Bool {
         width >= 900 && !accessibilitySize
@@ -392,6 +452,7 @@ public extension View {
 
 struct NetworkContentSection<Content: View>: View {
     var title: String? = nil
+    var headerIdentifier: String? = nil
     var eagerlyLoadsControls = false
     @ViewBuilder let content: Content
     var body: some View {
@@ -402,7 +463,23 @@ struct NetworkContentSection<Content: View>: View {
         }.frame(maxWidth: .infinity, alignment: .leading).focusSection()
         #else
         Group {
-            if let title { Section { content } header: { Text(networkText(title)) } }
+            if let title {
+                Section { content } header: {
+                    if let headerIdentifier {
+                        Text(networkText(title))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(MediaReadableInk.secondary)
+                            .textCase(nil)
+                            .frame(maxWidth: .infinity, minHeight: MediaInformationPageLayout.sectionHeaderHeight,
+                                   alignment: .bottomLeading)
+                            .padding(.bottom, 4)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier(headerIdentifier)
+                    } else {
+                        Text(networkText(title)).foregroundStyle(MediaReadableInk.secondary)
+                    }
+                }
+            }
             else { Section { content } }
         }.modifier(NetworkSectionStyle())
         #endif
@@ -488,22 +565,9 @@ struct NetworkTVActionStyle: ButtonStyle {
             .overlay {
                 shape.stroke(focused ? appearance.accent : (inset || appearance.commandStyle ? Color.clear : Color.primary.opacity(0.08)), lineWidth: focused ? 3 : 1)
             }
-            .scaleEffect(focused && !reduceMotion && !inset ? 1.03 : 1)
             .shadow(color: .black.opacity(focused && !inset ? 0.3 : 0), radius: 18, y: 10)
             .opacity(configuration.isPressed ? 0.8 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
-    }
-}
-struct NetworkTVCompactStyle: ButtonStyle {
-    @Environment(\.networkAppearance) private var appearance
-    @Environment(\.isFocused) private var focused
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 24, weight: .medium)).foregroundStyle(.primary)
-            .padding(.horizontal, 22).padding(.vertical, 16)
-            .background { appearance.surface.overlay(focused ? appearance.accent.opacity(0.18) : Color.clear) }
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .overlay { RoundedRectangle(cornerRadius: 18).stroke(focused ? appearance.accent : Color.primary.opacity(0.08), lineWidth: focused ? 3 : 1) }
-            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
 #endif

@@ -114,6 +114,96 @@ final class HostedTMDBCredentialVaultTests: XCTestCase {
 }
 
 final class CertificatePinStoreTests: XCTestCase {
+    @MainActor
+    func testLaunchCertificateEvidencePreservesDistinctOriginsAndCountsRepeatedRejectionsAfterRotation() async throws {
+        let name = "tests.certificate-evidence.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let diagnostics = DiagnosticLogStore(defaults: defaults)
+        let store = CertificatePinStore(servicePrefix: name, diagnostics: diagnostics)
+        defer { store.clearAll(); defaults.removePersistentDomain(forName: name) }
+        let host = "pin-counter.example.test"
+        let original = Data([1])
+        let changed = Data([2])
+        XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 443, systemTrusted: true))
+        XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 5443, systemTrusted: true))
+        let background = TLSPinDiagnosticsContext(stage: "serviceHealth", requestID: "first-fixture")
+        for _ in 0..<2 {
+            XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host, port: 443,
+                                                            systemTrusted: true, context: background))
+        }
+        XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host.uppercased(), port: 443,
+            systemTrusted: true, context: TLSPinDiagnosticsContext(stage: "authenticatedMediaProxy")))
+        XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host, port: 5443,
+                                                        systemTrusted: true, context: background))
+        XCTAssertFalse(store.acceptPresentedCertificate(Data([3]), host: host, port: 443,
+                                                        systemTrusted: false, context: background))
+        for index in 0...1_000 {
+            diagnostics.record(.info, categoryKey: "test", messageKey: "flood-\(index)")
+        }
+        for _ in 0..<200 where diagnostics.entries.last?.messageKey != "flood-1000" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let report = diagnostics.exportText(currentLaunchOnly: true)
+        XCTAssertEqual(diagnostics.entries.last?.messageKey, "flood-1000")
+        XCTAssertFalse(diagnostics.entries.contains { $0.messageKey == "diagnostics.certificate.pin_mismatch" })
+        XCTAssertTrue(report.contains("launchCertificateWarnings=3"))
+        XCTAssertTrue(report.contains("launchCertificateWarningEvents=5"))
+        XCTAssertTrue(report.contains("launchCertificateWarningLogEntries=4"))
+        XCTAssertTrue(report.contains("occurrences=3, logEntries=2"))
+        XCTAssertTrue(report.contains("certificateWarningGroupStatus=observed"))
+        XCTAssertTrue(report.contains("diagnosticExportComplete=yes"))
+        XCTAssertTrue(report.contains("first-fixture"))
+        XCTAssertTrue(report.contains("authenticatedMediaProxy:1"))
+        XCTAssertTrue(report.contains("serviceHealth:2"))
+        XCTAssertFalse(report.contains(host))
+        XCTAssertFalse(report.contains("port=5443"))
+        XCTAssertTrue(store.hasUntrustedCertificate(host: host, port: 443))
+
+        let oldWarning = DiagnosticLogEntry(date: .distantPast, level: .warning,
+            categoryKey: "diagnostics.category.connection", messageKey: "diagnostics.certificate.pin_mismatch", detail: "")
+        defaults.set(try JSONEncoder().encode([oldWarning]), forKey: "restart")
+        let restarted = DiagnosticLogStore(defaults: defaults, persistenceKey: "restart")
+        XCTAssertEqual(restarted.entries.count, 1)
+        XCTAssertTrue(restarted.exportText(currentLaunchOnly: true).contains("launchCertificateWarnings=0"))
+        XCTAssertTrue(restarted.exportText().contains("launchCertificateWarningEvents=0"))
+        diagnostics.clear()
+        XCTAssertTrue(diagnostics.exportText().contains("launchCertificateWarnings=0"))
+        XCTAssertTrue(diagnostics.exportText().contains("launchCertificateWarningEvents=0"))
+        XCTAssertFalse(diagnostics.exportText().contains("first-fixture"))
+    }
+
+    @MainActor
+    func testRepeatedBackgroundMismatchRemainsRejectedAndReportsOncePerOriginAndCertificate() async throws {
+        let name = "tests.certificates.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let diagnostics = DiagnosticLogStore(defaults: defaults)
+        let store = CertificatePinStore(servicePrefix: name, diagnostics: diagnostics)
+        defer { store.clearAll(); defaults.removePersistentDomain(forName: name) }
+        let original = Data([1, 2, 3])
+        let changed = Data([4, 5, 6])
+        let host = "pin-fixture.example.test"
+        let start = Date(timeIntervalSince1970: 1_000)
+        let context = TLSPinDiagnosticsContext(stage: "serviceHealth")
+        XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 443, systemTrusted: true))
+        XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 5443, systemTrusted: true))
+        for index in 0..<46 {
+            XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host,
+                port: index.isMultiple(of: 2) ? 443 : 5443, systemTrusted: true,
+                context: context, now: start.addingTimeInterval(Double(index) * 15)))
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(diagnostics.entries.map(\.messageKey), Array(repeating: "diagnostics.certificate.pin_mismatch", count: 2))
+        XCTAssertFalse(diagnostics.exportText().contains(host))
+        XCTAssertTrue(store.hasUntrustedCertificate(host: host, port: 443))
+
+        XCTAssertFalse(store.acceptPresentedCertificate(changed, host: host, port: 443, systemTrusted: true,
+            context: context, now: start.addingTimeInterval(901)))
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(diagnostics.entries.count, 3)
+        XCTAssertTrue(store.acceptPresentedCertificate(original, host: host, port: 443, systemTrusted: true))
+        XCTAssertFalse(store.hasUntrustedCertificate(host: host, port: 443))
+    }
+
     func testChangedCertificatePreservesTheOriginalPinUntilExplicitReset() {
         let store = CertificatePinStore(servicePrefix: "tests.certificates.\(UUID().uuidString)")
         defer { store.clearAll() }
@@ -1130,8 +1220,8 @@ final class NonPlaybackPolicyTests: XCTestCase {
 
     @MainActor
     func testRefusedLoginIsExplainedAndNotRepeatedOnForeground() async {
-        let fixture = AuthenticationAPIFixture(loginResponses: [#"{"success":false,"error":{"code":407}}"#])
-        let client = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session)
+        let fixture = AuthenticationAPIFixture(loginResponses: [#"{"success":false,"error":{"code":407}}"#], uniqueOrigin: true)
+        let client = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session, loginCooldown: DSMLoginCooldown(defaults: nil))
         let f = RestoreOwnershipFixture()
         var operations = f.operations()
         operations.login = { _, _ in
@@ -1140,7 +1230,7 @@ final class NonPlaybackPolicyTests: XCTestCase {
             return DSMLoginResult(client: client, session: session)
         }
         await f.store.restoreDSMConnection(using: f.connection, operations: operations)
-        guard case .loginRejected(407)? = f.store.connectionRecoveryRejection else {
+        guard case .loginCoolingDown? = f.store.connectionRecoveryRejection else {
             return XCTFail("DSM's refusal must reach the recovery card")
         }
         XCTAssertEqual(f.store.connectionRecoveryState, .failed)
@@ -1976,7 +2066,7 @@ final class NonPlaybackPolicyTests: XCTestCase {
 
     func testFailedOptionalFileStationLoginDoesNotInventAnAuthenticationIdentity() async throws {
         let fixture = AuthenticationAPIFixture(failFileStation: true)
-        let client = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session)
+        let client = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session, loginCooldown: DSMLoginCooldown(defaults: nil))
         let main = try await client.login(account: "fixture-account", password: "fixture-password")
         let combined = await client.addingFileStationSession(to: main, account: "fixture-account", password: "fixture-password")
         XCTAssertEqual(combined.authenticationGeneration, main.authenticationGeneration)
@@ -2004,6 +2094,156 @@ final class NonPlaybackPolicyTests: XCTestCase {
         for value in copy.authenticationDiagnosticFields.values { XCTAssertNotNil(UUID(uuidString: value)) }
     }
 
+    @MainActor
+    func testDSM407StopsColdRestoreForegroundAndFolderRecovery() async throws {
+        let fixture = AuthenticationAPIFixture(loginResponses: [#"{"success":false,"error":{"code":407}}"#],
+                                               uniqueOrigin: true)
+        let endpoints = DSMConnectionEndpoints(legacyBaseURL: fixture.baseURL)
+        let credential = StoredNASCredential(baseURLString: fixture.baseURL.absoluteString,
+            account: "fixture-account", password: "fixture-password", useAgent: false,
+            allowsSelfSignedCertificates: false, endpoints: endpoints)
+        var operations = DSMConnectionOperations()
+        let gate = DSMLoginCooldown(defaults: nil)
+        operations.loginCooldown = gate
+        operations.loadCredential = { credential }
+        operations.usesAgent = { false }
+        operations.login = { _, endpoints in
+            try await DSMClient.login(endpoints: endpoints, account: credential.account,
+                                      password: credential.password, authenticationPath: .restore,
+                                      urlSession: fixture.session, loginCooldown: gate)
+        }
+        let connection = NASConnectionStore()
+        let first = AppDataStore()
+        await first.restoreDSMConnection(using: connection, operations: operations)
+        XCTAssertEqual(fixture.loginAttempts, 1)
+        await first.refreshForForeground(using: connection, operations: operations)
+        let reopened = AppDataStore()
+        await reopened.restoreDSMConnection(using: connection, operations: operations)
+        do {
+            _ = try await reopened.loadFolderListing(path: "/video/[fixture]", using: connection,
+                                                     operations: operations)
+            XCTFail("Cooldown must appear as an error, rather than an empty folder")
+        } catch {}
+        XCTAssertEqual(fixture.loginAttempts, 1)
+    }
+
+    func testDSM407CooldownSurvivesNewGateAndBlocksHealthCheckAndManualRetry() async throws {
+        let suite = "DSM407Fixture-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fixture = AuthenticationAPIFixture(loginResponses: [#"{"success":false,"error":{"code":407}}"#])
+        let time = Date()
+        let gate = DSMLoginCooldown(defaults: defaults, now: { time })
+        let client = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session, loginCooldown: gate)
+        do {
+            _ = try await client.login(account: "fixture", password: "fixture")
+            XCTFail("Expected 407 cooldown")
+        } catch DSMClientError.loginCoolingDown(_, .sourceBlocked) {}
+        let restarted = DSMLoginCooldown(defaults: defaults, now: { time.addingTimeInterval(60) })
+        let reopened = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session, loginCooldown: restarted)
+        do {
+            _ = try await reopened.login(account: "fixture", password: "fixture", manualRetry: true)
+            XCTFail("Manual retry bypassed the cooldown")
+        } catch DSMClientError.loginCoolingDown(_, .sourceBlocked) {}
+        let target = ServiceHealthTarget(id: UUID(), url: fixture.baseURL, checksAuthenticationService: true)
+        let health = await ServiceHealthProbe.probe(target, budget: restarted.budget) { _ in
+            XCTFail("Health check must send zero requests during cooldown")
+            throw URLError(.notConnectedToInternet)
+        }
+        XCTAssertEqual(health.status, .warning)
+        XCTAssertEqual(restarted.budget.events.last?.path, .healthCheck)
+        XCTAssertEqual(fixture.loginAttempts, 1)
+        let afterExpiry = DSMLoginCooldown(defaults: defaults, now: { time.addingTimeInterval(301) })
+        let eligible = DSMClient(baseURL: fixture.baseURL, urlSession: fixture.session, loginCooldown: afterExpiry)
+        do {
+            _ = try await eligible.login(account: "fixture", password: "fixture")
+            XCTFail("Second rejection should increase the cooldown")
+        } catch DSMClientError.loginCoolingDown(let deadline, .sourceBlocked) {
+            XCTAssertEqual(deadline.timeIntervalSince(time), 901, accuracy: 0.01)
+        }
+        XCTAssertEqual(fixture.loginAttempts, 2)
+    }
+
+    @MainActor
+    func testWebDAV401FromTwoPathsStopsColdDSMRestoreAfterRestart() async throws {
+        let suite = "SharedAuthenticationFixture-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let time = Date()
+        let budget = AuthenticationRequestBudget(defaults: defaults, now: { time })
+        let scan = try await budget.acquire(.scan)
+        let preload = try await budget.acquire(.preload)
+        budget.complete(scan, rejection: .webDAVUnauthorized)
+        budget.complete(preload, rejection: .webDAVUnauthorized)
+        XCTAssertEqual(budget.cooldown?.failures, 2)
+        XCTAssertEqual(budget.cooldown?.until, time.addingTimeInterval(300))
+        let reopened = DSMLoginCooldown(defaults: defaults, now: { time.addingTimeInterval(1) })
+        let fixture = AuthenticationAPIFixture(uniqueOrigin: true)
+        let endpoints = DSMConnectionEndpoints(legacyBaseURL: fixture.baseURL)
+        let credential = StoredNASCredential(baseURLString: fixture.baseURL.absoluteString,
+            account: "fixture", password: "fixture", useAgent: false, allowsSelfSignedCertificates: false,
+            endpoints: endpoints)
+        var operations = DSMConnectionOperations()
+        operations.loginCooldown = reopened
+        operations.loadCredential = { credential }
+        operations.usesAgent = { false }
+        operations.login = { _, endpoints in
+            try await DSMClient.login(endpoints: endpoints, account: credential.account, password: credential.password,
+                authenticationPath: .restore, urlSession: fixture.session, loginCooldown: reopened)
+        }
+        let store = AppDataStore()
+        await store.restoreDSMConnection(using: NASConnectionStore(), operations: operations)
+        guard case .loginCoolingDown(_, .webDAVUnauthorized)? = store.connectionRecoveryRejection else {
+            return XCTFail("Cold restore must surface the saved WebDAV cooldown")
+        }
+        XCTAssertEqual(fixture.loginAttempts, 0)
+        XCTAssertEqual(reopened.budget.events.map(\.path), [.scan, .preload])
+    }
+
+    func testAuthenticationMessagesDistinguishSourceAccountSessionAndCredential() throws {
+        let future = Date().addingTimeInterval(300)
+        let reasons: [AuthenticationRequestBudget.Rejection] = [.sourceBlocked, .accountProtection, .sessionExpired, .credentials]
+        let descriptions = try reasons.map {
+            try XCTUnwrap(DSMClientError.loginCoolingDown(until: future, reason: $0).errorDescription)
+        }
+        XCTAssertEqual(Set(descriptions).count, reasons.count)
+        XCTAssertTrue(descriptions[0].contains(NSLocalizedString("connect.error.login.blocked_ip", comment: "")))
+        XCTAssertTrue(descriptions[1].contains(NSLocalizedString("connect.error.login.locked", comment: "")))
+        XCTAssertTrue(descriptions[2].contains(NSLocalizedString("connect.error.login.session_expired", comment: "")))
+        XCTAssertTrue(descriptions[3].contains(NSLocalizedString("connect.error.login.credentials", comment: "")))
+    }
+
+    func testBracketDirectoryCompatibilityProbesUseAtMostSixteenRequests() async throws {
+        let fixture = FolderAPIFixture(codes: [nil], maximumVersion: 99)
+        let session = folderSession()
+        let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+        let listing = try await client.listFolderListing(session: session, folderPath: "/video/[fixture]")
+        XCTAssertTrue(listing.items.isEmpty)
+        XCTAssertEqual(fixture.listAttempts, 16)
+    }
+
+    func testBracketDirectoryWireBudgetIncludesAtMostOneRetryPerGET() async throws {
+        let fixture = FolderAPIFixture(codes: [nil], maximumVersion: 99, retriesEachGET: true)
+        let session = folderSession()
+        let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+        let listing = try await client.listFolderListing(session: session, folderPath: "/video/[fixture]")
+        XCTAssertTrue(listing.items.isEmpty)
+        XCTAssertEqual(fixture.listAttempts, 24)
+    }
+
+    func testDirectoryPermissionFailureStopsBracketFallbacks() async throws {
+        let fixture = FolderAPIFixture(codes: [407])
+        let session = folderSession()
+        let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+        do {
+            _ = try await client.listFolder(session: session, folderPath: "/video/[fixture]")
+            XCTFail("Expected the permission error")
+        } catch DSMClientError.apiFailed(let code) {
+            XCTAssertEqual(code, 407)
+        }
+        XCTAssertEqual(fixture.listAttempts, 1)
+    }
+
     func testDirectory119PreservesTheErrorAndStopsSameSIDFallbacks() async throws {
         for path in ["/", "/video"] {
             let fixture = FolderAPIFixture(codes: [119])
@@ -2017,6 +2257,56 @@ final class NonPlaybackPolicyTests: XCTestCase {
             }
             XCTAssertEqual(fixture.listAttempts, 1)
         }
+    }
+
+    func testDirectoryInconsistentEmptyResponsesSurfaceAnError() async throws {
+        for payload in [#"{"files":[],"total":2}"#, #"{"files":[{}],"total":1}"#] {
+            let fixture = FolderAPIFixture(codes: [nil], listingPayloads: [payload])
+            let session = folderSession()
+            let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+            do {
+                _ = try await client.listFolder(session: session, folderPath: "/fixture/ordinary")
+                XCTFail("An unusable response must reach the browser's retry state")
+            } catch DSMClientError.invalidResponse {
+                XCTAssertLessThanOrEqual(fixture.listAttempts, 4)
+            }
+        }
+    }
+
+    @MainActor
+    func testDirectoryKeepsMixedEntriesAcrossShortPagesWhenTotalRemains() async throws {
+        let fixture = FolderAPIFixture(codes: [nil], listingPayloads: [
+            #"{"files":[{"name":"Nested","isdir":true},{"name":"Movie.mkv","isdir":false}],"total":3}"#,
+            #"{"files":[{"name":"Fixture.Feature-2006.mp4","isdir":false}],"total":3}"#
+        ])
+        let session = folderSession()
+        let client = DSMClient(baseURL: session.baseURL, urlSession: fixture.session)
+        let listing = try await client.listFolderListing(session: session, folderPath: "/fixture/ordinary")
+        let operationID = try XCTUnwrap(listing.operationID)
+        let items = listing.items
+        XCTAssertEqual(items.filter { $0.kind == .folder }.map(\.name), ["Nested"])
+        XCTAssertEqual(Set(items.filter { $0.kind != .folder }.map(\.name)), ["Fixture.Feature-2006.mp4", "Movie.mkv"])
+        XCTAssertEqual(items.filter { FileBrowserTitleSearch.matches("fixture feature", title: $0.name) }.count, 1)
+        XCTAssertTrue(FileBrowserTitleSearch.matches("测试标题", title: "测试标题 [原盘]"))
+        XCTAssertFalse(FileBrowserTitleSearch.matches("unknown title", title: "Fixture.Feature-2006.mp4"))
+        XCTAssertEqual(fixture.listAttempts, 2)
+        XCTAssertTrue(fixture.lastListQuery?.contains("offset=2") == true)
+        let store = DiagnosticLogStore.shared
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        var summary: DiagnosticLogEntry?
+        repeat {
+            summary = store.entries.last {
+                $0.messageKey == "diagnostics.files.folder_operation"
+                    && $0.detail.contains("folderOperationID=" + operationID)
+            }
+            if summary == nil { try await Task.sleep(for: .milliseconds(20)) }
+        } while summary == nil && ProcessInfo.processInfo.systemUptime < deadline
+        let detail = try XCTUnwrap(summary?.detail)
+        for field in ["listingGETRequests=2", "listingPOSTRequests=0", "pageOffsets=0/2",
+                      "loadedEntries=3", "reportedTotal=3", "finalOffset=3", "result=complete"] {
+            XCTAssertTrue(detail.contains(field), field)
+        }
+        XCTAssertFalse(detail.contains("/fixture/ordinary"))
     }
 
     func testDirectoryVersionFallbackStillSucceedsForCompatibilityErrors() async throws {
@@ -2327,21 +2617,107 @@ final class NonPlaybackPolicyTests: XCTestCase {
         XCTAssertNil(fields["httpStatus"])
     }
 
-    func testDockerServiceDiscoveryKeepsLANAddressWhenDSMLoginUsesADomain() throws {
-        let container = DockerContainer(id: UUID(), name: "homeassistant", image: "homeassistant/home-assistant",
-                                        status: .online, cpu: nil, memoryText: "-", memoryBytes: nil, memoryPercent: nil, ports: ["8123->8123/tcp"])
+    func testDockerServiceDiscoveryMatchesActiveNASConnectionMode() throws {
+        let qb = DockerContainer(id: UUID(), name: "qbittorrent", image: "linuxserver/qbittorrent",
+                                 status: .online, cpu: nil, memoryText: "-", memoryBytes: nil, memoryPercent: nil, ports: ["8080->8080/tcp"])
         let domain = try XCTUnwrap(URL(string: "https://nas.example.test:5001"))
-        let candidates = DSMClient.endpointCandidates(for: container, baseURL: domain, lanHosts: ["192.168.1.20"])
-        XCTAssertEqual(candidates.first?.host, "192.168.1.20")
-        XCTAssertEqual(DSMClient.unverifiedFallbackEndpoint(for: container, candidates: candidates)?.host, "192.168.1.20")
-        let publicOnly = DSMClient.endpointCandidates(for: container, baseURL: domain, lanHosts: [])
-        XCTAssertNil(DSMClient.unverifiedFallbackEndpoint(for: container, candidates: publicOnly),
-                     "An unverified Docker port is not a configured public service endpoint")
+        let domainCandidates = DSMClient.endpointCandidates(for: qb, baseURL: domain, lanHosts: ["192.168.1.20"])
+        XCTAssertEqual(domainCandidates.first?.host, "nas.example.test")
+        XCTAssertEqual(domainCandidates.first?.scheme, "https")
+        XCTAssertEqual(domainCandidates.first?.port, 8080)
+        XCTAssertFalse(domainCandidates.contains(where: { $0.host == "192.168.1.20" }),
+                       "Domain NAS login must not leak LAN IP candidates for services like qBittorrent")
+        XCTAssertEqual(DSMClient.unverifiedFallbackEndpoint(for: qb, candidates: domainCandidates)?.host, "nas.example.test")
 
-        let jellyfin = DockerContainer(id: UUID(), name: "jellyfin", image: "jellyfin/jellyfin:latest",
-                                       status: .online, cpu: nil, memoryText: "-", memoryBytes: nil, memoryPercent: nil, ports: ["8096->8096/tcp"])
-        let jellyfinCandidates = DSMClient.endpointCandidates(for: jellyfin, baseURL: domain, lanHosts: ["192.168.1.20"])
-        XCTAssertEqual(DSMClient.unverifiedFallbackEndpoint(for: jellyfin, candidates: jellyfinCandidates)?.host, "192.168.1.20")
+        let lanBase = try XCTUnwrap(URL(string: "http://192.168.1.20:5000"))
+        let lanCandidates = DSMClient.endpointCandidates(for: qb, baseURL: lanBase, lanHosts: ["192.168.1.20"])
+        XCTAssertEqual(lanCandidates.first?.host, "192.168.1.20")
+        XCTAssertEqual(DSMClient.unverifiedFallbackEndpoint(for: qb, candidates: lanCandidates)?.host, "192.168.1.20")
+    }
+
+    func testReverseProxyEndpointMatchesHostModeAndEmptyPortsServices() throws {
+        let domain = try XCTUnwrap(URL(string: "https://nas.example.test:5001"))
+
+        let qbEmptyPorts = DockerContainer(
+            id: UUID(),
+            name: "qbittorrent",
+            image: "linuxserver/qbittorrent",
+            status: .online,
+            cpu: nil,
+            memoryText: "-",
+            memoryBytes: nil,
+            memoryPercent: nil,
+            ports: []
+        )
+        let qbRuleHTTP = DSMClient.DSMReverseProxyRule(
+            name: "qBittorrent LAN",
+            sourceHost: "other.example.test",
+            sourcePort: 8082,
+            sourceScheme: "http",
+            sourcePath: nil,
+            destinationPort: 8080
+        )
+        let qbRuleHTTPS = DSMClient.DSMReverseProxyRule(
+            name: "qBittorrent",
+            sourceHost: "*",
+            sourcePort: 8081,
+            sourceScheme: "https",
+            sourcePath: nil,
+            destinationPort: 8080
+        )
+        let resolvedQB = DSMClient.reverseProxyEndpoint(
+            for: qbEmptyPorts,
+            rules: [qbRuleHTTP, qbRuleHTTPS],
+            baseURL: domain
+        )
+        XCTAssertEqual(resolvedQB?.absoluteString, "https://nas.example.test:8081")
+
+        let jellyfinEmptyPorts = DockerContainer(
+            id: UUID(),
+            name: "jellyfin",
+            image: "jellyfin/jellyfin",
+            status: .online,
+            cpu: nil,
+            memoryText: "-",
+            memoryBytes: nil,
+            memoryPercent: nil,
+            ports: []
+        )
+        let jellyfinRule = DSMClient.DSMReverseProxyRule(
+            name: "Jellyfin Media",
+            sourceHost: nil,
+            sourcePort: 18096,
+            sourceScheme: "https",
+            sourcePath: nil,
+            destinationPort: 8096
+        )
+        let haEmptyPorts = DockerContainer(
+            id: UUID(),
+            name: "homeassistant",
+            image: "ghcr.io/home-assistant/home-assistant",
+            status: .online,
+            cpu: nil,
+            memoryText: "-",
+            memoryBytes: nil,
+            memoryPercent: nil,
+            ports: []
+        )
+        let haRule = DSMClient.DSMReverseProxyRule(
+            name: "Home Assistant",
+            sourceHost: "*",
+            sourcePort: 18123,
+            sourceScheme: "https",
+            sourcePath: nil,
+            destinationPort: 8123
+        )
+        XCTAssertEqual(
+            DSMClient.reverseProxyEndpoint(for: jellyfinEmptyPorts, rules: [jellyfinRule, haRule], baseURL: domain)?.absoluteString,
+            "https://nas.example.test:18096"
+        )
+        XCTAssertEqual(
+            DSMClient.reverseProxyEndpoint(for: haEmptyPorts, rules: [jellyfinRule, haRule], baseURL: domain)?.absoluteString,
+            "https://nas.example.test:18123"
+        )
     }
 
     func testInformationPageWidthUsesAvailableViewportAndCapsWideWindows() {
@@ -2388,6 +2764,70 @@ final class NonPlaybackPolicyTests: XCTestCase {
                                      status: .online, subtitle: "", detail: "", isMedia: false,
                                      cpu: nil, memoryText: nil, endpoint: domain, source: .manual)
         XCTAssertEqual(manual.preferredEndpoint(for: lan), domain)
+    }
+
+    func testRemoteDomainHomeAssistantWithoutReverseProxyDoesNotGenerateDomainFallback() async throws {
+        let ha = DockerContainer(
+            id: UUID(),
+            name: "homeassistant",
+            image: "ghcr.io/home-assistant/home-assistant",
+            status: .online,
+            cpu: nil,
+            memoryText: "-",
+            memoryBytes: nil,
+            memoryPercent: nil,
+            ports: ["8123->8123/tcp"]
+        )
+        let domain = try XCTUnwrap(URL(string: "https://nas.example.test:5001"))
+        let domainCandidates = DSMClient.endpointCandidates(for: ha, baseURL: domain, lanHosts: ["192.168.1.20"])
+        XCTAssertNil(DSMClient.unverifiedFallbackEndpoint(for: ha, candidates: domainCandidates, baseURL: domain))
+
+        let resolvedRemote = await DSMClient.resolveContainerEndpoint(
+            for: ha,
+            reverseProxyRules: [],
+            lanHosts: ["192.168.1.20"],
+            baseURL: domain,
+            sniffWebUIs: { _, _ in nil },
+            sniffProxyURL: { _, _ in nil },
+            findReachable: { _, _ in nil }
+        )
+        XCTAssertNotNil(resolvedRemote)
+        XCTAssertNil(resolvedRemote?.url, "Remote domain must not fabricate an unverified <domain>:8123 fallback")
+        XCTAssertEqual(resolvedRemote?.alternateURL?.absoluteString, "http://192.168.1.20:8123")
+
+        let remoteService = DSMClient.mapContainerService(
+            ha,
+            endpoint: resolvedRemote?.url,
+            alternateEndpoint: resolvedRemote?.alternateURL,
+            source: resolvedRemote?.source ?? .container,
+            verifiedWebUI: resolvedRemote?.verifiedWebUI ?? false
+        )
+        XCTAssertNil(remoteService.endpoint)
+        XCTAssertEqual(remoteService.alternateEndpoint?.absoluteString, "http://192.168.1.20:8123")
+        XCTAssertTrue(remoteService.usesLANOnlyEndpoint(for: domain))
+        XCTAssertFalse(remoteService.isLaunchpadVisible)
+
+        let lanBase = try XCTUnwrap(URL(string: "http://192.168.1.20:5000"))
+        let resolvedLAN = await DSMClient.resolveContainerEndpoint(
+            for: ha,
+            reverseProxyRules: [],
+            lanHosts: ["192.168.1.20"],
+            baseURL: lanBase,
+            sniffWebUIs: { _, _ in nil },
+            sniffProxyURL: { _, _ in nil },
+            findReachable: { _, _ in nil }
+        )
+        XCTAssertEqual(resolvedLAN?.url?.absoluteString, "http://192.168.1.20:8123")
+
+        let lanService = DSMClient.mapContainerService(
+            ha,
+            endpoint: resolvedLAN?.url,
+            alternateEndpoint: resolvedLAN?.alternateURL,
+            source: resolvedLAN?.source ?? .container,
+            verifiedWebUI: resolvedLAN?.verifiedWebUI ?? false
+        )
+        XCTAssertEqual(lanService.endpoint?.absoluteString, "http://192.168.1.20:8123")
+        XCTAssertTrue(lanService.isLaunchpadVisible)
     }
 
     func testJellyfinFileLookupRestoresAnAccountStoredUnderALibrarySubpath() throws {
@@ -2808,6 +3248,31 @@ final class NonPlaybackPolicyTests: XCTestCase {
         XCTAssertTrue(apiPortService.isJellyfin)
         XCTAssertEqual(apiPortService.webProfileName, "jellyfin")
         XCTAssertTrue(apiPortService.usesSystemInAppBrowser)
+    }
+
+    func testDeveloperConsoleOnJellyfinPortKeepsDeveloperWebProfile() {
+        let service = LaunchpadService(
+            id: UUID(),
+            name: "code-server",
+            iconText: "CS",
+            category: .tools,
+            status: .online,
+            subtitle: "",
+            detail: "",
+            isMedia: false,
+            cpu: nil,
+            memoryText: nil,
+            ports: ["18444"],
+            endpoint: URL(string: "https://console.example.invalid:18444")!,
+            source: .reverseProxy
+        )
+
+        XCTAssertTrue(service.isDeveloperConsole)
+        XCTAssertFalse(service.isJellyfin)
+        XCTAssertEqual(service.webProfileName, "developer")
+        XCTAssertFalse(service.forcesMobileWebMode)
+        XCTAssertFalse(service.usesSystemInAppBrowser)
+        XCTAssertTrue(service.prefersEnhancedWebMode)
     }
 
     func testArrSuiteServicesUseDistinctLaunchpadIconIdentities() {
@@ -3745,6 +4210,58 @@ final class NonPlaybackPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectoryEvidenceSurvivesPlaybackDiagnosticFlood() async throws {
+        let name = "diagnostic-folder-rotation-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = DiagnosticLogStore(defaults: defaults, persistenceKey: "entries")
+        store.record(.info, categoryKey: "diagnostics.category.dsm_api",
+                     messageKey: "diagnostics.files.folder_operation",
+                     details: ["folderOperationID": "A1234567", "listingRequests": "2", "finalOffset": "3"],
+                     retainForPlayback: true)
+        store.record(.info, categoryKey: "diagnostics.category.dsm_api",
+                     messageKey: "diagnostics.files.folder_search",
+                     details: ["folderOperationID": "A1234567", "matchedEntries": "1"],
+                     retainForPlayback: true)
+        for index in 0...1_000 {
+            store.record(.info, categoryKey: "test", messageKey: "playback_flood",
+                         details: ["index": String(index)], retainForPlayback: true)
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while store.entries.last?.detail != "index=1000", ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(store.entries.contains { $0.detail.contains("A1234567") })
+        let export = store.exportText(currentLaunchOnly: true)
+        XCTAssertTrue(export.contains("folderOperationID=A1234567"))
+        XCTAssertTrue(export.contains("finalOffset=3"))
+        XCTAssertTrue(export.contains("matchedEntries=1"))
+    }
+
+    @MainActor
+    func testPlaybackEvidenceSurvivesDiagnosticRotationAndReload() async throws {
+        let name = "diagnostic-retention-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let initial = DiagnosticLogEntry(date: Date(), level: .info, categoryKey: "test", messageKey: "startup_ring_only", detail: "")
+        defaults.set(try JSONEncoder().encode(Array(repeating: initial, count: 1_000)), forKey: "entries")
+        let store = DiagnosticLogStore(defaults: defaults, persistenceKey: "entries")
+        store.record(.info, categoryKey: "test", messageKey: "retained_playback_window",
+                     details: ["playbackTraceID": "fixture", "physicalFootprintBytes": "1234"], retainForPlayback: true)
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        while defaults.data(forKey: "entries.playback") == nil && ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertNotNil(defaults.data(forKey: "entries.playback"))
+        // Simulate rotation of the general log without generating a thousand console messages.
+        defaults.set(try JSONEncoder().encode([initial]), forKey: "entries")
+        let restored = DiagnosticLogStore(defaults: defaults, persistenceKey: "entries")
+        XCTAssertFalse(restored.entries.contains { $0.messageKey == "retained_playback_window" })
+        XCTAssertTrue(restored.exportText().contains("retained_playback_window"))
+        XCTAssertTrue(restored.exportText().contains("physicalFootprintBytes=1234"))
+    }
+
+    @MainActor
     func testContinuousDiagnosticsPersistBeforeLoggingStops() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "diagnostic-stream-\(UUID())"))
         let store = DiagnosticLogStore(defaults: defaults, persistenceKey: "entries")
@@ -3982,6 +4499,30 @@ final class NonPlaybackPolicyTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(contrast(resolvedDark, darkCanvas), 4.5)
             XCTAssertGreaterThanOrEqual(contrast(resolvedDark, darkSurface), 4.5)
         }
+
+        // Verify the resolved colors with the same glass stops used by the app.
+        for (style, isDark, overlay) in [(UIUserInterfaceStyle.light, false, 0.18), (.dark, true, 0.07)] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for (ink, fill) in [(AppTheme.secondaryInk, AppTheme.pillFill),
+                                (AppTheme.accentText, AppTheme.softAccent),
+                                (AppTheme.invertedForeground, AppTheme.invertedBackground)] {
+                XCTAssertGreaterThanOrEqual(contrast(UIColor(ink).resolvedColor(with: traits),
+                                                       UIColor(fill).resolvedColor(with: traits)), 4.5)
+            }
+            for stop in AppTheme.glassColors(dark: isDark) {
+                let canvas = UIColor(stop)
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                XCTAssertTrue(canvas.getRed(&r, green: &g, blue: &b, alpha: &a))
+                let fill = CGFloat(overlay)
+                let card = UIColor(red: fill + (1 - fill) * r, green: fill + (1 - fill) * g,
+                                   blue: fill + (1 - fill) * b, alpha: 1)
+                for ink in [DeviceInformationStyle.note, AppTheme.accentText, MediaReadableInk.direct] {
+                    let text = UIColor(ink).resolvedColor(with: traits)
+                    XCTAssertGreaterThanOrEqual(contrast(text, canvas), 4.5)
+                    XCTAssertGreaterThanOrEqual(contrast(text, card), 4.5)
+                }
+            }
+        }
     }
 
     func testP2MediaInformationPageLayoutThresholds() {
@@ -4007,20 +4548,51 @@ final class NonPlaybackPolicyTests: XCTestCase {
             .appendingPathComponent("Nastart")
 
         let migratedBatch2And3Files = [
+            "Features/Devices/DevicesView.swift",
             "Features/Devices/DeviceStatusViews.swift",
-            "Features/Launchpad/EmbyLibraryView.swift",
-            "Features/Launchpad/PlexLibraryView.swift",
-            "Features/Launchpad/NavidromeLibraryView.swift",
+            "Features/Launchpad/AudioAirPlayDiagnostics.swift",
             "Features/Launchpad/AudioStationLibraryView.swift",
-            "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
+            "Features/Launchpad/EmbyLibraryView.swift",
+            "Features/Launchpad/LaunchpadConnectionViews.swift",
             "Features/Launchpad/LaunchpadDirectMediaSetupView.swift",
+            "Features/Launchpad/LaunchpadLayoutViews.swift",
+            "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
             "Features/Launchpad/LaunchpadServiceDetailViews.swift",
+            "Features/Launchpad/NavidromeLibraryView.swift",
+            "Features/Launchpad/PlexLibraryView.swift",
+            "Features/Mine/MineView.swift",
+            "Features/Mine/ThirdPartyAcknowledgementsView.swift",
             "Features/Tasks/TasksView.swift",
         ]
         for rel in migratedBatch2And3Files {
             let source = try String(contentsOf: appRoot.appendingPathComponent(rel), encoding: .utf8)
             XCTAssertFalse(source.contains(".nastartPageTheme()"),
                            "\(rel) regressed to non-continuous .nastartPageTheme()")
+            XCTAssertFalse(source.contains(".nastartStackedPageList()"),
+                           "\(rel) regressed to non-continuous .nastartStackedPageList()")
+        }
+
+        let launchpadSource = try String(
+            contentsOf: appRoot.appendingPathComponent("Features/Launchpad/LaunchpadView.swift"),
+            encoding: .utf8
+        )
+        let nonContinuousCalls = launchpadSource.components(separatedBy: ".nastartPageTheme()").count - 1
+        XCTAssertEqual(nonContinuousCalls, 1,
+                       "Only the black-toolbar video player sheet in LaunchpadView.swift may use plain .nastartPageTheme()")
+
+        let tvRoot = appRoot.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("tvos/NastartTV/Sources")
+        let tvEnumerator = try XCTUnwrap(FileManager.default.enumerator(at: tvRoot, includingPropertiesForKeys: nil))
+        for case let fileURL as URL in tvEnumerator where fileURL.pathExtension == "swift" {
+            let source = try String(contentsOf: fileURL, encoding: .utf8)
+            if fileURL.lastPathComponent == "TVViews.swift" {
+                let tvBareCount = source.components(separatedBy: ".tvPageTheme()").count - 1
+                XCTAssertEqual(tvBareCount, 1,
+                               "Expected only TVMediaDetailOfflineScene in TVViews.swift to keep bare .tvPageTheme()")
+            } else {
+                XCTAssertFalse(source.contains(".tvPageTheme()"),
+                               "tvOS \(fileURL.lastPathComponent) regressed to non-continuous .tvPageTheme()")
+            }
         }
 
         // Strict functional-text files must not silently drop back to dimmed .secondary outside system icons.
@@ -4028,6 +4600,7 @@ final class NonPlaybackPolicyTests: XCTestCase {
             "Features/Devices/DeviceStatusViews.swift",
             "Features/Launchpad/LaunchpadDirectMediaSetupView.swift",
             "Features/Launchpad/LaunchpadMediaLibraryViews.swift",
+            "Features/Mine/ThirdPartyAcknowledgementsView.swift",
         ] {
             let source = try String(contentsOf: appRoot.appendingPathComponent(rel), encoding: .utf8)
             XCTAssertFalse(source.contains(".foregroundStyle(.secondary)"),
@@ -4257,7 +4830,7 @@ private final class EndpointPreparationFixture {
     func login(prepare: Bool = true, endpoints: DSMConnectionEndpoints? = nil) async throws -> DSMLoginResult {
         try await DSMClient.login(endpoints: endpoints ?? self.endpoints,
             account: "fixture-account", password: "fixture-password", preferredRoute: .external,
-            prepareConfiguredEndpoints: prepare, urlSession: session)
+            prepareConfiguredEndpoints: prepare, urlSession: session, loginCooldown: DSMLoginCooldown(defaults: nil))
     }
 
     func finishMetadata(host: String, body: String? = nil, responseURL: URL? = nil) {
@@ -4364,7 +4937,7 @@ private final class EndpointPreparationProtocol: URLProtocol {
 }
 
 private final class AuthenticationAPIFixture {
-    let baseURL = URL(string: "https://authentication.example.test")!
+    let baseURL: URL
     let session: URLSession
     private let id = UUID().uuidString
     private let lock = NSLock()
@@ -4375,7 +4948,10 @@ private final class AuthenticationAPIFixture {
     var loginAttempts: Int { lock.lock(); defer { lock.unlock() }; return credentialPosts }
     var lastCredentialForm: String? { lock.lock(); defer { lock.unlock() }; return credentialForm }
 
-    init(failFileStation: Bool = false, loginResponses: [String]? = nil, loginHTTPStatus: Int = 200) {
+    init(failFileStation: Bool = false, loginResponses: [String]? = nil, loginHTTPStatus: Int = 200,
+         uniqueOrigin: Bool = false) {
+        baseURL = uniqueOrigin ? URL(string: "https://\(id.lowercased()).example.test")!
+            : URL(string: "https://authentication.example.test")!
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FolderAPIProtocol.self]
         configuration.httpAdditionalHeaders = ["X-Folder-Fixture": id,
@@ -4429,8 +5005,11 @@ private final class FolderAPIFixture {
     private let id = UUID().uuidString
     private let lock = NSLock()
     private let codes: [Int?]
+    private let maximumVersion: Int
+    private let retriesEachGET: Bool
     private let firstTransportError: URLError.Code?
     private let malformedFirstResponse: Bool
+    private let listingPayloads: [String]
     private let transportErrorAttempts: Int
     private var attempts = 0
     private var listQuery: String?
@@ -4438,8 +5017,12 @@ private final class FolderAPIFixture {
     var lastListQuery: String? { lock.lock(); defer { lock.unlock() }; return listQuery }
 
     init(codes: [Int?], firstTransportError: URLError.Code? = nil,
-         transportErrorAttempts: Int = 1, malformedFirstResponse: Bool = false) {
+         transportErrorAttempts: Int = 1, malformedFirstResponse: Bool = false, maximumVersion: Int = 2,
+         retriesEachGET: Bool = false, listingPayloads: [String] = [#"{"files":[],"total":0}"#]) {
         self.codes = codes
+        self.listingPayloads = listingPayloads
+        self.maximumVersion = maximumVersion
+        self.retriesEachGET = retriesEachGET
         self.firstTransportError = firstTransportError
         self.transportErrorAttempts = transportErrorAttempts
         self.malformedFirstResponse = malformedFirstResponse
@@ -4459,7 +5042,7 @@ private final class FolderAPIFixture {
         let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
         let query = components?.queryItems ?? []
         if query.first(where: { $0.name == "api" })?.value == "SYNO.API.Info" {
-            return Data(#"{"success":true,"data":{"SYNO.FileStation.List":{"path":"entry.cgi","minVersion":1,"maxVersion":2}}}"#.utf8)
+            return Data(#"{"success":true,"data":{"SYNO.FileStation.List":{"path":"entry.cgi","minVersion":1,"maxVersion":\#(maximumVersion)}}}"#.utf8)
         }
         lock.lock()
         let code = codes[min(attempts, codes.count - 1)]
@@ -4467,11 +5050,540 @@ private final class FolderAPIFixture {
         listQuery = components?.percentEncodedQuery
         let attempt = attempts
         lock.unlock()
-        XCTAssertEqual(query.first(where: { $0.name == "_sid" })?.value, "file")
+        if request.httpMethod != "POST" {
+            XCTAssertEqual(query.first(where: { $0.name == "_sid" })?.value, "file")
+        }
+        if retriesEachGET, request.httpMethod != "POST", attempt % 2 == 1 { throw URLError(.networkConnectionLost) }
         if attempt <= transportErrorAttempts, let firstTransportError { throw URLError(firstTransportError) }
         if attempt == 1, malformedFirstResponse { return Data("not-json".utf8) }
         if let code { return Data("{\"success\":false,\"error\":{\"code\":\(code)}}".utf8) }
-        return Data(#"{"success":true,"data":{"files":[],"total":0}}"#.utf8)
+        let payload = listingPayloads[min(attempt - 1, listingPayloads.count - 1)]
+        return Data(#"{"success":true,"data":\#(payload)}"#.utf8)
+    }
+}
+
+@MainActor
+final class DSMFileChangeTests: XCTestCase {
+    func testCreateFolderEncodesNameAndDisallowsCreatingParents() async throws {
+        let fixture = FileChangeFixture()
+        try await fixture.change(.createFolder(name: "新目录 &+"), at: "/video/Archive")
+        let write = try XCTUnwrap(fixture.writes.first)
+        XCTAssertEqual(fixture.writes.count, 1)
+        XCTAssertEqual(write["api"], "SYNO.FileStation.CreateFolder")
+        XCTAssertEqual(write["method"], "create")
+        XCTAssertEqual(write["_sid"], "synthetic-file-session")
+        XCTAssertEqual(write["force_parent"], "false")
+        XCTAssertEqual(fixture.array(write["folder_path"]), ["/video/Archive"])
+        XCTAssertEqual(fixture.array(write["name"]), ["新目录 &+"])
+    }
+
+    func testRenameChecksTheCurrentItemAndSendsOneMutation() async throws {
+        let fixture = FileChangeFixture()
+        let item = fixture.file()
+        try await fixture.change(.rename(item: item, name: "新名称.txt"))
+        let write = try XCTUnwrap(fixture.writes.first)
+        XCTAssertEqual(fixture.readMethods, ["query", "getinfo"])
+        XCTAssertEqual(write["api"], "SYNO.FileStation.Rename")
+        XCTAssertEqual(fixture.array(write["path"]), [item.path])
+        XCTAssertEqual(fixture.array(write["name"]), ["新名称.txt"])
+        XCTAssertNil(write["overwrite"])
+    }
+
+    func testDeleteIsNonrecursiveAndRefusesAReplacedFile() async throws {
+        let fixture = FileChangeFixture()
+        try await fixture.change(.deleteFile(item: fixture.file()))
+        let write = try XCTUnwrap(fixture.writes.first)
+        XCTAssertEqual(write["api"], "SYNO.FileStation.Delete")
+        XCTAssertEqual(write["recursive"], "false")
+
+        let changed = FileChangeFixture(isDirectory: true)
+        do {
+            try await changed.change(.deleteFile(item: changed.file()))
+            XCTFail("A file replaced by a directory must be reviewed before writing")
+        } catch DSMFileChangeError.itemChanged {}
+        XCTAssertTrue(changed.writes.isEmpty)
+    }
+
+    func testRefusesParentAndRootTargetsBeforeNetworkAccess() async throws {
+        let fixture = FileChangeFixture()
+        for (folder, change) in [
+            ("/", DSMFileChange.createFolder(name: "new")),
+            ("/video/..", .createFolder(name: "new")),
+            ("/video", .createFolder(name: "new/another")),
+            ("/video/Archive", .deleteFile(item: fixture.file())),
+            ("/video", .deleteFile(item: fixture.file(isDirectory: true)))
+        ] {
+            do {
+                try await fixture.change(change, at: folder)
+                XCTFail("Expected target validation")
+            } catch DSMFileChangeError.invalidTarget {}
+        }
+        XCTAssertTrue(fixture.readMethods.isEmpty)
+        XCTAssertTrue(fixture.writes.isEmpty)
+    }
+
+    func testConnectionChangeAfterDiscoveryPreventsWrite() async throws {
+        let fixture = FileChangeFixture()
+        var checks = 0
+        do {
+            try await fixture.change(.createFolder(name: "draft")) {
+                checks += 1
+                return checks == 1
+            }
+            XCTFail("The old session must not mutate the folder")
+        } catch DSMFileChangeError.sourceChanged {}
+        XCTAssertEqual(fixture.readMethods, ["query"])
+        XCTAssertTrue(fixture.writes.isEmpty)
+    }
+
+    func testAmbiguousWriteResultDoesNotRetry() async throws {
+        let fixture = FileChangeFixture(writeDropsConnection: true)
+        do {
+            try await fixture.change(.createFolder(name: "draft"))
+            XCTFail("A lost write response cannot be reported as success")
+        } catch DSMFileChangeError.unconfirmed {}
+        XCTAssertEqual(fixture.writes.count, 1)
+    }
+
+    func testUploadUsesOneMultipartPostAndReportsAnExistingFile() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try Data("synthetic contents".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let fixture = FileChangeFixture()
+        try await fixture.change(.upload(file: file), at: "/video/Archive")
+        XCTAssertEqual(fixture.readMethods, ["query", "write"])
+        XCTAssertEqual(fixture.writes.count, 1)
+        let upload = try XCTUnwrap(fixture.writes.first)
+        XCTAssertTrue(upload["content-type"]?.hasPrefix("multipart/form-data; boundary=") == true)
+        XCTAssertEqual(upload["cookie"], "id=synthetic-file-session")
+        XCTAssertGreaterThan(Int(upload["content-length"] ?? "") ?? 0, 18)
+
+        let occupied = FileChangeFixture(uploadCollision: true)
+        do {
+            try await occupied.change(.upload(file: file))
+            XCTFail("An existing file must block the upload")
+        } catch DSMFileChangeError.fileExists {}
+        XCTAssertEqual(occupied.writes.count, 1)
+
+        let readOnly = FileChangeFixture(denyTextWrite: true)
+        do {
+            try await readOnly.change(.upload(file: file))
+            XCTFail("A read-only destination cannot accept uploaded bytes")
+        } catch DSMFileChangeError.permissionDenied {}
+        XCTAssertTrue(readOnly.writes.isEmpty)
+    }
+
+    func testUploadBodyKeepsBinaryFileLastAndDoesNotStoreAuthentication() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("样本+\".txt")
+        let bytes = Data((0..<270_000).map { UInt8(truncatingIfNeeded: $0) })
+        try bytes.write(to: file)
+        let body = try DSMFileUploadBody.prepare(file: file, fields: [
+            URLQueryItem(name: "api", value: "SYNO.FileStation.Upload"),
+            URLQueryItem(name: "path", value: "/video/Archive"),
+            URLQueryItem(name: "create_parents", value: "false")
+        ])
+        defer { try? FileManager.default.removeItem(at: body.url) }
+        let data = try Data(contentsOf: body.url)
+        let binary = try XCTUnwrap(data.range(of: bytes))
+        let metadata = String(decoding: data[..<binary.lowerBound], as: UTF8.self)
+        let boundary = try XCTUnwrap(body.contentType.components(separatedBy: "boundary=").last)
+        XCTAssertEqual(body.byteCount, UInt64(data.count))
+        XCTAssertTrue(metadata.contains("name=\"path\"\r\n\r\n/video/Archive\r\n"))
+        XCTAssertTrue(metadata.contains("name=\"create_parents\"\r\n\r\nfalse\r\n"))
+        XCTAssertTrue(metadata.hasSuffix("filename=\"样本+\\\".txt\"\r\nContent-Type: application/octet-stream\r\n\r\n"))
+        XCTAssertFalse(metadata.contains("name=\"overwrite\""))
+        XCTAssertFalse(metadata.contains("name=\"_sid\""))
+        XCTAssertEqual(data[binary.upperBound...], Data("\r\n--\(boundary)--\r\n".utf8))
+    }
+
+    func testTextCreationRequiresTheSignedInAccountToHaveWritePermission() async throws {
+        let readOnly = FileChangeFixture(denyTextWrite: true)
+        do {
+            try await readOnly.change(.createText(name: "notes.md", text: "# draft"))
+            XCTFail("An account without write permission cannot create text")
+        } catch DSMFileChangeError.permissionDenied {}
+        XCTAssertEqual(readOnly.readMethods, ["query", "write"])
+        XCTAssertTrue(readOnly.writes.isEmpty)
+
+        let writable = FileChangeFixture()
+        try await writable.change(.createText(name: "项目.md", text: "# 记录"))
+        XCTAssertEqual(writable.permissionFields["create_only"], "true")
+        XCTAssertEqual(writable.permissionFields["filename"], #""项目.md""#)
+        XCTAssertNil(writable.permissionFields["overwrite"])
+        XCTAssertEqual(writable.writes.count, 1)
+    }
+
+    func testTextEditorRefusesReadOnlyFilesAndUnsupportedText() async throws {
+        let readOnly = FileChangeFixture(denyTextWrite: true)
+        do {
+            _ = try await readOnly.editableText()
+            XCTFail("Read-only files must never enter edit mode")
+        } catch DSMFileChangeError.permissionDenied {}
+        XCTAssertEqual(readOnly.readMethods, ["query", "write"])
+        XCTAssertEqual(readOnly.permissionFields["create_only"], "false")
+        XCTAssertTrue(readOnly.writes.isEmpty)
+
+        XCTAssertThrowsError(try DSMTextFormat.decode(Data([0xff, 0xfe, 0x00])))
+        XCTAssertThrowsError(try DSMTextFormat.decode(Data(repeating: 65, count: DSMTextFormat.maximumBytes + 1)))
+        let bom = Data([0xef, 0xbb, 0xbf])
+        XCTAssertEqual(try DSMTextFormat.encode("新", preservingBOMFrom: bom), bom + Data("新".utf8))
+    }
+
+    func testTextEditChecksCurrentBytesBeforeOverwriting() async throws {
+        let changed = FileChangeFixture()
+        do {
+            try await changed.change(.editText(item: changed.file(), original: Data("old draft".utf8), text: "new draft"))
+            XCTFail("Another writer's changes must be reviewed before saving")
+        } catch DSMFileChangeError.itemChanged {}
+        XCTAssertEqual(changed.readMethods, ["query", "write", "download"])
+        XCTAssertTrue(changed.writes.isEmpty)
+
+        let current = FileChangeFixture()
+        let snapshot = try await current.editableText()
+        XCTAssertEqual(snapshot, Data("remote text".utf8))
+        try await current.change(.editText(item: current.file(), original: snapshot, text: "new draft"))
+        XCTAssertEqual(current.permissionFields["overwrite"], "true")
+        XCTAssertEqual(current.writes.count, 1)
+    }
+
+    func testJSONEditorDistinguishesFileStationErrorsFromAttachedFileContents() async throws {
+        let payload = Data(#"{"success":false,"error":{"code":119}}"#.utf8)
+        let failed = FileChangeFixture(remoteContent: payload, responseMIME: "application/json")
+        do {
+            _ = try await failed.editableText(name: "config.json")
+            XCTFail("An API error must never become the edit baseline")
+        } catch DSMClientError.apiFailed(let code) {
+            XCTAssertEqual(code, 119)
+        }
+        XCTAssertTrue(failed.writes.isEmpty)
+
+        let attached = FileChangeFixture(remoteContent: payload,
+            disposition: #"attachment; filename="config.json""#)
+        let contents = try await attached.editableText(name: "config.json")
+        XCTAssertEqual(contents, payload)
+        XCTAssertEqual(attached.downloadMode, #""download""#)
+    }
+
+    func testTextChangedToNonTextOpensConflictRecoveryWithoutUploading() async throws {
+        let fixture = FileChangeFixture(remoteContent: Data([65, 0, 66]))
+        do {
+            try await fixture.change(.editText(item: fixture.file(), original: Data("original".utf8), text: "draft"))
+            XCTFail("The new remote bytes must be treated as a conflict")
+        } catch DSMFileChangeError.itemChanged {}
+        XCTAssertTrue(fixture.writes.isEmpty)
+    }
+
+    func testTextEditUsesExistingFileStationSessionWhenDomainProxyDropsCookies() async throws {
+        for dropsCookies in [false, true] {
+            let fixture = FileChangeFixture(proxyDropsCookies: dropsCookies)
+            let snapshot = try await fixture.editableText()
+            XCTAssertEqual(snapshot, Data("remote text".utf8))
+            try await fixture.change(.editText(item: fixture.file(), original: snapshot, text: "edited"))
+            XCTAssertEqual(fixture.readMethods, ["query", "write", "download", "query", "write", "download"])
+            XCTAssertEqual(fixture.writes.count, 1)
+        }
+    }
+
+    func testDomainTextUploadWithLostResponseIsNotResubmitted() async throws {
+        let fixture = FileChangeFixture(writeDropsConnection: true, proxyDropsCookies: true)
+        let original = try await fixture.editableText()
+        do {
+            try await fixture.change(.editText(item: fixture.file(), original: original, text: "edit"))
+            XCTFail("A lost response must leave the edit result unconfirmed")
+        } catch DSMFileChangeError.unconfirmed {}
+        XCTAssertEqual(fixture.writes.count, 1)
+    }
+
+    func testExpandedTextFormatSupportAndMIMEValidation() {
+        for name in [
+            "docker-compose.yaml", "config.yml", "app.ini", "nginx.conf", "settings.cfg",
+            "Cargo.toml", "data.json", "pom.xml", ".env", ".env.local", "deploy.sh",
+            "script.py", "App.swift", "movie.srt", "subs.ass", "song.lrc", "server.log",
+            "Dockerfile", "Makefile", ".gitignore"
+        ] {
+            XCTAssertTrue(DSMTextFormat.supports(name), "Expected supported format: \(name)")
+        }
+        for name in ["movie.mkv", "photo.jpg", "archive.zip", "disc.iso", "track.mp3"] {
+            XCTAssertFalse(DSMTextFormat.supports(name), "Expected unsupported binary format: \(name)")
+        }
+        XCTAssertEqual(DSMTextFormat.normalizedCreateName("config.yaml", format: .txt), "config.yaml")
+        XCTAssertEqual(DSMTextFormat.normalizedCreateName(".env", format: .txt), ".env")
+        XCTAssertEqual(DSMTextFormat.normalizedCreateName("Dockerfile", format: .txt), "Dockerfile")
+        XCTAssertEqual(DSMTextFormat.normalizedCreateName("notes", format: .ini), "notes.ini")
+
+        XCTAssertEqual(DSMTextFormat.previewableText(data: Data("key: value\n".utf8)), "key: value\n")
+        XCTAssertNil(DSMTextFormat.previewableText(data: Data([0x41, 0x00, 0x42])))
+        XCTAssertNil(DSMTextFormat.previewableText(data: Data(repeating: 65, count: DSMTextFormat.maximumBytes + 1)))
+
+        XCTAssertTrue(DSMTextFormat.allowsDownloadedMIME("text/html", for: "index.html"))
+        XCTAssertFalse(DSMTextFormat.allowsDownloadedMIME("text/html", for: "config.yaml"))
+        XCTAssertTrue(DSMTextFormat.allowsDownloadedMIME("application/json", for: "data.json"))
+        XCTAssertEqual(DSMTextFormat.downloadError(Data("{\"success\":false,\"error\":{\"code\":408}}".utf8))?.code, 408)
+        XCTAssertNil(DSMTextFormat.downloadError(Data("{\"success\":true}".utf8)))
+    }
+
+    func testTextEditDualClientRaceDocumentsNonAtomicOverwriteWindow() async throws {
+        // Case 1: Writer B commits BEFORE Writer A's pre-save re-read -> A detects itemChanged, 0 uploads.
+        let caughtBeforeReread = FileChangeFixture(remoteContent: Data("writer B v2".utf8))
+        do {
+            try await caughtBeforeReread.change(.editText(item: caughtBeforeReread.file(),
+                                                          original: Data("shared v1".utf8),
+                                                          text: "writer A draft"))
+            XCTFail("Conflict committed before re-read must abort without overwriting")
+        } catch DSMFileChangeError.itemChanged {}
+        XCTAssertEqual(caughtBeforeReread.readMethods, ["query", "write", "download"])
+        XCTAssertTrue(caughtBeforeReread.writes.isEmpty)
+
+        // Case 2: Writer B commits BETWEEN Writer A's re-read and upload (TOCTOU window).
+        // SYNO.FileStation.Upload v2 has no ETag / If-Match precondition, so A still sends 1 upload.
+        let toctou = FileChangeFixture(remoteContent: Data("shared v1".utf8),
+                                       mutateAfterDownload: Data("writer B v2".utf8))
+        let snapshot = try await toctou.editableText()
+        XCTAssertEqual(snapshot, Data("shared v1".utf8))
+        try await toctou.change(.editText(item: toctou.file(), original: snapshot, text: "writer A draft"))
+        XCTAssertEqual(toctou.permissionFields["overwrite"], "true")
+        XCTAssertEqual(toctou.writes.count, 1)
+        XCTAssertEqual(toctou.currentRemoteContent, Data("writer B v2".utf8),
+                       "Protocol fixture explicitly marks the non-atomic race window between re-read and upload")
+    }
+
+    func testTextEditOneMiBBoundaryBOMAndTimeoutNoBlindRetry() async throws {
+        let bom = Data([0xef, 0xbb, 0xbf])
+        for ext in ["txt", "md", "csv"] {
+            XCTAssertTrue(DSMTextFormat.supports("note.\(ext)"))
+            let encoded = try DSMTextFormat.encode("内容", preservingBOMFrom: bom)
+            XCTAssertEqual(encoded, bom + Data("内容".utf8))
+            XCTAssertEqual(try DSMTextFormat.decode(encoded), "内容")
+        }
+        let exactLimit = Data(repeating: 65, count: DSMTextFormat.maximumBytes)
+        XCTAssertEqual(try DSMTextFormat.decode(exactLimit).utf8.count, DSMTextFormat.maximumBytes)
+        XCTAssertThrowsError(try DSMTextFormat.decode(exactLimit + Data([66])))
+        let exactText = String(repeating: "A", count: DSMTextFormat.maximumBytes - bom.count)
+        XCTAssertTrue(DSMTextFormat.fits(exactText, preservingBOMFrom: bom))
+        XCTAssertFalse(DSMTextFormat.fits(exactText + "A", preservingBOMFrom: bom))
+
+        let dropped = FileChangeFixture(writeDropsConnection: true)
+        do {
+            try await dropped.change(.editText(item: dropped.file(), original: Data("remote text".utf8), text: "draft"))
+            XCTFail("Dropped upload must surface unconfirmed instead of silently succeeding or retrying")
+        } catch DSMFileChangeError.unconfirmed {}
+        XCTAssertEqual(dropped.writes.count, 1, "Timeout/drop must never blindly retry an upload")
+    }
+
+    func testConflictCopyNamingAndCreateTextEscapeHatchDoesNotOverwriteOriginal() async throws {
+        let fixedDate = Date(timeIntervalSince1970: 1_766_193_723) // 2025-12-20 01:22:03 UTC
+        let txtCopy = DSMTextFormat.conflictCopyName(for: "clip.txt", now: fixedDate)
+        XCTAssertEqual(txtCopy, "clip-copy-20251220-012203.txt")
+        XCTAssertTrue(DSMFileChange.validName(txtCopy))
+
+        let dotCopy = DSMTextFormat.conflictCopyName(for: ".env", now: fixedDate)
+        XCTAssertEqual(dotCopy, ".env.copy-20251220-012203")
+        XCTAssertTrue(DSMFileChange.validName(dotCopy))
+        XCTAssertTrue(DSMTextFormat.supports(dotCopy))
+
+        let noExtCopy = DSMTextFormat.conflictCopyName(for: "Dockerfile", now: fixedDate)
+        XCTAssertEqual(noExtCopy, "Dockerfile-copy-20251220-012203.txt")
+        XCTAssertTrue(DSMFileChange.validName(noExtCopy))
+        XCTAssertTrue(DSMTextFormat.supports(noExtCopy))
+        let longName = String(repeating: "字", count: 83) + ".json"
+        let longCopy = DSMTextFormat.conflictCopyName(for: longName, now: fixedDate)
+        XCTAssertTrue(DSMFileChange.validName(longCopy))
+        XCTAssertTrue(longCopy.hasSuffix(".json"))
+
+        let fixture = FileChangeFixture(remoteContent: Data("newer remote".utf8))
+        do {
+            try await fixture.change(.editText(item: fixture.file(), original: Data("stale original".utf8), text: "my draft"))
+            XCTFail("Stale edit must fail with itemChanged")
+        } catch DSMFileChangeError.itemChanged {}
+        XCTAssertTrue(fixture.writes.isEmpty)
+
+        // Saving draft via conflict-copy escape hatch uses createText (create_only=true, no overwrite of original).
+        try await fixture.change(.createText(name: txtCopy, text: "my draft"))
+        XCTAssertEqual(fixture.writes.count, 1)
+        XCTAssertEqual(fixture.permissionFields["create_only"], "true")
+        XCTAssertEqual(fixture.permissionFields["filename"], "\"\(txtCopy)\"")
+        XCTAssertNil(fixture.permissionFields["overwrite"])
+        XCTAssertTrue(fixture.writes.first?["content-type"]?.hasPrefix("multipart/form-data;") == true)
+    }
+}
+
+private final class FileChangeFixture {
+    private let id = UUID().uuidString
+    private let lock = NSLock()
+    private let url: URL
+    private let proxyDropsCookies: Bool?
+    private let transport: URLSession
+    private let isDirectory: Bool
+    private let writeDropsConnection: Bool
+    private let uploadCollision: Bool
+    private let denyTextWrite: Bool
+    private let mutateAfterDownload: Data?
+    private var remoteData: Data
+    private var didMutateAfterDownload = false
+    private var readLog: [String] = []
+    private var writeLog: [[String: String]] = []
+    private var permissionLog: [String: String] = [:]
+    private var downloadModeLog: String?
+
+    init(isDirectory: Bool = false, writeDropsConnection: Bool = false, uploadCollision: Bool = false,
+         denyTextWrite: Bool = false, remoteContent: Data = Data("remote text".utf8),
+         mutateAfterDownload: Data? = nil, responseMIME: String = "application/octet-stream",
+         disposition: String? = nil, proxyDropsCookies: Bool? = nil) {
+        self.proxyDropsCookies = proxyDropsCookies
+        url = URL(string: proxyDropsCookies == true ? "https://file-changes.example.test:5443/nas"
+            : proxyDropsCookies == false ? "https://127.0.0.1:5443" : "https://file-changes.example.test:5443")!
+        self.isDirectory = isDirectory
+        self.writeDropsConnection = writeDropsConnection
+        self.uploadCollision = uploadCollision
+        self.denyTextWrite = denyTextWrite
+        self.remoteData = remoteContent
+        self.mutateAfterDownload = mutateAfterDownload
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FolderAPIProtocol.self]
+        var headers = ["X-Folder-Fixture": id, "X-Fixture-Content-Type": responseMIME]
+        headers["X-Fixture-Download-Disposition"] = disposition
+        configuration.httpAdditionalHeaders = headers
+        transport = URLSession(configuration: configuration)
+        FolderAPIProtocol.install(id: id) { [weak self] request in
+            guard let self else { throw URLError(.cancelled) }
+            return try self.reply(to: request)
+        }
+    }
+
+    deinit {
+        transport.invalidateAndCancel()
+        FolderAPIProtocol.remove(id: id)
+    }
+
+    var readMethods: [String] { lock.withLock { readLog } }
+    var writes: [[String: String]] { lock.withLock { writeLog } }
+    var permissionFields: [String: String] { lock.withLock { permissionLog } }
+    var currentRemoteContent: Data { lock.withLock { remoteData } }
+    var downloadMode: String? { lock.withLock { downloadModeLog } }
+
+    func file(isDirectory: Bool = false, name: String = "clip.txt") -> FileItem {
+        FileItem(id: UUID(), name: name, subtitle: "/video/\(name)", path: "/video/\(name)",
+                 kind: isDirectory ? .folder : .text, sizeText: nil, children: [])
+    }
+
+    @MainActor
+    func change(_ action: DSMFileChange, at folder: String = "/video", current: () -> Bool = { true }) async throws {
+        try await DSMClient(baseURL: url, urlSession: transport).changeFile(
+            session: session, folderPath: folder, change: action, targetIsCurrent: current)
+    }
+
+    @MainActor
+    func editableText(name: String = "clip.txt") async throws -> Data {
+        try await DSMClient(baseURL: url, urlSession: transport).editableText(session: session, folder: "/video", item: file(name: name)) { true }
+    }
+
+    private var session: DSMSession {
+        let session = DSMSession(baseURL: url, sid: "synthetic-dsm-session", fileStationSID: "synthetic-file-session",
+                                 account: "fixture", allowsSelfSignedCertificates: false, deviceID: nil)
+        return session
+    }
+
+    func array(_ value: String?) -> [String]? {
+        guard let value else { return nil }
+        return try? JSONDecoder().decode([String].self, from: Data(value.utf8))
+    }
+
+    private func reply(to request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.url?.host, url.host)
+        XCTAssertEqual(request.url?.port, url.port)
+        var requestFields = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+        XCTAssertFalse(requestFields?.queryItems?.contains { $0.name == "_sid" } == true && proxyDropsCookies != nil)
+        if request.httpMethod == "POST" {
+            XCTAssertNil(request.url?.query)
+            if request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data;") == true {
+                XCTAssertEqual(request.url?.path, url.path + "/webapi/entry.cgi")
+                let headers = ["Content-Type", "Content-Length", "Cookie"].map {
+                    ($0.lowercased(), request.value(forHTTPHeaderField: $0) ?? "")
+                }
+                lock.withLock { writeLog.append(Dictionary(uniqueKeysWithValues: headers)) }
+                if proxyDropsCookies == true {
+                    let data = try requestBody(request)
+                    let document = String(decoding: data, as: UTF8.self)
+                    let token = document.range(of: "name=\"_sid\"\r\n\r\nsynthetic-file-session\r\n")
+                    let filePart = document.range(of: "name=\"file\";")
+                    guard let token, let filePart, token.lowerBound < filePart.lowerBound else {
+                        return Data(#"{"success":false,"error":{"code":119}}"#.utf8)
+                    }
+                }
+                if writeDropsConnection { throw URLError(.networkConnectionLost) }
+                return uploadCollision ? Data(#"{"success":false,"error":{"code":1805}}"#.utf8)
+                    : Data(#"{"success":true}"#.utf8)
+            }
+            requestFields?.percentEncodedQuery = String(data: try requestBody(request), encoding: .utf8)
+        }
+        let items = requestFields?.queryItems ?? []
+        let method = items.first(where: { $0.name == "method" })?.value ?? ""
+        if request.httpMethod == "POST" {
+            let path = method == "download" && proxyDropsCookies == true ? "/webapi/FileStation/download.cgi" : "/webapi/entry.cgi"
+            XCTAssertEqual(request.url?.path, url.path + path)
+        }
+        if request.httpMethod == "POST", !["write", "download"].contains(method) {
+            lock.withLock { writeLog.append(Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, new in new })) }
+            if writeDropsConnection { throw URLError(.networkConnectionLost) }
+            return Data(#"{"success":true}"#.utf8)
+        }
+        lock.withLock { readLog.append(method) }
+        if ["write", "download"].contains(method), proxyDropsCookies == true,
+           !items.contains(where: { $0.name == "_sid" && $0.value == "synthetic-file-session" }) {
+            return Data(#"{"success":false,"error":{"code":119}}"#.utf8)
+        }
+        if method == "query" {
+            let endpoints = ["CreateFolder", "Rename", "Delete", "List", "Upload", "CheckPermission", "Download"].map {
+                let path = $0 == "Download" && proxyDropsCookies == true ? "FileStation/download.cgi" : "entry.cgi"
+                return ("SYNO.FileStation." + $0, ["path": path, "minVersion": 1,
+                                           "maxVersion": $0 == "CheckPermission" ? 3 : 2] as [String: Any])
+            }
+            return try JSONSerialization.data(withJSONObject: ["success": true, "data": Dictionary(uniqueKeysWithValues: endpoints)])
+        }
+        if method == "write" {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "id=synthetic-file-session")
+            lock.withLock { permissionLog = Dictionary(items.filter { $0.name != "_sid" }
+                .map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, b in b }) }
+            return denyTextWrite ? Data(#"{"success":false,"error":{"code":407}}"#.utf8) : Data(#"{"success":true}"#.utf8)
+        }
+        if method == "download" {
+            return lock.withLock {
+                downloadModeLog = items.first(where: { $0.name == "mode" })?.value
+                let snapshot = remoteData
+                if let mutated = mutateAfterDownload, !didMutateAfterDownload {
+                    didMutateAfterDownload = true
+                    // Simulate Writer B committing right after Writer A's re-read check.
+                    if readLog.filter({ $0 == "download" }).count >= 2 {
+                        remoteData = mutated
+                    } else {
+                        didMutateAfterDownload = false
+                    }
+                }
+                return snapshot
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: [
+            "success": true, "data": ["files": [["path": "/video/clip.txt", "isdir": isDirectory]]]
+        ])
+    }
+
+    private func requestBody(_ request: URLRequest) throws -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { throw URLError(.badServerResponse) }
+        stream.open()
+        defer { stream.close() }
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count < 0 { throw stream.streamError ?? URLError(.badServerResponse) }
+            if count == 0 { return result }
+            result.append(contentsOf: buffer.prefix(count))
+        }
     }
 }
 
@@ -4499,8 +5611,10 @@ private final class FolderAPIProtocol: URLProtocol {
             : 200
         let status = request.value(forHTTPHeaderField: "X-Fixture-Response-Status").flatMap(Int.init) ?? defaultStatus
         let contentType = request.value(forHTTPHeaderField: "X-Fixture-Content-Type") ?? "application/json"
+        var headers = ["Content-Type": contentType]
+        headers["Content-Disposition"] = request.value(forHTTPHeaderField: "X-Fixture-Download-Disposition")
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                       headerFields: ["Content-Type": contentType])!
+                                       headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
@@ -6374,4 +7488,493 @@ final class DSONEAudioAndPhotoTests: XCTestCase {
             XCTFail("Expected adjacent folder fallback")
         }
     }
+
+    @MainActor func testLegacyListTopInsetAdjustmentTargets16PointsWithoutOverAdjusting() {
+        XCTAssertEqual(
+            NastartLegacyListInsetPolicy.contentTopInsetAdjustment(
+                nativeFirstRowMinY: 35,
+                hasVisibleSectionZeroHeader: false,
+                targetSpacing: AppTheme.inlineContentSpacing
+            ),
+            -19
+        )
+        XCTAssertEqual(
+            NastartLegacyListInsetPolicy.contentTopInsetAdjustment(
+                nativeFirstRowMinY: 68,
+                nativeFirstHeaderMinY: 0,
+                hasVisibleSectionZeroHeader: true,
+                targetSpacing: AppTheme.inlineContentSpacing
+            ),
+            16
+        )
+        XCTAssertNil(
+            NastartLegacyListInsetPolicy.contentTopInsetAdjustment(
+                nativeFirstRowMinY: 44,
+                nativeFirstHeaderMinY: 16,
+                hasVisibleSectionZeroHeader: true,
+                targetSpacing: AppTheme.inlineContentSpacing
+            )
+        )
+        XCTAssertNil(
+            NastartLegacyListInsetPolicy.contentTopInsetAdjustment(
+                nativeFirstRowMinY: 16,
+                hasVisibleSectionZeroHeader: false,
+                targetSpacing: AppTheme.inlineContentSpacing
+            )
+        )
+    }
+
+    @MainActor func testFirstSectionHeaderMatchesCardFirstTopOriginWithoutInflatedHeight() {
+        let appearance = AppearanceStore()
+        let entitlement = EntitlementStore()
+        func firstSectionLayout(width: CGFloat, @ViewBuilder content: () -> some View) -> (safeTop: CGFloat, headerFrame: CGRect?, firstCellFrame: CGRect?) {
+            let root = NavigationStack { content().navigationTitle("Title").navigationBarTitleDisplayMode(.inline) }
+                .environmentObject(appearance)
+                .environmentObject(entitlement)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 844))
+            let vc = UIHostingController(rootView: root)
+            window.rootViewController = vc
+            window.makeKeyAndVisible()
+            for _ in 0..<4 {
+                vc.view.setNeedsLayout()
+                vc.view.layoutIfNeeded()
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+            }
+            func findCV(in view: UIView) -> UICollectionView? {
+                if let cv = view as? UICollectionView { return cv }
+                for sub in view.subviews {
+                    if let match = findCV(in: sub) { return match }
+                }
+                return nil
+            }
+            guard let cv = findCV(in: vc.view) else { return (0, nil, nil) }
+            let header = cv.layoutAttributesForSupplementaryElement(
+                ofKind: UICollectionView.elementKindSectionHeader,
+                at: IndexPath(item: 0, section: 0)
+            )?.frame
+            let cell = cv.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame
+            return (cv.safeAreaInsets.top, header, cell)
+        }
+
+        for width in [CGFloat(390), CGFloat(1180)] {
+            let headerFirst = firstSectionLayout(width: width) {
+                List {
+                    Section {
+                        NastartIconRowLabel("资源概览", symbol: "chart.line.uptrend.xyaxis")
+                    } header: {
+                        NastartSectionHeader40(title: "资源", isFirstSection: true)
+                    }.nastartListSection()
+                }.nastartInlineStackedPageList()
+            }
+            let cardFirst = firstSectionLayout(width: width) {
+                Form {
+                    Section {
+                        NastartIconRowLabel("外观", symbol: "paintpalette")
+                    }.nastartListSection()
+                }.nastartInlineStackedPageList()
+            }
+            let headerFrame = try? XCTUnwrap(headerFirst.headerFrame)
+            let cellFrame = try? XCTUnwrap(cardFirst.firstCellFrame)
+            XCTAssertNotNil(headerFrame)
+            XCTAssertNotNil(cellFrame)
+            if let headerFrame, let cellFrame {
+                XCTAssertEqual(headerFrame.minY, AppTheme.inlineContentSpacing, accuracy: 2.0)
+                XCTAssertEqual(headerFrame.minY, cellFrame.minY, accuracy: 2.0)
+                XCTAssertLessThanOrEqual(headerFrame.height, 34.0)
+            }
+        }
+
+        XCTAssertEqual(NastartSectionHeader40.glyphTopOffset(isFirstSection: true, accessibilitySize: false), -2.5)
+        XCTAssertEqual(NastartSectionHeader40.glyphTopOffset(isFirstSection: true, accessibilitySize: true), 0)
+        XCTAssertEqual(NastartSectionHeader40.glyphTopOffset(isFirstSection: false, accessibilitySize: false), 0)
+
+        let ax5 = firstSectionLayout(width: 390) {
+            List {
+                Section {
+                    NastartIconRowLabel("资源概览", symbol: "chart.line.uptrend.xyaxis")
+                } header: {
+                    NastartSectionHeader40(title: "资源", isFirstSection: true)
+                }.nastartListSection()
+            }
+            .nastartInlineStackedPageList()
+            .environment(\.dynamicTypeSize, .accessibility5)
+        }
+        if let ax5Header = ax5.headerFrame {
+            XCTAssertGreaterThan(ax5Header.height, 40.0, "AX5 first section header must grow with Dynamic Type")
+        } else {
+            XCTFail("Expected AX5 header frame")
+        }
+    }
 }
+
+final class VisualConsistencyGuardTests: XCTestCase {
+    private static var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // NastartTests
+            .deletingLastPathComponent() // Nastart
+            .deletingLastPathComponent() // ios
+            .deletingLastPathComponent() // repo root
+    }
+
+    private static var sourceDirectories: [URL] {
+        [
+            repoRoot.appendingPathComponent("ios/Nastart/Nastart"),
+            repoRoot.appendingPathComponent("ios/Nastart/Packages/NetworkMedia/Sources"),
+            repoRoot.appendingPathComponent("tvos/NastartTV/Sources"),
+        ]
+    }
+
+    private func allSwiftSourceFiles() -> [URL] {
+        let fm = FileManager.default
+        var files: [URL] = []
+        for dir in Self.sourceDirectories {
+            guard let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for case let url as URL in enumerator where url.pathExtension == "swift" {
+                files.append(url)
+            }
+        }
+        return files.sorted { $0.path < $1.path }
+    }
+
+    func testStandaloneSystemImagesDoNotUseTextOnlyAccentInk() throws {
+        let files = allSwiftSourceFiles()
+        XCTAssertFalse(files.isEmpty, "Expected Swift source files under repo root")
+        var violations: [String] = []
+        for file in files {
+            let content = try String(contentsOf: file, encoding: .utf8)
+            let lines = content.components(separatedBy: .newlines)
+            for (index, line) in lines.enumerated() {
+                guard line.contains("AppTheme.accentText") || line.contains("MediaReadableInk.accent") else { continue }
+                let start = max(0, index - 4)
+                let window = lines[start...index].joined(separator: "\n")
+                let nearStart = max(0, index - 2)
+                let nearWindow = lines[nearStart...index].joined(separator: "\n")
+                if window.contains("Image(systemName:") && !nearWindow.contains("Text(") && !nearWindow.contains("Label(") {
+                    let rel = file.path.replacingOccurrences(of: Self.repoRoot.path + "/", with: "")
+                    violations.append("\(rel):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
+                }
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Standalone Image(systemName:) must use accent color instead of text-only accentText/MediaReadableInk.accent:\n"
+                + violations.joined(separator: "\n")
+        )
+    }
+
+    func testMenusDoNotMixIconfulAndIconlessButtonsInSameMenu() throws {
+        let files = allSwiftSourceFiles()
+        XCTAssertFalse(files.isEmpty, "Expected Swift source files under repo root")
+        let menuRegex = try NSRegularExpression(pattern: #"\b(?:Menu|MediaLibraryMenu)\s*\{"#)
+        let iconRegex = try NSRegularExpression(pattern: #"Label\s*\([^)]*systemImage:|Button\s*\([^)]*systemImage:|Image\s*\(\s*systemName:"#)
+        let plainButtonRegex = try NSRegularExpression(pattern: #"Button\s*\(\s*(?:LocalizedStringKey\()?"[^"]+"[^)]*\)\s*\{"#)
+        let textLabelButtonRegex = try NSRegularExpression(pattern: #"Button\s*(?:\([^)]*\))?\s*\{[^{}]*\}\s*label:\s*\{\s*Text\("#)
+
+        var violations: [String] = []
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let nsText = text as NSString
+            let matches = menuRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+            for match in matches {
+                let openBrace = match.range.location + match.range.length - 1
+                var depth = 0
+                var closeBrace = openBrace
+                for idx in openBrace..<nsText.length {
+                    let ch = nsText.character(at: idx)
+                    if ch == 123 { depth += 1 } // '{'
+                    else if ch == 125 { // '}'
+                        depth -= 1
+                        if depth == 0 {
+                            closeBrace = idx
+                            break
+                        }
+                    }
+                }
+                guard closeBrace > openBrace else { continue }
+                let blockRange = NSRange(location: openBrace, length: closeBrace - openBrace + 1)
+                let block = nsText.substring(with: blockRange)
+                let blockNS = block as NSString
+                let fullBlock = NSRange(location: 0, length: blockNS.length)
+                guard iconRegex.firstMatch(in: block, range: fullBlock) != nil else { continue }
+
+                var iconless: [String] = []
+                for bm in plainButtonRegex.matches(in: block, range: fullBlock) {
+                    let snippet = blockNS.substring(with: bm.range)
+                    if !snippet.contains("systemImage:") {
+                        iconless.append(snippet.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+                for bm in textLabelButtonRegex.matches(in: block, range: fullBlock) {
+                    iconless.append(blockNS.substring(with: bm.range).trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                if !iconless.isEmpty {
+                    let prefix = nsText.substring(to: match.range.location)
+                    let lineNo = prefix.components(separatedBy: .newlines).count
+                    let rel = file.path.replacingOccurrences(of: Self.repoRoot.path + "/", with: "")
+                    violations.append("\(rel):\(lineNo) mixes iconful & iconless items: \(iconless.prefix(3).joined(separator: "; "))")
+                }
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Menus must not mix iconful and iconless action/sort buttons:\n" + violations.joined(separator: "\n")
+        )
+    }
+}
+
+#if os(iOS)
+@MainActor
+final class MediaCinemaDetailAppearanceBridgeTests: XCTestCase {
+    private final class StubTransitionContext: NSObject, UIViewControllerTransitionCoordinatorContext {
+        let isAnimated = true
+        let presentationStyle: UIModalPresentationStyle = .none
+        let initiallyInteractive: Bool
+        let isInterruptible = true
+        var isInteractive: Bool
+        var isCancelled: Bool
+        let transitionDuration: TimeInterval = 0.25
+        let percentComplete: CGFloat = 0.5
+        let completionVelocity: CGFloat = 1
+        let completionCurve: UIView.AnimationCurve = .easeInOut
+        let containerView = UIView()
+        let targetTransform: CGAffineTransform = .identity
+
+        init(isInteractive: Bool, isCancelled: Bool = false) {
+            self.initiallyInteractive = isInteractive
+            self.isInteractive = isInteractive
+            self.isCancelled = isCancelled
+        }
+
+        func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? { nil }
+        func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
+    }
+
+    private final class StubTransitionCoordinator: NSObject, UIViewControllerTransitionCoordinator {
+        private let context: StubTransitionContext
+        private var completions: [(UIViewControllerTransitionCoordinatorContext) -> Void] = []
+
+        init(isInteractive: Bool) {
+            self.context = StubTransitionContext(isInteractive: isInteractive)
+        }
+
+        var isAnimated: Bool { context.isAnimated }
+        var presentationStyle: UIModalPresentationStyle { context.presentationStyle }
+        var initiallyInteractive: Bool { context.initiallyInteractive }
+        var isInterruptible: Bool { context.isInterruptible }
+        var isInteractive: Bool { context.isInteractive }
+        var isCancelled: Bool { context.isCancelled }
+        var transitionDuration: TimeInterval { context.transitionDuration }
+        var percentComplete: CGFloat { context.percentComplete }
+        var completionVelocity: CGFloat { context.completionVelocity }
+        var completionCurve: UIView.AnimationCurve { context.completionCurve }
+        var containerView: UIView { context.containerView }
+        var targetTransform: CGAffineTransform { context.targetTransform }
+        func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? { nil }
+        func view(forKey key: UITransitionContextViewKey) -> UIView? { nil }
+
+        func animate(
+            alongsideTransition animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?,
+            completion: ((UIViewControllerTransitionCoordinatorContext) -> Void)?
+        ) -> Bool {
+            if let completion { completions.append(completion) }
+            return true
+        }
+
+        func animateAlongsideTransition(
+            in view: UIView?,
+            animation: ((UIViewControllerTransitionCoordinatorContext) -> Void)?,
+            completion: ((UIViewControllerTransitionCoordinatorContext) -> Void)?
+        ) -> Bool {
+            if let completion { completions.append(completion) }
+            return true
+        }
+
+        func notifyWhenInteractionEnds(_ handler: @escaping (UIViewControllerTransitionCoordinatorContext) -> Void) {}
+        func notifyWhenInteractionChanges(_ handler: @escaping (UIViewControllerTransitionCoordinatorContext) -> Void) {}
+
+        func finish(cancelled: Bool) {
+            context.isCancelled = cancelled
+            context.isInteractive = false
+            let pending = completions
+            completions.removeAll()
+            for block in pending {
+                block(context)
+            }
+        }
+    }
+
+    private final class StubDetailHostController: UIViewController {
+        var stubMovingFromParent = false
+        var stubTransitionCoordinator: UIViewControllerTransitionCoordinator?
+
+        override var isMovingFromParent: Bool { stubMovingFromParent }
+        override var transitionCoordinator: UIViewControllerTransitionCoordinator? { stubTransitionCoordinator }
+    }
+
+    private func makeMountedNavigationStack() -> (
+        window: UIWindow,
+        nav: UINavigationController,
+        host: StubDetailHostController,
+        helper: MediaCinemaDetailAppearanceBridge.HelperController,
+        coordinator: MediaCinemaDetailAppearanceBridge.Coordinator
+    ) {
+        let root = UIViewController()
+        let nav = UINavigationController(rootViewController: root)
+        nav.view.tintColor = .systemBrown
+        nav.navigationBar.tintColor = .systemBrown
+
+        let host = StubDetailHostController()
+        nav.pushViewController(host, animated: false)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        nav.view.layoutIfNeeded()
+        host.loadViewIfNeeded()
+
+        let coordinator = MediaCinemaDetailAppearanceBridge.Coordinator()
+        let helper = MediaCinemaDetailAppearanceBridge.HelperController()
+        helper.coordinator = coordinator
+        host.addChild(helper)
+        host.view.addSubview(helper.view)
+        helper.didMove(toParent: host)
+        helper.viewWillAppear(false)
+        helper.viewDidAppear(false)
+        return (window, nav, host, helper, coordinator)
+    }
+
+    private func backButtonForegroundColor(of item: UINavigationItem) -> UIColor? {
+        item.standardAppearance?.backButtonAppearance.normal.titleTextAttributes[.foregroundColor] as? UIColor
+    }
+
+    private func tearDownStack(
+        window: UIWindow,
+        helper: MediaCinemaDetailAppearanceBridge.HelperController
+    ) {
+        helper.willMove(toParent: nil)
+        helper.view.removeFromSuperview()
+        helper.removeFromParent()
+        window.rootViewController = nil
+        window.isHidden = true
+    }
+
+    func testForegroundAndTintResetRecoverPureWhiteBackButton() {
+        let (window, nav, host, helper, coordinator) = makeMountedNavigationStack()
+        defer {
+            withExtendedLifetime(coordinator) {
+                tearDownStack(window: window, helper: helper)
+            }
+        }
+
+        XCTAssertEqual(nav.view.tintColor, .white)
+        XCTAssertEqual(nav.navigationBar.tintColor, .white)
+        XCTAssertEqual(host.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(backButtonForegroundColor(of: host.navigationItem), .white)
+        XCTAssertFalse(nav.navigationBar.isHidden)
+
+        // 1. Simulate foreground resume resetting navigation tint to warm accent.
+        nav.view.tintColor = .systemBrown
+        nav.navigationBar.tintColor = .systemBrown
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+        XCTAssertEqual(nav.view.tintColor, .white)
+        XCTAssertEqual(nav.navigationBar.tintColor, .white)
+        XCTAssertEqual(backButtonForegroundColor(of: host.navigationItem), .white)
+        XCTAssertFalse(nav.navigationBar.isHidden)
+
+        // 2. Simulate fullScreenCover player dismissal triggering viewDidAppear after tint reset.
+        nav.view.tintColor = .systemBrown
+        nav.navigationBar.tintColor = .systemBrown
+        helper.viewDidAppear(false)
+
+        XCTAssertEqual(nav.view.tintColor, .white)
+        XCTAssertEqual(nav.navigationBar.tintColor, .white)
+        XCTAssertEqual(backButtonForegroundColor(of: host.navigationItem), .white)
+        XCTAssertFalse(nav.navigationBar.isHidden)
+    }
+
+    func testInteractiveEdgePopCancelledPreservesWhiteChromeAndNeverHidesBar() {
+        let (window, nav, host, helper, coordinator) = makeMountedNavigationStack()
+        defer {
+            withExtendedLifetime(coordinator) {
+                tearDownStack(window: window, helper: helper)
+            }
+        }
+
+        let tc = StubTransitionCoordinator(isInteractive: true)
+        host.stubMovingFromParent = true
+        host.stubTransitionCoordinator = tc
+
+        // Mid-interactive pop: must NOT synchronously restore brown tint or drop dark appearance.
+        helper.viewWillDisappear(true)
+        XCTAssertEqual(nav.navigationBar.tintColor, .white)
+        XCTAssertEqual(backButtonForegroundColor(of: host.navigationItem), .white)
+        XCTAssertFalse(nav.navigationBar.isHidden)
+
+        // Calling applyDarkChrome while a transition is in flight must skip mutation safely.
+        let appearanceBefore = host.navigationItem.standardAppearance
+        coordinator.applyDarkChrome(from: helper)
+        XCTAssertTrue(host.navigationItem.standardAppearance === appearanceBefore)
+
+        // User cancels the edge-swipe pop.
+        host.stubMovingFromParent = false
+        host.stubTransitionCoordinator = nil
+        tc.finish(cancelled: true)
+
+        XCTAssertEqual(nav.view.tintColor, .white)
+        XCTAssertEqual(nav.navigationBar.tintColor, .white)
+        XCTAssertEqual(host.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(backButtonForegroundColor(of: host.navigationItem), .white)
+        XCTAssertFalse(nav.navigationBar.isHidden)
+    }
+
+    func testInteractiveEdgePopCompletedRestoresOriginalChrome() {
+        let (window, nav, host, helper, coordinator) = makeMountedNavigationStack()
+        defer {
+            withExtendedLifetime(coordinator) {
+                tearDownStack(window: window, helper: helper)
+            }
+        }
+
+        let tc = StubTransitionCoordinator(isInteractive: true)
+        host.stubMovingFromParent = true
+        host.stubTransitionCoordinator = tc
+
+        helper.viewWillDisappear(true)
+        XCTAssertEqual(nav.navigationBar.tintColor, .white, "Restoration must wait until interactive pop completes")
+
+        host.stubTransitionCoordinator = nil
+        tc.finish(cancelled: false)
+
+        XCTAssertEqual(nav.view.tintColor, .systemBrown)
+        XCTAssertEqual(nav.navigationBar.tintColor, .systemBrown)
+        XCTAssertNil(host.navigationItem.standardAppearance)
+        XCTAssertNil(host.navigationItem.scrollEdgeAppearance)
+        XCTAssertNil(host.navigationItem.compactAppearance)
+    }
+
+    func testNonInteractivePopAndViewDidDisappearFallbackAreIdempotent() {
+        let (window, nav, host, helper, coordinator) = makeMountedNavigationStack()
+        defer {
+            withExtendedLifetime(coordinator) {
+                tearDownStack(window: window, helper: helper)
+            }
+        }
+
+        host.stubMovingFromParent = true
+        host.stubTransitionCoordinator = nil
+
+        helper.viewWillDisappear(true)
+        XCTAssertEqual(nav.view.tintColor, .systemBrown)
+        XCTAssertEqual(nav.navigationBar.tintColor, .systemBrown)
+        XCTAssertNil(host.navigationItem.standardAppearance)
+
+        // viewDidDisappear fallback must remain safely idempotent after restore.
+        helper.viewDidDisappear(true)
+        XCTAssertEqual(nav.view.tintColor, .systemBrown)
+        XCTAssertEqual(nav.navigationBar.tintColor, .systemBrown)
+    }
+}
+#endif

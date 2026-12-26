@@ -16,6 +16,25 @@ import UIKit
 #endif
 /// Facts captured from the same decoded frame before the PiP transform runs.
 /// VideoToolbox does not expose AVFrame side data; its absence is not "none".
+/// Budget read-ahead in small time slices so large network reads cannot
+/// monopolize the demux worker. A seek or empty reserve cancels pacing debt.
+struct KSReadAheadPacer {
+    private var debt: TimeInterval = 0
+
+    mutating func delay(bytes: Int64, elapsed: TimeInterval, rate: Double?) -> TimeInterval {
+        guard let rate, rate.isFinite, rate > 0, elapsed.isFinite, elapsed >= 0 else {
+            reset()
+            return 0
+        }
+        debt = min(max(0, debt + Double(max(0, bytes)) / rate - elapsed), 0.15)
+        let slice = min(debt, 0.025)
+        debt -= slice
+        return slice
+    }
+
+    mutating func reset() { debt = 0 }
+}
+
 public struct KSPictureInPictureFrameContext {
     public let isDolbyVision: Bool
     public let dolbyConfiguration: DOVIDecoderConfigurationRecord?
@@ -41,6 +60,23 @@ public struct KSPictureInPictureFrameContext {
         self.sideDataSizes = sideDataSizes
         self.compressedFormatDescription = compressedFormatDescription
         self.displayFormatDescription = displayFormatDescription
+    }
+}
+
+/// Real hardware-decode state observed on a decoded video frame: whether
+/// the codec context holds a hardware device, whether the frame itself
+/// lives in hardware frames, its pixel format and codec id. Diagnostic
+/// evidence only; carries no URL or media identifiers.
+public struct KSVideoHardwareDecodeState: Sendable {
+    public var hwDeviceActive: Bool
+    public var hwFramesActive: Bool
+    public var framePixelFormat: Int32
+    public var codecID: Int32
+    public init(hwDeviceActive: Bool, hwFramesActive: Bool, framePixelFormat: Int32, codecID: Int32) {
+        self.hwDeviceActive = hwDeviceActive
+        self.hwFramesActive = hwFramesActive
+        self.framePixelFormat = framePixelFormat
+        self.codecID = codecID
     }
 }
 
@@ -81,6 +117,9 @@ open class KSOptions {
     public let videoStartupTiming = KSVideoStartupTiming()
     /// Reports the video decoder actually selected, including fallback.
     public var videoDecoderSelected: ((String) -> Void)?
+    /// Reports the real hardware-decode state of the first decoded video
+    /// frame, and again of the first frame after each codec flush.
+    public var videoHardwareDecodeStateObserved: ((KSVideoHardwareDecodeState) -> Void)?
     /// Called after an embedded subtitle display set enters its render queue.
     /// The decoder queue invokes this; consumers must marshal UI work themselves.
     public var embeddedSubtitleFrameDecoded: ((Int32) -> Void)?
@@ -91,8 +130,13 @@ open class KSOptions {
     /// 最低缓存视频时间
     @Published
     public var preferredForwardBufferDuration = KSOptions.preferredForwardBufferDuration
+    /// Per-item gate for the initial decoded queues. Seeks and refills use the regular gate.
+    public var initialForwardBufferDuration: TimeInterval?
     /// 最大缓存视频时间
     public var maxBufferDuration = KSOptions.maxBufferDuration
+    /// Per-player overrides installed before opening. Called on demux/capacity queues.
+    public var readAheadWatermarks: (() -> (high: TimeInterval, low: TimeInterval)?)?
+    public var readAheadBytesPerSecond: (() -> Double?)?
     /// 是否开启秒开
     public var isSecondOpen = KSOptions.isSecondOpen
     /// 开启精确seek
@@ -247,7 +291,9 @@ open class KSOptions {
         let frameCount = capacitys.map(\.frameCount).min() ?? 0
         let isEndOfFile = capacitys.allSatisfy(\.isEndOfFile)
         let loadedTime = capacitys.map(\.loadedTime).min() ?? 0
-        let progress = preferredForwardBufferDuration == 0 ? 100 : loadedTime * 100.0 / preferredForwardBufferDuration
+        let gate = isFirst && !isSeek ? initialForwardBufferDuration ?? preferredForwardBufferDuration
+            : preferredForwardBufferDuration
+        let progress = gate == 0 ? 100 : loadedTime * 100.0 / gate
         let isPlayable = capacitys.allSatisfy { capacity in
             if capacity.isEndOfFile && capacity.packetCount == 0 {
                 return true
@@ -271,7 +317,7 @@ open class KSOptions {
                     }
                 }
             }
-            return capacity.loadedTime >= self.preferredForwardBufferDuration
+            return capacity.loadedTime >= gate
         }
         return LoadingState(loadedTime: loadedTime, progress: progress, packetCount: packetCount,
                             frameCount: frameCount, isEndOfFile: isEndOfFile, isPlayable: isPlayable,
@@ -301,6 +347,14 @@ open class KSOptions {
     ///  wanted video stream index, or nil for automatic selection
     /// - Parameter : video track
     /// - Returns: The index of the track
+    /// A negative non-nil result disables embedded subtitles before reading.
+    open func initialEmbeddedSubtitleID(tracks _: [FFmpegAssetTrack]) -> Int32? {
+        preferredEmbeddedSubtitleTrackID
+    }
+
+    /// Called on the media item close queue after avformat and decoder release.
+    public var mediaItemDidClose: (() -> Void)?
+
     open func wantedVideo(tracks _: [MediaPlayerTrack]) -> Int? {
         nil
     }
@@ -772,6 +826,7 @@ public final class KSVideoStartupTiming {
     }
     public enum Work: String { case demuxRead, videoDecodeCall, videoPutPacket, audioPutPacket }
     public enum CapacityPhase: String { case firstPlayable, firstOutput }
+    public enum InputPhase: String { case openEnd, streamInfoEnd, initialSeekStart, initialSeekEnd, preAcceptedRead }
     public struct WorkSample {
         public var calls = 0
         public var seconds: TimeInterval = 0
@@ -807,6 +862,7 @@ public final class KSVideoStartupTiming {
         public let generation: UInt64
         public let samples: [Stage: Sample]
         public let discardedBeforeFirstAccepted: Int
+        public let inputBytes: [InputPhase: Int64]
     }
     private let lock = NSLock()
     private var generation: UInt64 = 0
@@ -815,19 +871,20 @@ public final class KSVideoStartupTiming {
     private var work: [Work: WorkSample] = [:]
     private var packets: [String: PacketSample] = [:]
     private var capacities: [CapacityPhase: CapacitySnapshot] = [:]
+    private var inputBytes: [InputPhase: Int64] = [:]
 
     public init() {}
     public var snapshot: Snapshot {
         lock.lock(); defer { lock.unlock() }
         return Snapshot(work: work, packets: packets, capacities: capacities, generation: generation, samples: samples,
-                        discardedBeforeFirstAccepted: discarded)
+                        discardedBeforeFirstAccepted: discarded, inputBytes: inputBytes)
     }
     public func reset() {
         lock.lock(); defer { lock.unlock() }
         generation &+= 1
         samples.removeAll()
         discarded = 0
-        work.removeAll(); packets.removeAll(); capacities.removeAll()
+        work.removeAll(); packets.removeAll(); capacities.removeAll(); inputBytes.removeAll()
     }
     public func discardedBeforeTarget(generation token: UInt64) {
         lock.lock(); defer { lock.unlock() }
@@ -844,6 +901,16 @@ public final class KSVideoStartupTiming {
 }
 
 public extension KSVideoStartupTiming {
+    /// Demux-side AVIO counters can include read-ahead and cached data. Proxy
+    /// body counters independently describe upstream delivery.
+    func recordInputBytes(_ phase: InputPhase, bytes: Int64?, time: TimeInterval = 0, generation token: UInt64? = nil) {
+        guard let bytes, bytes >= 0 else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard token == nil || token == generation else { return }
+        if phase == .preAcceptedRead, let accepted = samples[.acceptedFrame], time > accepted.time { return }
+        inputBytes[phase] = bytes
+    }
+
     /// Wall time in independent, possibly overlapping lanes; never additive CPU/network time.
     /// A call completing after acceptance contributes only its pre-acceptance interval.
     func recordWork(_ lane: Work, start: TimeInterval, end: TimeInterval, generation token: UInt64) {
@@ -919,6 +986,7 @@ public extension KSVideoStartupTiming.Snapshot {
                 result[key + "FPS"] = String(track.fps)
             }
         }
+        for (phase, bytes) in inputBytes { result[phase.rawValue + "AVIOBytes"] = String(bytes) }
         return result
     }
 }

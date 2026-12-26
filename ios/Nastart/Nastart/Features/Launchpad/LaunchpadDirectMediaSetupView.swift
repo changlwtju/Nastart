@@ -6,9 +6,13 @@ struct DirectMediaPlayerSetupView: View {
     @State private var audioFallbackRequest: MediaPlaybackRequest?
     @State private var greenfieldPlaybackRequest: GreenfieldPlaybackLaunchRequest?
     @State private var showValidationError = false
+    private let initialAddress: String
+    private let onDraftChanged: (Bool) -> Void
 
-    init(suggestedURL: URL?) {
-        _address = State(initialValue: suggestedURL?.absoluteString ?? "")
+    init(suggestedURL: URL?, onDraftChanged: @escaping (Bool) -> Void = { _ in }) {
+        initialAddress = suggestedURL?.absoluteString ?? ""
+        self.onDraftChanged = onDraftChanged
+        _address = State(initialValue: initialAddress)
     }
 
     var body: some View {
@@ -54,6 +58,7 @@ struct DirectMediaPlayerSetupView: View {
         .nastartInlineStackedPageList()
         .navigationTitle("player.open_stream")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: address) { onDraftChanged($0 != initialAddress) }
         .alert("player.url.invalid", isPresented: $showValidationError) {
             Button("action.ok", role: .cancel) {}
         }

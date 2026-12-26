@@ -92,6 +92,12 @@ struct NetworkSavedSource: Identifiable {
     func seedOfflineSource(_ source: any ReadOnlyDirectorySource, for libraryID: UUID) {
         offlineSources[libraryID] = source
     }
+    func beginOfflineLocalRead() -> UUID {
+        localRead.begin()
+    }
+    func finishOfflineLocalRead(_ ticket: UUID) {
+        localRead.succeed(ticket)
+    }
     #endif
     func credentialForEditor(_ connection: NetworkStorageConnection) -> WebDAVCredential? {
         #if DEBUG
@@ -531,9 +537,22 @@ private func networkMessage(_ error: Error) -> String {
 
 #if DEBUG
 @MainActor public func offlineNetworkMediaLibraryView(libraries: [NetworkLibrary], connections: [NetworkStorageConnection],
-                                                      services: NetworkMediaServicesContext) -> AnyView {
-    AnyView(NetworkMediaLibraryView(nas: nil, services: services, destinations: nil,
-        model: NetworkLibrariesModel(offlineLibraries: libraries, connections: connections)))
+                                                      services: NetworkMediaServicesContext? = nil,
+                                                      destinations: NetworkMediaDestinations? = nil,
+                                                      appearance: NetworkMediaAppearance? = nil,
+                                                      exerciseLocalReadLayout: Bool = false) -> AnyView {
+    let model = NetworkLibrariesModel(offlineLibraries: libraries, connections: connections)
+    let ticket = exerciseLocalReadLayout ? model.beginOfflineLocalRead() : nil
+    return AnyView(NetworkMediaLibraryView(nas: nil, services: services, destinations: destinations, model: model)
+        .transformEnvironment(\.networkAppearance) { if let appearance { $0 = appearance } }
+        .toolbar {
+            if let ticket {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("加载完成") { model.finishOfflineLocalRead(ticket) }
+                        .accessibilityIdentifier("offline.storage.finishRead")
+                }
+            }
+        })
 }
 #endif
 
@@ -554,6 +573,16 @@ struct NetworkActionLabel: View {
             Image(systemName: symbol).foregroundStyle(appearance.accent).frame(width: 32)
             #endif
             VStack(alignment: .leading, spacing: 8) {
+                #if os(iOS)
+                Text(networkText(title))
+                    .mediaTextRole(.rowTitle, weight: .medium)
+                    .foregroundStyle(Color.primary)
+                if let subtitle {
+                    Text(networkText(subtitle))
+                        .mediaTextRole(.helperStatus)
+                        .foregroundStyle(MediaReadableInk.secondary)
+                }
+                #else
                 if semanticText {
                     Text(networkText(title)).fontWeight(.medium).foregroundStyle(Color.primary)
                 } else { Text(networkText(title)).fontWeight(.medium) }
@@ -561,6 +590,7 @@ struct NetworkActionLabel: View {
                     if semanticText { Text(networkText(subtitle)).font(NetworkType.caption).foregroundStyle(Color.secondary) }
                     else { Text(networkText(subtitle)).font(NetworkType.caption).foregroundStyle(.secondary) }
                 }
+                #endif
             }.frame(maxWidth: .infinity, alignment: .leading)
             #if os(tvOS)
             if showsDisclosure {
@@ -616,13 +646,18 @@ private struct NetworkMediaLibraryView: View {
                 kind: candidate.hint, address: isMusicServer ? NetworkConnectionAddress.displayText(for: endpoint.url) : nil)
         }
     }
+    private func mediaLibraryStatus(_ inventory: MediaServiceInventory) -> String {
+        switch inventory {
+        case .unavailable: networkL("服务清单尚未就绪，可打开影音媒体库检查连接。")
+        case .partial, .cached: networkL("服务清单未能完整更新，可打开影音媒体库检查连接。")
+        case .available: networkL("查看和管理媒体服务连接。")
+        }
+    }
+
     var body: some View {
         let media = savedMedia
-        NetworkContentPage(title: "存储与媒体", headerActionTitle: "连接管理", headerActionIdentifier: "network.connections.manage", headerAction: { managing = true }) {
-            NetworkLibraryStatusSections(scanID: model.scanning, discovered: model.discovered,
-                canCancel: model.canCancelScan, error: model.error ?? model.latestScanFailure?.message, cancel: model.cancel,
-                localReadPhase: model.localRead.phase, localReadMessage: model.localRead.failureMessage,
-                retryRead: retryLocalRead)
+        NetworkContentPage(title: "存储与媒体", headerActionTitle: "连接管理", headerActionSymbol: "slider.horizontal.3",
+                           headerActionIdentifier: "network.connections.manage", headerAction: { managing = true }) {
             if let destinations {
                 NetworkContentSection {
                     NavigationLink { destinations.files } label: {
@@ -632,7 +667,7 @@ private struct NetworkMediaLibraryView: View {
             }
             let hasAudioStation = destinations?.audioStation != nil
             if !model.libraries.isEmpty || !media.isEmpty || hasAudioStation {
-                NetworkContentSection(title: "媒体库") {
+                NetworkContentSection(title: "媒体库", headerIdentifier: "network.library.section") {
                     if let audioStation = destinations?.audioStation {
                         NavigationLink { audioStation } label: {
                             NetworkActionLabel(
@@ -642,12 +677,6 @@ private struct NetworkMediaLibraryView: View {
                                 semanticText: true
                             )
                         }.accessibilityIdentifier("network.browse.audioStation")
-                    }
-                    ForEach(media) { media in
-                        NavigationLink { media.destination } label: {
-                            NetworkActionLabel(title: media.title, symbol: media.kind.isMusic ? "music.note" : "play.rectangle.fill",
-                                subtitle: media.address ?? "使用已有登录进入媒体库")
-                        }.accessibilityIdentifier(media.kind.isMusic ? "network.browse.music." + media.id : "network.browse.media")
                     }
                     ForEach(model.libraries) { library in
                         NavigationLink {
@@ -666,6 +695,21 @@ private struct NetworkMediaLibraryView: View {
                                 label: { Label("移除此媒体库（仅本机）", systemImage: "trash") }
                         }
                     }
+                    // Keep asynchronously discovered services (e.g. Jellyfin) below saved
+                    // libraries so cold-start resolution never shifts existing rows down.
+                    ForEach(media) { media in
+                        NavigationLink { media.destination } label: {
+                            NetworkActionLabel(title: media.title, symbol: media.kind.isMusic ? "music.note" : "play.rectangle.fill",
+                                subtitle: media.address ?? "使用已有登录进入媒体库")
+                        }.accessibilityIdentifier(media.kind.isMusic ? "network.browse.music." + media.id : "network.browse.media")
+                    }
+                    if let services, let destinations, !media.contains(where: { $0.kind == .jellyfin }) {
+                        NavigationLink { destinations.media } label: {
+                            NetworkActionLabel(title: "影音媒体库", symbol: "play.rectangle",
+                                subtitle: mediaLibraryStatus(services.inventory), semanticText: true)
+                        }
+                        .accessibilityIdentifier("network.browse.mediaRecovery")
+                    }
                 }
             }
             NetworkContentSection {
@@ -680,6 +724,10 @@ private struct NetworkMediaLibraryView: View {
                         .font(NetworkType.caption).foregroundStyle(.secondary)
                 }
             }
+            NetworkLibraryStatusSections(scanID: model.scanning, discovered: model.discovered,
+                canCancel: model.canCancelScan, error: model.error ?? model.latestScanFailure?.message, cancel: model.cancel,
+                localReadPhase: model.localRead.phase, localReadMessage: model.localRead.failureMessage,
+                retryRead: retryLocalRead)
         }
         .accessibilityIdentifier("network.library.home")
         .modifier(NetworkLibraryRemovalConfirmation(
@@ -811,7 +859,7 @@ struct NetworkLibraryActivityContent: View {
                     }
                 }.accessibilityIdentifier(cancelIdentifier)
                 #if os(tvOS)
-                .buttonStyle(NetworkTVCompactStyle())
+                .buttonStyle(MediaTVToolbarStyle(minimumWidth: 220))
                 #else
                 .buttonStyle(.borderless)
                 #endif
@@ -844,7 +892,7 @@ struct NetworkLibraryNoticeContent: View {
                     Label("更新 WebDAV 凭证", systemImage: "key")
                 }
                 #if os(tvOS)
-                .buttonStyle(NetworkTVCompactStyle())
+                .buttonStyle(MediaTVToolbarStyle(minimumWidth: 220))
                 #else
                 .buttonStyle(.bordered)
                 #endif
@@ -1315,9 +1363,6 @@ private struct NetworkFolderEditorForm: View {
                     .accessibilityIdentifier("network.folderEdit.path")
                 Button(action: browse) { Label("浏览并选择文件夹", systemImage: "folder") }
                     .disabled(busy).accessibilityIdentifier("network.folderEdit.browse")
-                    #if os(tvOS)
-                    .buttonStyle(NetworkTVCompactStyle())
-                    #endif
                 Text("仅更新此媒体库的读取路径，不修改 NAS 文件，也不影响其他媒体库。")
                     .font(NetworkType.caption).foregroundStyle(.secondary)
             }
@@ -1720,9 +1765,7 @@ private struct NetworkMediaCorrectionForm<Original: View>: View {
                     Button { field = nil; restore() } label: {
                         Label("恢复原识别结果", systemImage: "arrow.uturn.backward")
                     }.accessibilityIdentifier("network.correction.restore").disabled(saving)
-                        #if os(tvOS)
-                        .buttonStyle(NetworkTVCompactStyle())
-                        #else
+                        #if !os(tvOS)
                         .buttonStyle(.borderless)
                         #endif
                 }
@@ -2340,9 +2383,7 @@ private struct NetworkConnectionFormActions: View {
         if let secondaryAction {
             Button(action: secondaryAction) { Label("仅保存连接", systemImage: "tray.and.arrow.down") }
                 .disabled(busy || !enabled).accessibilityIdentifier(prefix + ".saveOnly")
-                #if os(tvOS)
-                .buttonStyle(NetworkTVCompactStyle())
-                #else
+                #if !os(tvOS)
                 .font(.subheadline).buttonStyle(.borderless)
                 #endif
         }
@@ -2741,9 +2782,6 @@ private struct NetworkConnectionDetailsPage<Folders: View>: View {
                     }
                     .disabled(!canDelete)
                     .accessibilityIdentifier("network.connection.delete")
-                    #if os(tvOS)
-                    .buttonStyle(NetworkTVCompactStyle())
-                    #endif
                 }
             }
         }
@@ -3038,7 +3076,7 @@ private struct NetworkReadPageActions: View {
             }
         }.accessibilityIdentifier(identifier)
         #if os(tvOS)
-        .buttonStyle(NetworkTVCompactStyle())
+        .buttonStyle(MediaTVToolbarStyle(minimumWidth: 220))
         #else
         .buttonStyle(.borderless)
         #endif
@@ -3252,9 +3290,7 @@ private struct NetworkFolderPickerPage: View {
                         failure(listingError, identifier: "network.folder.listingError")
                         Button(action: retry) { Label("重新读取", systemImage: "arrow.clockwise") }
                             .accessibilityIdentifier("network.folder.retry").disabled(saving)
-                            #if os(tvOS)
-                            .buttonStyle(NetworkTVCompactStyle())
-                            #else
+                            #if !os(tvOS)
                             .buttonStyle(.borderless)
                             #endif
                     } else {

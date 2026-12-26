@@ -230,7 +230,8 @@ final class TVEmbyStore: ObservableObject {
                 let seconds = Double(max(0, confirmed.PlaybackPositionTicks ?? 0)) / 10_000_000
                 resumeStore.save(key: key, position: seconds, duration: saved.durationSeconds,
                     audioTrackID: saved.audioTrackID, subtitleTrackID: saved.subtitleTrackID,
-                    subtitlesDisabled: saved.subtitlesDisabled)
+                    subtitlesDisabled: saved.tvSubtitleSelection.map { $0 < 0 },
+                    explicitTVSubtitleChoice: saved.explicitTVSubtitleChoice)
             }
             if resumeTicks(for: item) == 0 { resumeItems.removeAll { $0.id == item.id } }
             await loadResume(client: activeClient, session: session)
@@ -418,7 +419,7 @@ struct TVEmbyEntry: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 if let session = store.session {
                     catalogView(session: session)
                 } else {
@@ -536,8 +537,8 @@ struct TVEmbyEntry: View {
     }
 
     private func catalogView(session: EmbySession) -> some View {
-        VStack(alignment: .leading, spacing: 32) {
-            HStack(alignment: .bottom) {
+        VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+            HStack(alignment: .center, spacing: TVLayout.actionGap) {
                 TVPageHeading(
                     title: "Emby",
                     subtitle: [session.username, NetworkConnectionAddress.displayText(for: session.endpoint) ?? ""]
@@ -549,11 +550,8 @@ struct TVEmbyEntry: View {
                     TVEmbyFolderView(store: store, parentID: nil, title: "收藏")
                 } label: {
                     Label("收藏", systemImage: "heart")
-                        .font(TVType.body.weight(.medium))
-                        .padding(.horizontal, 24)
-                        .frame(height: 56)
                 }
-                .buttonStyle(TVCapsuleButtonStyle())
+                .buttonStyle(MediaTVToolbarStyle(accent: TVTheme.accent))
                 .accessibilityIdentifier("tv.emby.favorites")
                 .focused($catalogFocus, equals: "favorites")
                 TVHeaderActionButton(title: "刷新", systemImage: "arrow.clockwise") {
@@ -598,12 +596,11 @@ struct TVEmbyEntry: View {
                 .tvMediaGroup()
             }
 
-            VStack(alignment: .leading, spacing: 18) {
-                Text("媒体分区").font(TVType.section)
+            TVFeatureSection(title: "媒体分区") {
                 if store.libraries.isEmpty && !store.isLoading {
                     TVInformationCard(rows: [("媒体分区", "当前 Emby 账号没有可见的影视分区")])
                 } else {
-                    TVRootFeatureGroup(columns: 4) {
+                    TVRootFeatureGroup {
                         ForEach(store.libraries) { section in
                             NavigationLink {
                                 TVEmbyFolderView(store: store, parentID: section.id, title: section.Name)
@@ -675,7 +672,7 @@ private struct TVEmbyFolderView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 HStack(alignment: .bottom) {
                     TVPageHeading(
                         title: title,

@@ -19,23 +19,20 @@ struct CertificateReminderStrip: View {
     let days: Int
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "lock.shield")
-                .font(.subheadline.weight(.medium))
-            Text("launchpad.reminder.cert \(days)")
-                .font(.subheadline)
-            Spacer()
-            Text("action.view")
-                .font(.subheadline.weight(.medium))
-        }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
+        NastartNavigationRowCard {
+            HStack(spacing: AppTheme.informationRowGap) {
+                NastartRowIcon(symbol: "lock.shield")
+                Text("launchpad.reminder.cert \(days)")
+                    .nastartTextRole(.rowTitle)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    Text("action.view")
+                        .nastartTextRole(.helperStatus)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                    NastartRowChevron()
+                }
+            }
         }
     }
 }
@@ -118,83 +115,51 @@ struct DeviceSummaryPanel: View {
 
     private var cleanGridHorizontalInset: CGFloat {
         guard theme == .cleanGrid else { return inset }
-        #if os(iOS)
-        return MediaInformationPageLayout.rowInset
-        #else
-        return 16
-        #endif
+        return AppTheme.cardHorizontalInset
     }
 
     var body: some View {
-        Group {
-            if theme == .cleanGrid {
-                connectedSummary
-                    .nastartSurface()
-                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-            } else if connection.isConnected {
-                if theme == .commandCenter {
-                    connectedSummary.nastartStackedGroup(highlightBorder: false)
-                } else {
-                    connectedSummary.nastartCard(cornerRadius: AppTheme.cardCornerRadius)
-                }
-            } else if theme == .commandCenter {
-                VStack(alignment: .leading, spacing: 0) {
-                    title
-                        .padding(inset)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppTheme.accent.opacity(0.06))
-                    Divider()
-                    commandResources
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .nastartStackedGroup()
-            } else {
-                stackedSummary
-                    .padding(inset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
-            }
+        NastartNavigationRowCard(density: .standard) {
+            connectedSummaryContent
         }
-    }
-
-    private var connectedSummary: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                connectedIdentity.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 0)
-                connectionDetails.fixedSize(horizontal: true, vertical: false)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                connectedIdentity
-                connectionDetails
-            }
-        }
-        .padding(.horizontal, cleanGridHorizontalInset)
-        .padding(.vertical, theme == .cleanGrid ? 4 : 10)
-        .frame(minHeight: theme == .cleanGrid ? 48 : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launchpad.nas.summary")
     }
 
-    private var connectedIdentity: some View {
+    private var connectedSummaryContent: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                NastartRowIcon(symbol: "server.rack")
                 connectedName.fixedSize(horizontal: true, vertical: false)
-                statusLabel.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                HStack(spacing: 10) {
+                    statusLabel.fixedSize(horizontal: true, vertical: false)
+                    Rectangle()
+                        .fill(AppTheme.hairline)
+                        .frame(width: 1, height: 14)
+                        .accessibilityHidden(true)
+                    connectionDetails.fixedSize(horizontal: true, vertical: false)
+                }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                connectedName
-                statusLabel
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    NastartRowIcon(symbol: "server.rack")
+                    connectedName
+                }
+                HStack(spacing: 10) {
+                    statusLabel
+                    Spacer(minLength: 4)
+                    connectionDetails
+                }
+                .padding(.leading, AppTheme.informationTitleOffset)
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("launchpad.nas.status")
+        .accessibilityElement(children: .contain)
     }
 
     private var connectedName: some View {
         Text(device.name)
-            .font(theme == .cleanGrid ? .body.weight(.medium) : .title2.weight(.semibold))
+            .nastartTextRole(.rowTitle)
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -203,17 +168,19 @@ struct DeviceSummaryPanel: View {
         NavigationLink {
             DeviceStatusView(device: device, showsUtilization: true)
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 4) {
                 Text("launchpad.connection.details")
-                    .font(theme == .cleanGrid ? .subheadline : .subheadline.weight(.semibold))
+                    .nastartTextRole(.helperStatus, weight: .medium)
+                    .foregroundStyle(AppTheme.accentDeep)
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.accentDeep.opacity(0.75))
                     .accessibilityHidden(true)
             }
-            .foregroundStyle(.primary)
-            .padding(.trailing, 4)
-            .frame(minHeight: 44, alignment: .leading)
+            .padding(.vertical, 6)
+            .padding(.leading, 4)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -268,7 +235,7 @@ struct DeviceSummaryPanel: View {
     }
 
     private var deviceName: some View {
-        Text(device.name).font(.headline)
+        Text(device.name).nastartTextRole(.rowTitle, weight: .semibold)
     }
 
     private var commandResources: some View {
@@ -322,15 +289,9 @@ struct DeviceSummaryPanel: View {
     }
 
     private var statusLabel: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(status.color)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(status.titleKey)
-                .font(.subheadline)
-                .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
-        }
+        NastartStatusLabel(titleKey: status.titleKey, color: status.color)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("launchpad.nas.status")
     }
 
     @ViewBuilder private var metricValues: some View {

@@ -1,5 +1,27 @@
 # 当前视频播放技术路线
 
+2026-12-26 §26 后源码核对。 `PlaybackSpeculativeDownshiftBudget` 在起播供给恢复取消后为稳态保留一次机会，`AuthenticatedMediaStreamProxy` 判定完整根／媒体缓存，`GreenfieldAVPlayerWarmup` 复用候选预准备并分段记录清单。影子测速绑定 `JellyfinPreparedContext` 和候选实际回源。iOS 确认 LAN MKV 续播时可接手有限首响应，精确时间戳继续用于前滚。电视以 `TVUnifiedPlaybackView` 的全屏退出边界和 `TVDetailView` 的原生作用域恢复发起按钮。 [实现与复测口径](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-SECTION26.md)
+
+2026-12-26 源码核对。Wi-Fi Jellyfin 的当前播放计划可由私有 IP 直接供给，`PlaybackSpeculativeDownshiftPolicy` 和 `GreenfieldVideoPlayerView` 依据实际储备及供给决定提前协商，弱链路接管复核 0.8 秒连续储备。`LaunchpadView.measureOriginalHeadroom` 对带宽降档的自动 rendition 使用有界同源探针。`PlaybackKSOptionsPolicy` 和 `GreenfieldKSPlayerRenderer` 区分私网首帧后短回填与公网预读，`PlaybackColdStartTracer` 记录 +2 阈值采样，`DiagnosticLogStore` 保留首个合格 HLS 段。`TVUnifiedPlaybackSession` 弱链路安装立即排入定位，AV 启动失败或持续无供给时至多重协商一次。实际时延由 Muse 真机复测。 [源码及证据映射](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-FOLLOWUP.md)
+
+2026-12-26 源码核对。iOS 在公网蜂窝缺双边估计时有界探索原画。转码稳态可触发同源影子测速并尝试一次原画恢复。公网缺水时提前准备 HLS 候选，清单和播放计划并行。HLS 供给字段取自代理段终态，速度状态携带当前模式。tvOS 转码保留服务端轨协商，缺源轨时读 AV 独立轨，无轨提供可访问提示。 [本轮源码与验收映射](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-HANDOFF.md)
+
+2026-12-26 源码核对。命名 Wi-Fi Jellyfin 原画由 `PlaybackEmptySupplyRecovery` 用实际正文和低水位判断，`PlaybackWeakRouteHold` 合并自动恢复。 `GreenfieldKSPlayerRenderer` 与 KSPlayer 在精确续播初段限制预读储备，私有 IP 的 Jellyfin MKV 续播仅缩短首次解码门槛。 `PlaybackColdStartTracer` 按真实活动时钟串联原 trace 和低档渲染器。电视 `PlaybackTVWeakLink` 在持续缺水及反复 buffering 时一次协商转码，`TVUnifiedPlaybackControls` 为 KS 原画及 AV 转码分别采样，按会话短 ID 与路线代际关联。当前证据指向离线实现，真机门槛由新签名包复测。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-RESUME-WEAK-LINK-EVIDENCE.md)
+
+2026-12-25 源码核对。`PlaybackKSOptionsPolicy` 与 KSPlayer `MEPlayerItem` 为电视 Jellyfin 原画采水位、正文速率及 16／30／60 秒预读上限，在已建立储备时给解复用预读短间歇。`TVUnifiedPlayback` 提供一次自动弱网转码、沙盒数值采样、分阶段退出和默认字幕初始化。`GreenfieldVideoPlayerView` 为公网 Wi-Fi Jellyfin 原画用停滞与供给触发自动降档，保持精确时间轴与原判据。`DiagnosticLogStore` 独立保留正式续播 trace，导出附 schema、覆盖状态、组日志行与尾标。实际链路和出画表现待签包真机。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-MULTI-TERMINAL-AND-TV.md)
+
+2026-12-25 续播诊断复核。DiagnosticLogStore 同启动按 trace 留存 Wi-Fi Jellyfin 详情原画续播在本地 Range 的请求、响应、正文窗及任务终态，t4 后仅保留已跟踪任务的迟到终态与指标，导出行数和遗漏；DevicesView 记录初次上游响应阶段，GreenfieldKSPlayerRenderer 的启动摘要含首个接受帧 PTS。精确 seek、probe、启动 gate 和短回填沿用现有路线。AppStateStores 上报同源 pin mismatch，导出按本窗的连接源和完整指纹对聚合，实际日志行与警告次数分列。 [诊断与真机复验边界](../../docs/archive/handoffs/2026-12/CODEX-2026-12-25-RESUME-RANGE-CERTIFICATE-FOLLOWUP.md)
+
+2026-12-25 复核。 `LaunchpadView` 记录同一时间轴 frame，隐藏后在旧轨道起始的横拖重新显示 HUD，绝对定位继续使用共享全宽 tap/drag 和同计划时长。HUD 提供独立总长 AX，未知时显示「—」并禁用轨道。 `PlaybackKSOptionsPolicy` 与 `GreenfieldKSPlayerRenderer` 为公网域名 Jellyfin Wi-Fi 原画续播在首段 0.5 秒 gate 后增加 1 秒短回填，建立储备或再次缺水时升回常规稳态门槛。 `GreenfieldVideoPlayerView` 与 `PlaybackDiagnostics` 在 KS 时钟真推进到断点＋2 秒时记录 t4。 `DevicesView` 把 transfer 终态随关闭窗口写入诊断，`DiagnosticLogStore` 按 trace 留存异常 Reader 窗口及缓冲转换、区分取消和非取消零字节。真机呈现仍按当前签包的独立实证。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-REVERIFICATION-FOLLOWUP.md)
+
+2026-12-25 复核。完整轨道仍是 tap/drag 共用映射。可 seek 的时间轴需要有效时长，DSM 与网络文件 Reader 的字节寻址 TS 共用同计划时长保护，界面提供独立的总时长 AX 标识。定位日志串联触控几何、代际与内核完成/时钟，截图/AX 单独确认呈现。DSM 列举的请求尝试、页偏移和客户端搜索按随机操作 ID 关联。启动诊断为目录摘要独立留存，为每个 trace 保留 Reader 首尾窗口、路线、起播、seek 与 ISO 索引证据，缺事件说明范围。原画自动选路、鉴权与缓冲门槛延续既有策略。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-FOLLOWUP.md)
+
+2026-12-25 源码核对。NetworkMedia 的 `AuthenticationRequestBudget` 统一 DSM 登录与 File Station 会话附加、可识别的相关健康探针、WebDAV 扫描/照片/元数据和播放/预检的准入。终止拒绝后以持久 5/10/20/30 分钟退避，最多 2 个尚待鉴权判定的并发请求。健康口径的匿名质询保留。 `LaunchpadView` 的 tap/drag 与全宽轨道共用比例坐标；原 DSM TS 时长保护、回退和 Jellyfin 播放 gate 保留。 `DiagnosticLogStore` 按本次启动与 trace 汇总，`MineView` 导出文件。 `DSMClient` 每个目录操作记录脱敏 offset、total 及请求尝试。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-PLAYBACK-AUTH-SEEK-EVIDENCE.md)
+
+2026-12-24 聚焦轮源码核对。 `DSMClient.listFolderListing` 保留 File Station 引号回退，并区分矛盾空页、无法映射条目和按 total 未列完的短页。`GreenfieldPlaybackControls` 限定 DSM 原流 TS 保留已建立播放时长，防止比例定位跟随缩短的探测值。`PlaybackTelemetrySampler` 按周期和缓冲边界采集队列、引擎读取速率与进程占用，经 `DiagnosticLogStore` 保留关键窗口。 `LaunchpadView` 紧凑横屏合并字幕面板头部，面板打开只接收列表滚动与菜单操作。 [聚焦轮接续](../archive/handoffs/2026-12/CODEX-2026-12-24-LARGE-FILE-FOLLOWUP.md)
+
+2026-12-24 源码核对。网络库 WebDAV 从准备视图发起同池、带版本的 1 字节 Range。上游 401 复核后进入进程内账号/凭据版本冷却，界面直接呈现原因。DSM 持久化配置来源的 407 冷却，登录共用闸门，File Station 保留方括号 JSON 及 GET/POST 回退。Jellyfin MKV/MP4 系列续播使用较小探测和恢复缓冲，时钟推进后恢复稳态配置。对于可验证的 HLS VOD，播放意图设置续播位置，代理交付媒体清单时异步预热该位置的片段，不等待该片段响应。共用文件夹控件保留 ±15 标识，字幕面板使用实测底栏高度避开时间轴。导出区分主动取消及物化预读，并显示鉴权摘要和 Reader 窗口计数。 [实现与验收边界](../archive/handoffs/2026-12/CODEX-2026-12-24-VIDEO-PLAYBACK-FIXES.md)
+
 2026-12-15 核对 iPad「更多播放控制」。[共享播放器界面](../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift) 在辅助字号下将定时选项排成全宽行，并为顶部投屏、静音、锁定及更多控制保留各自的 44 pt 热区。定时选项继续调用 `PlaybackSleepTimer.select`，关闭面板后可从原「更多」入口重新打开。iPad A16 在 820 pt 竖屏、字号 10 的实片交互结果归属签名 Debug `150ac863…`。 [Muse 真机回执](../archive/handoffs/2026-12/MUSE-2026-12-14-IPAD-820PT-SIZE10-PLAYER-SETTINGS-DEVICE.md)
 
 2026-12-14 核对附属面板。iOS 的 [共享播放器界面](../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadView.swift) 根据可用高度布局字幕、画质、章节与片头片尾编辑，继续委托既有媒体会话。AVKit 委托的控制器与计划所有权见 [GreenfieldPiPDelegate.swift](../../ios/Nastart/Nastart/Playback/GreenfieldPiPDelegate.swift)。tvOS 的 [TVViews.swift](../../tvos/NastartTV/Sources/TVViews.swift) 记住打开选项的遥控焦点，Back 先关闭面板。离线 UI 使用合成内容，实际片源、原生 VoiceOver 与硬件 PiP 各按原验收窗口。 [源码和验证交接](../archive/handoffs/2026-12/CODEX-2026-12-14-STACKED-OFFLINE-CLOSEOUT.md)
@@ -451,7 +473,7 @@ NAS冷恢复由`DSMConnectionOperations.login`启用配置地址准备，`DSMCli
 
 静态预测候选从load等待期间起复核新鲜供给、原流推进与储备；连续三个实际推进观测至少2秒，预测依据消失且储备健康才撤回，真实持续不足/耗尽不撤回。`PlaybackPredictiveRecoveryPolicy`及`GreenfieldVideoPlayerView.replaceSource`共用该规则，保留用户意图/轨道/seek/PiP代际校验。`PlaybackDownshiftAttemptBudget`只给已确认恢复的纯静态候选退回一次当前ticket，最多两次；普通失败/反应式恢复仍两次，总准备工作最多四次，预测冷却不变。详见[撤回规则](../archive/handoffs/2026-10/2026-10-19-PREDICTIVE-CANDIDATE-WITHDRAWAL.md)与[次数反例](../archive/handoffs/2026-10/2026-10-19-PREDICTIVE-ATTEMPT-BUDGET.md)。这是当前Debug候选实现，未证明初始零速或真机撤回收益已解决。
 
-当前有自动必要降档/兼容回退、缓冲储备和供给不足预测；预测失败有冷却及用户手动选择边界。播放中自动升档尚未实现，手动清晰度菜单暂缓，但相关接口与换流代码保留。不能把某个最低档不卡顿当成画质验收。
+当前自动档包含降档、兼容回退、受健康储备约束的档位回升，以及一次有同源影子测速支持的原画恢复。PlaybackShadowCapacityPolicy 区分 HLS 交付下限与原画恢复证据，GreenfieldVideoPlayerView 校验路径、用户意图、位置和候选所有权。维持纯自动画质。验收同时核实际码率、画面、储备与推进。
 
 ## 5. 传输、清单代理与缓存边界
 
@@ -650,6 +672,9 @@ iOS 音频生命周期（核对 2026-11-29）由 AppTabRootView 持有 AppPlayba
 
 | 职责 | 当前文件 |
 | --- | --- |
+| WebDAV 播放前鉴权与账号冷却 | [NetworkLibraryPlaybackView.swift](../../ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/NetworkLibraryPlaybackView.swift)、[WebDAVMediaResource.swift](../../ios/Nastart/Packages/NetworkMedia/Sources/NetworkMedia/WebDAVMediaResource.swift) |
+| DSM 407 持久闸门、文件夹兼容请求预算 | [DSMClient.swift](../../ios/Nastart/Nastart/Core/Stores/DSMClient.swift)、[AppStateStores.swift](../../ios/Nastart/Nastart/Core/Stores/AppStateStores.swift) |
+| KS 恢复缓冲门槛与诊断保留 | [PlaybackKSOptionsPolicy.swift](../../ios/Nastart/Nastart/Playback/Core/PlaybackKSOptionsPolicy.swift)、[DiagnosticLogStore.swift](../../ios/Nastart/Nastart/Core/Stores/DiagnosticLogStore.swift) |
 | DSM冷恢复配置地址准备、元数据取消、串行认证与单次 `requestID` 证书校验关联（12月7日） | [DSMClient.swift](../../ios/Nastart/Nastart/Core/Stores/DSMClient.swift) / prepareAuthenticationEndpoints、authenticationEndpointInfo、login、DSMCertificateTrustDelegate、`data(for:on:requestID:)`；[AppStateStores.swift](../../ios/Nastart/Nastart/Core/Stores/AppStateStores.swift) / DSMConnectionOperations.login；不改变媒体端点准入与证书校验强度 |
 | 显式Debug lab直连/认证代理/完整VOD预热与取消释放 | [NastartApp.swift](../../ios/Nastart/Nastart/App/NastartApp.swift)，PlaybackLabPlayerView / PlaybackLabLaunchRequest；普通入口不走此诊断分支 |
 | 设备文件准备、同文件匹配、Range/认证代理 | [DevicesView.swift](../../ios/Nastart/Nastart/Features/Devices/DevicesView.swift) |

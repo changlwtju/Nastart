@@ -1,7 +1,9 @@
 import SwiftUI
+import StoreKit
 import UIKit
 import WebKit
 import NetworkMedia
+import UniformTypeIdentifiers
 
 struct MineView: View {
     @EnvironmentObject private var connectionStore: NASConnectionStore
@@ -53,6 +55,7 @@ struct MineView: View {
                     }
                 }
             }
+            .nastartPageTheme(continuousCanvas: true)
             .nastartRootNavigationTitle("tab.mine")
             .confirmationDialog("mine.sign_out.confirm", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
                 Button("mine.sign_out", role: .destructive) {
@@ -78,7 +81,6 @@ struct MineView: View {
 
     private func settingsList(inlineAppearance: Bool) -> some View {
         List {
-            // Card 1: Account, Sync, Appearance & Playback (high-density one-screen fit)
             Section {
                 settingsRowLink(destination: .plus)
                 #if DEBUG
@@ -88,20 +90,27 @@ struct MineView: View {
                                              symbol: "wrench.and.screwdriver")
                 }
                 .tint(AppTheme.accent)
-                .frame(minHeight: AppTheme.settingsRowMinHeight)
+                .frame(minHeight: AppTheme.standardRowContentMinHeight)
                 .accessibilityIdentifier("mine.plus.debug_toggle")
                 #endif
                 settingsRowLink(destination: .icloud)
-                settingsRowLink(destination: .appearance, inlineAppearance: inlineAppearance)
-                settingsRowLink(destination: .player)
             } header: {
-                compactHeader("账户、外观与播放")
+                NastartSectionHeader40(title: "mine.section.account", isFirstSection: true)
+                    .accessibilityIdentifier("mine.section.account")
             }
             .nastartListSection()
 
-            // Card 2: Security, Help, Acknowledgements & Session
             Section {
+                settingsRowLink(destination: .appearance, inlineAppearance: inlineAppearance)
+                settingsRowLink(destination: .player)
                 settingsRowLink(destination: .privacy)
+            } header: {
+                NastartSectionHeader40(title: "mine.section.preferences")
+                    .accessibilityIdentifier("mine.section.preferences")
+            }
+            .nastartListSection()
+
+            Section {
                 settingsRowLink(destination: .help)
                 NavigationLink {
                     ThirdPartyAcknowledgementsView()
@@ -111,14 +120,20 @@ struct MineView: View {
                         fallback: "第三方许可与致谢",
                         symbol: "doc.text"
                     )
-                    .frame(minHeight: AppTheme.settingsRowMinHeight)
+                    .frame(minHeight: AppTheme.standardRowContentMinHeight)
                 }
                 .accessibilityIdentifier("mine.settings.licenses")
+            } header: {
+                NastartSectionHeader40(title: "mine.section.support")
+                    .accessibilityIdentifier("mine.section.support")
+            }
+            .nastartListSection()
 
+            Section {
                 MineSignOutRow(canSignOut: connectionStore.isConnected, message: signOutInfoText) {
                     showSignOutConfirm = true
                 }
-                .frame(minHeight: AppTheme.settingsRowMinHeight)
+                .frame(minHeight: AppTheme.standardRowContentMinHeight)
 
                 if !connectionStore.isConnected && dataStore.isRestoringConnection {
                     Label("mine.sign_out.restoring", systemImage: "arrow.triangle.2.circlepath")
@@ -132,32 +147,30 @@ struct MineView: View {
                         .foregroundStyle(DeviceInformationStyle.note)
                 }
             } header: {
-                compactHeader("mine.section.settings")
+                NastartSectionHeader40(title: "mine.section.nas_connection")
+                    .accessibilityIdentifier("mine.section.nas_connection")
             }
             .nastartListSection()
         }
-        .environment(\.defaultMinListRowHeight, AppTheme.settingsRowMinHeight)
-        .nastartListTopMargin()
-        .nastartCompactListSpacing()
+        .environment(\.defaultMinListRowHeight, AppTheme.standardRowMinHeight)
+        .nastartFeatureListSpacing()
         .nastartPageList()
         .nastartStackedRoot()
-        .nastartPageTheme(continuousCanvas: true)
+        .scrollContentBackground(.hidden)
     }
 
     private func embeddedAppearance(_ pane: AppearancePane) -> some View {
-        VStack(spacing: 0) {
+        let goBack = {
+            switch pane {
+            case .appearance: appearancePane = nil
+            case .themes: appearancePane = .appearance
+            case .preview: appearancePane = .themes
+            }
+        }
+        return VStack(spacing: 0) {
             HStack {
-                Button {
-                    switch pane {
-                    case .appearance: appearancePane = nil
-                    case .themes: appearancePane = .appearance
-                    case .preview: appearancePane = .themes
-                    }
-                } label: {
-                    Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel(Text("action.back"))
-                .accessibilityIdentifier("mine.stacked.appearance.back")
+                MediaNavigationActionButton(Text("action.back"), systemImage: "chevron.backward", action: goBack)
+                    .accessibilityIdentifier("mine.stacked.appearance.back")
                 Text(pane.title).font(.headline.weight(.regular)).accessibilityAddTraits(.isHeader)
                 Spacer()
             }
@@ -177,14 +190,7 @@ struct MineView: View {
             }
         }
         .nastartPageTheme(continuousCanvas: true)
-    }
-
-    private func compactHeader(_ titleKey: LocalizedStringKey) -> some View {
-        Text(titleKey)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(DeviceInformationStyle.note)
-            .textCase(nil)
-            .padding(.top, 2)
+        .accessibilityAction(.escape) { goBack() }
     }
 
     private func settingsRowLink(destination: NastartSettingsDestination, inlineAppearance: Bool = false) -> some View {
@@ -202,32 +208,47 @@ struct MineView: View {
         .accessibilityIdentifier("mine.settings." + destination.rawValue)
     }
 
-    private func settingsLabel(_ destination: NastartSettingsDestination) -> some View {
-        HStack(spacing: AppTheme.controlSpacing) {
+    @ViewBuilder private func settingsLabel(_ destination: NastartSettingsDestination) -> some View {
+        if destination == .plus || destination == .appearance {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AppTheme.controlSpacing) {
+                    NastartSettingsItemLabel(destination: destination).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    settingsValue(destination).fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    NastartSettingsItemLabel(destination: destination)
+                    settingsValue(destination).padding(.leading, AppTheme.informationTitleOffset)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: AppTheme.standardRowContentMinHeight)
+        } else {
             NastartSettingsItemLabel(destination: destination)
-            Spacer(minLength: 8)
-            if destination == .plus {
-                Text(LocalizedStringKey(entitlementStore.hasPlus
-                     ? (entitlementStore.isDebugPlusActive ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey)
-                     : "plus.status.free"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(entitlementStore.hasPlus ? AppTheme.accent : AppTheme.secondaryInk)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(entitlementStore.hasPlus ? AppTheme.softAccent : AppTheme.pillFill, in: Capsule())
-                    .lineLimit(1)
-            } else if destination == .appearance {
-                let active = entitlementStore.effectiveLaunchpadTheme(appearanceStore.launchpadTheme)
+                .frame(maxWidth: .infinity, minHeight: AppTheme.standardRowContentMinHeight, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func settingsValue(_ destination: NastartSettingsDestination) -> some View {
+        if destination == .plus {
+            Text(LocalizedStringKey(entitlementStore.hasPlus
+                 ? (entitlementStore.isDebugPlusActive ? "plus.status.debug_active" : entitlementStore.plusStatus.titleKey)
+                 : "plus.status.free"))
+                .nastartCapsule(.status,
+                                foreground: entitlementStore.hasPlus ? AppTheme.accentText : AppTheme.secondaryInk,
+                                fill: entitlementStore.hasPlus ? AppTheme.softAccent : AppTheme.pillFill)
+        } else if destination == .appearance {
+            let active = entitlementStore.effectiveLaunchpadTheme(appearanceStore.launchpadTheme)
+            HStack(spacing: 6) {
                 if appearancePane != nil {
                     Image(systemName: "checkmark").accessibilityHidden(true)
                 }
                 Text(LocalizedStringKey(active.titleKey))
-                    .font(.caption)
+                    .nastartTextRole(.helperStatus)
                     .foregroundStyle(AppTheme.secondaryInk)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(minHeight: AppTheme.settingsRowMinHeight)
     }
 
     @ViewBuilder private func settingsDestination(_ destination: NastartSettingsDestination) -> some View {
@@ -314,6 +335,7 @@ private struct AppearancePaneVisibility: ViewModifier {
 
 private struct PlusView: View {
     @EnvironmentObject private var entitlementStore: EntitlementStore
+    @State private var showOfferCodeRedemption = false
     private var membership: NastartPlusMembership {
         if entitlementStore.hasPlus {
             return .active
@@ -328,23 +350,56 @@ private struct PlusView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
+                NastartPlusOverview(membership: membership, surface: AnyView(NastartSurfaceBackground()),
+                                    subscriptionStore: entitlementStore)
+
+                Button {
+                    showOfferCodeRedemption = true
+                } label: {
+                    HStack(spacing: 12) {
+                        NastartIconBadge(symbol: "ticket", side: 32, iconSize: 15, cornerRadius: 8)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("兑换 App Store 优惠码")
+                                .nastartTextRole(.rowTitle, weight: .medium)
+                                .foregroundStyle(AppTheme.primaryInk)
+                            Text("支持官方订阅优惠码；永久版促销码可在 App Store 兑换后恢复购买")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .nastartCard()
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("plus.redeem_offer_code")
+
                 #if DEBUG
                 PlusDebugSimulationCard(
                     titleKey: "plus.debug.override.title",
                     detailKey: "plus.debug.override.detail"
                 )
+                .frame(maxWidth: 640)
                 #endif
-                NastartPlusOverview(membership: membership, surface: AnyView(NastartSurfaceBackground()),
-                                    subscriptionStore: entitlementStore)
             }
-            .nastartPageContent().padding(.bottom, 12)
-        }.background { NastartThemeBackground() }.nastartPageTheme()
-            .navigationTitle("mine.plus.title").navigationBarTitleDisplayMode(.inline)
-            .task {
-                async let catalog: Void = entitlementStore.loadProducts()
-                await entitlementStore.refreshEntitlements()
-                await catalog
-            }
+            .nastartFeaturePageContent().padding(.bottom, 24)
+        }
+        .nastartPageTheme(continuousCanvas: true)
+        .navigationTitle("mine.plus.title").navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .offerCodeRedemption(isPresented: $showOfferCodeRedemption) { _ in
+            Task { await entitlementStore.refreshEntitlements() }
+        }
+        .task {
+            async let catalog: Void = entitlementStore.loadProducts()
+            await entitlementStore.refreshEntitlements()
+            await catalog
+        }
     }
 }
 
@@ -358,11 +413,9 @@ private struct PlusDebugSimulationCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle(isOn: $entitlementStore.isDebugPlusOverrideEnabled) {
                 HStack(spacing: 10) {
-                    Image(systemName: "wrench.and.screwdriver")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accent)
+                    NastartIconBadge(symbol: "wrench.and.screwdriver", side: 32, iconSize: 14, cornerRadius: 8)
                     Text(titleKey)
-                        .font(.subheadline.weight(.semibold))
+                        .nastartTextRole(.rowTitle, weight: .medium)
                         .foregroundStyle(AppTheme.primaryInk)
                 }
             }
@@ -379,7 +432,7 @@ private struct PlusDebugSimulationCard: View {
         .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                .stroke(AppTheme.accent.opacity(entitlementStore.isDebugPlusOverrideEnabled ? 0.45 : 0.2), lineWidth: 1)
+                .stroke(entitlementStore.isDebugPlusOverrideEnabled ? AppTheme.accent.opacity(0.35) : AppTheme.hairline, lineWidth: 0.75)
         }
         .frame(maxWidth: 760, alignment: .leading)
         .frame(maxWidth: .infinity)
@@ -394,21 +447,31 @@ struct AppearanceModeRows: View {
     @AppStorage(AppThemeMode.storageKey) private var appThemeModeRaw = AppThemeMode.system.rawValue
 
     var body: some View {
-        Picker(selection: $appLanguageRaw) {
-            ForEach(AppLanguage.allCases) { language in
-                Text(LocalizedStringKey(language.titleKey)).tag(language.rawValue)
-            }
-        } label: {
-            NastartIconRowLabel("mine.appearance.language", symbol: "globe")
-        }
+        NastartAdaptiveMenuRow(
+            title: "mine.appearance.language",
+            symbol: "globe",
+            selectedKey: LocalizedStringKey(selectedLanguage.titleKey),
+            selection: $appLanguageRaw,
+            localizedOptions: AppLanguage.allCases.map { ($0.rawValue, LocalizedStringKey($0.titleKey)) }
+        )
+        .accessibilityIdentifier("mine.appearance.language")
 
-        Picker(selection: $appThemeModeRaw) {
-            ForEach(AppThemeMode.allCases) { mode in
-                Text(LocalizedStringKey(mode.titleKey)).tag(mode.rawValue)
-            }
-        } label: {
-            NastartIconRowLabel("mine.appearance.display", symbol: "circle.lefthalf.filled")
-        }
+        NastartAdaptiveMenuRow(
+            title: "mine.appearance.display",
+            symbol: "circle.lefthalf.filled",
+            selectedKey: LocalizedStringKey(selectedMode.titleKey),
+            selection: $appThemeModeRaw,
+            localizedOptions: AppThemeMode.allCases.map { ($0.rawValue, LocalizedStringKey($0.titleKey)) }
+        )
+        .accessibilityIdentifier("mine.appearance.display")
+    }
+
+    private var selectedLanguage: AppLanguage {
+        AppLanguage(rawValue: appLanguageRaw) ?? .system
+    }
+
+    private var selectedMode: AppThemeMode {
+        AppThemeMode(rawValue: appThemeModeRaw) ?? .system
     }
 }
 
@@ -428,8 +491,7 @@ private struct AppearanceSettingsView: View {
     @EnvironmentObject private var appearanceStore: AppearanceStore
     @EnvironmentObject private var entitlementStore: EntitlementStore
     @Environment(\.dynamicTypeSize) private var textSize
-    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
-    @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var mediaAppearance = MediaAppearancePreferences.shared
 
     var showThemes: (() -> Void)? = nil
 
@@ -467,19 +529,20 @@ private struct AppearanceSettingsView: View {
                     NastartIconRowLabel("mine.appearance.group_order", symbol: "line.3.horizontal.decrease")
                 }
             } header: {
-                Text("mine.appearance.launchpad")
+                NastartSectionHeader40(title: "mine.appearance.launchpad")
             } footer: {
                 Text("mine.appearance.theme.scope")
+                    .nastartTextRole(.helperStatus)
             }.nastartListSection()
 
             Section {
-                Toggle(isOn: $livePosterPreview) {
+                Toggle(isOn: $mediaAppearance.livePosterPreview) {
                     NastartIconRowLabel("mine.appearance.live_poster_preview", symbol: "film.stack")
                 }
                 .tint(AppTheme.accent)
                 .accessibilityIdentifier("appearance.livePosterPreview")
-                if livePosterPreview {
-                    Toggle(isOn: $liveClipPreviewOnWiFi) {
+                if mediaAppearance.livePosterPreview {
+                    Toggle(isOn: $mediaAppearance.liveClipPreviewOnWiFi) {
                         NastartIconRowLabel("mine.appearance.live_clip_preview", symbol: "wifi")
                     }
                     .tint(AppTheme.accent)
@@ -487,8 +550,8 @@ private struct AppearanceSettingsView: View {
                 }
             }.nastartListSection()
         }
-        .nastartCompactListSpacing()
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
+        .nastartFeatureSectionSpacing()
         .nastartPaneNavigationTitle("mine.appearance.title", embedded: showThemes != nil)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -502,7 +565,7 @@ private struct AppearanceSettingsView: View {
                 NastartIconRowLabel("mine.appearance.theme", symbol: "paintpalette")
                 if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Text(LocalizedStringKey(selectedTheme.titleKey))
-                    .font(.subheadline)
+                    .nastartTextRole(.helperStatus)
                     .foregroundStyle(DeviceInformationStyle.note)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, textSize.isAccessibilitySize ? AppTheme.informationTitleOffset : 0)
@@ -513,7 +576,7 @@ private struct AppearanceSettingsView: View {
                     .accessibilityHidden(true)
             }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: AppTheme.standardRowContentMinHeight)
         .contentShape(Rectangle())
     }
 
@@ -540,18 +603,25 @@ private struct LaunchpadThemeGalleryView: View {
                 ForEach(LaunchpadTheme.allCases) { theme in
                     if let showPreview {
                         Button { showPreview(theme) } label: {
-                            NastartIconRowLabel(LocalizedStringKey(theme.titleKey), symbol: theme.symbolName)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .overlay(alignment: .trailing) {
-                                    Image(systemName: theme == effectiveSelectedTheme ? "checkmark" : "chevron.forward")
-                                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                                }
-                                .padding(.horizontal, MediaInformationPageLayout.rowInset)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                            HStack(spacing: AppTheme.informationRowGap) {
+                                NastartIconRowLabel(LocalizedStringKey(theme.titleKey), symbol: theme.symbolName)
+                                Spacer(minLength: 8)
+                                Image(systemName: theme == effectiveSelectedTheme ? "checkmark" : "chevron.forward")
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, AppTheme.cardHorizontalInset)
+                            .padding(.vertical, AppTheme.cardVerticalInset)
+                            .frame(maxWidth: .infinity, minHeight: AppTheme.standardRowMinHeight, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .nastartStackedGroup()
+                        .nastartSurface()
+                        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous)
+                                .stroke(theme == effectiveSelectedTheme ? AppTheme.accent.opacity(0.35) : AppTheme.hairline, lineWidth: 0.75)
+                        }
                         .accessibilityIdentifier("mine.stacked.theme." + theme.rawValue)
                         .accessibilityAddTraits(theme == effectiveSelectedTheme ? .isSelected : [])
                     } else {
@@ -567,8 +637,7 @@ private struct LaunchpadThemeGalleryView: View {
             }
             .nastartPageContent()
         }
-        .background { NastartThemeBackground() }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .nastartPaneNavigationTitle("mine.appearance.theme.gallery", embedded: showPreview != nil)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -598,15 +667,15 @@ private struct LaunchpadThemeCardLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LaunchpadThemePreviewArtwork(theme: theme, expanded: false, isolatedBackground: isolatedArtworkBackground)
+            LaunchpadThemePreviewArtwork(theme: theme, isolatedBackground: isolatedArtworkBackground)
 
             textLayout {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(LocalizedStringKey(theme.titleKey))
-                        .font(.headline)
+                        .nastartTextRole(.sectionTitle)
                         .foregroundStyle(.primary)
                     Text(LocalizedStringKey(theme.descriptionKey))
-                        .font(.subheadline)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                         .multilineTextAlignment(.leading)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -621,16 +690,11 @@ private struct LaunchpadThemeCardLabel: View {
                 if isSelected {
                     Label("mine.appearance.theme.active", systemImage: "checkmark.circle.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentDeep)
+                        .foregroundStyle(AppTheme.accentText)
                         .fixedSize()
                 } else if theme.isPremium {
                     Text("mine.appearance.theme.plus_badge")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.invertedForeground)
-                        .fixedSize()
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(AppTheme.invertedBackground, in: Capsule())
+                        .nastartCapsule(.badge, foreground: AppTheme.invertedForeground, fill: AppTheme.invertedBackground)
                 }
             }
         }
@@ -639,10 +703,10 @@ private struct LaunchpadThemeCardLabel: View {
             if let isolatedSurface { isolatedSurface }
             else { NastartSurfaceBackground() }
         }
-        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous)
+                .stroke(AppTheme.hairline, lineWidth: 0.75)
         }
         .accessibilityElement(children: .combine)
     }
@@ -656,6 +720,7 @@ private struct LaunchpadThemePreviewDetailView: View {
 
     let theme: LaunchpadTheme
     var closePreview: (() -> Void)? = nil
+    @State private var appliedTheme = false
 
     var body: some View {
         ScrollView {
@@ -664,7 +729,7 @@ private struct LaunchpadThemePreviewDetailView: View {
                     if theme.isPremium {
                         Text("mine.appearance.theme.plus_badge")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                     }
                     Label(LocalizedStringKey(theme.titleKey), systemImage: theme.symbolName)
                         .font(.title2.weight(.semibold))
@@ -673,7 +738,7 @@ private struct LaunchpadThemePreviewDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text(LocalizedStringKey(theme.descriptionKey))
                         .font(.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                 }
 
                 LaunchpadThemeTaskPreview(theme: theme)
@@ -690,7 +755,7 @@ private struct LaunchpadThemePreviewDetailView: View {
                 if isActive {
                     Label("mine.appearance.theme.active", systemImage: "checkmark.circle")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("appearance.theme.preview.active")
                 } else if canApply {
@@ -698,6 +763,7 @@ private struct LaunchpadThemePreviewDetailView: View {
                         applyTheme()
                     }
                     .buttonStyle(NastartPillButtonStyle(size: .medium, tone: .inverted, expandsHorizontally: true))
+                    .accessibilityIdentifier("appearance.theme.apply")
                 } else {
                     #if DEBUG
                     Button("plus.debug.apply_theme") {
@@ -720,17 +786,21 @@ private struct LaunchpadThemePreviewDetailView: View {
 
                     Text("mine.appearance.theme.locked_hint")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DeviceInformationStyle.note)
                         .frame(maxWidth: .infinity, alignment: .center)
                     #endif
                 }
             }
             .nastartPageContent()
         }
-        .background { NastartThemeBackground() }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .nastartPaneNavigationTitle("mine.appearance.theme.preview", embedded: closePreview != nil)
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            guard appliedTheme else { return }
+            appliedTheme = false
+            showLaunchpad()
+        }
     }
 
     private var isActive: Bool {
@@ -742,15 +812,14 @@ private struct LaunchpadThemePreviewDetailView: View {
     }
 
     private func applyTheme() {
+        appliedTheme = true
         appearanceStore.launchpadTheme = theme
         if let closePreview { closePreview() } else { dismiss() }
-        showLaunchpad()
     }
 }
 
 private struct LaunchpadThemePreviewArtwork: View {
     let theme: LaunchpadTheme
-    let expanded: Bool
     var isolatedBackground: AnyView? = nil
     @Environment(\.colorScheme) private var colorScheme
 
@@ -769,10 +838,10 @@ private struct LaunchpadThemePreviewArtwork: View {
         // the separate title, description and status continue to follow the user's text size.
         .dynamicTypeSize(.large)
         .frame(maxWidth: .infinity)
-        .frame(height: expanded ? 390 : 190)
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 26 : 20, style: .continuous))
+        .frame(height: 190)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: expanded ? 26 : 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(AppTheme.hairline, lineWidth: 1)
         }
         // Decorative mock-up with fixed sample values (DSM, 11%, 2.9 TB); never real NAS state.
@@ -780,103 +849,89 @@ private struct LaunchpadThemePreviewArtwork: View {
     }
 
     private var cleanPreview: some View {
-        VStack(alignment: .leading, spacing: expanded ? 14 : 8) {
-            previewHeader(inverted: false)
-            HStack(spacing: 7) {
-                previewMetric(symbol: "cpu", value: "11%")
-                previewMetric(symbol: "memorychip", value: "32%")
-                previewMetric(symbol: "internaldrive", value: "2.9 TB")
-            }
-            VStack(spacing: expanded ? 10 : 6) {
-                previewService(symbol: "server.rack", title: "DSM", inverted: false)
-                previewService(symbol: "play.rectangle", title: "Jellyfin", inverted: false)
-                if expanded {
-                    previewService(symbol: "arrow.down.circle", title: "Downloads", inverted: false)
+        let bg = isolatedBackground ?? AnyView(AppTheme.groupedBackground)
+        return VStack(alignment: .leading, spacing: 10) {
+            previewHeader
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AppTheme.hairline, lineWidth: 0.75)
                 }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                cleanGridCard(symbol: "server.rack", title: "DSM")
+                cleanGridCard(symbol: "play.rectangle", title: "Jellyfin")
+                cleanGridCard(symbol: "photo.on.rectangle", title: "相册")
+                cleanGridCard(symbol: "arrow.down.circle", title: "下载")
             }
         }
-        .padding(expanded ? 20 : 12)
-        .background {
-            if let isolatedBackground { isolatedBackground }
-            else { AppTheme.groupedBackground }
-        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(bg)
     }
 
     private var commandPreview: some View {
-        VStack(alignment: .leading, spacing: expanded ? 14 : 8) {
-            VStack(spacing: 0) {
-                previewHeader(inverted: false)
-                    .padding(expanded ? 14 : 9)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppTheme.accent.opacity(0.06))
-                Divider()
-                VStack(spacing: expanded ? 8 : 5) {
-                    commandPreviewMeter("metric.cpu", symbol: "cpu", value: 0.11)
-                    commandPreviewMeter("metric.memory", symbol: "memorychip", value: 0.32)
-                    commandPreviewMeter("metric.storage_disk", symbol: "internaldrive", value: 0.78)
-                }
-                .padding(expanded ? 14 : 9)
-                .background(AppTheme.pillFillSubtle.opacity(0.32))
+        let isDark = colorScheme == .dark
+        let canvasColors: [Color] = isDark
+            ? [Color(red: 0.05, green: 0.06, blue: 0.08), Color(red: 0.07, green: 0.09, blue: 0.12)]
+            : [Color(red: 0.87, green: 0.89, blue: 0.93), Color(red: 0.91, green: 0.92, blue: 0.95)]
+        let panelSurface = isDark ? Color(red: 0.11, green: 0.13, blue: 0.16) : Color(red: 0.985, green: 0.99, blue: 1.0)
+        let strokeColor = AppTheme.accent.opacity(isDark ? 0.36 : 0.30)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Capsule().fill(AppTheme.accent).frame(width: 3, height: 14)
+                Text("NAS 控制台")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.primaryInk)
+                Spacer()
+                Text("CPU 11% · 2.9 TB")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(AppTheme.accent)
             }
-            .background(AppTheme.secondarySurface)
-            .clipShape(RoundedRectangle(cornerRadius: 11))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(panelSurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 11).strokeBorder(AppTheme.accent.opacity(0.20))
+                RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(strokeColor, lineWidth: 1)
             }
 
-            VStack(spacing: 0) {
-                Label("category.favorites", systemImage: "star")
-                    .font((expanded ? Font.subheadline : .caption2).weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(expanded ? 12 : 7)
-                    .background(AppTheme.accent.opacity(0.065))
-                Divider()
-                previewService(symbol: "server.rack", title: "DSM")
-                if expanded {
-                    Divider()
-                    previewService(symbol: "play.rectangle", title: "Jellyfin")
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 11))
-            .overlay {
-                RoundedRectangle(cornerRadius: 11).strokeBorder(AppTheme.accent.opacity(0.20))
+            VStack(spacing: 4) {
+                commandRow(symbol: "server.rack", title: "DSM", metric: "ONLINE", surface: panelSurface, stroke: strokeColor)
+                commandRow(symbol: "play.rectangle", title: "Jellyfin", metric: "12 ms", surface: panelSurface, stroke: strokeColor)
+                commandRow(symbol: "externaldrive", title: "存储池 1", metric: "24%", surface: panelSurface, stroke: strokeColor)
             }
         }
-        .padding(expanded ? 20 : 12)
-        .background(
-            LinearGradient(
-                colors: [AppTheme.accent.opacity(colorScheme == .dark ? 0.14 : 0.08), AppTheme.groupedBackground],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+        .padding(11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(LinearGradient(colors: canvasColors, startPoint: .top, endPoint: .bottom))
     }
 
     private var glassPreview: some View {
-        VStack(alignment: .leading, spacing: expanded ? 14 : 8) {
-            VStack(alignment: .leading, spacing: 10) {
-                previewHeader(inverted: false)
-                HStack(spacing: 7) {
-                    previewMetric(symbol: "cpu", value: "11%", glass: true)
-                    previewMetric(symbol: "memorychip", value: "32%", glass: true)
-                    previewMetric(symbol: "internaldrive", value: "2.9 TB", glass: true)
+        let surface = Color.white.opacity(colorScheme == .dark ? 0.08 : 0.34)
+        let borderColor = Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45)
+        return VStack(alignment: .leading, spacing: 7) {
+            previewHeader
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(borderColor, lineWidth: 0.75)
                 }
-            }
-            .padding(expanded ? 16 : 10)
-            .background(Color.white.opacity(colorScheme == .dark ? 0.08 : 0.28))
-            .clipShape(RoundedRectangle(cornerRadius: expanded ? 22 : 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: expanded ? 22 : 16, style: .continuous)
-                    .stroke(Color.white.opacity(colorScheme == .dark ? 0.18 : 0.45), lineWidth: 1)
-            }
 
-            previewService(symbol: "play.rectangle", title: "Jellyfin", glass: true)
-            previewService(symbol: "music.note", title: "Navidrome", glass: true)
-            if expanded {
-                previewService(symbol: "network", title: "Network", glass: true)
+            VStack(spacing: 0) {
+                previewService(symbol: "server.rack", title: "DSM", surface: surface, borderColor: borderColor)
+                Divider().padding(.leading, 34)
+                previewService(symbol: "play.rectangle", title: "Jellyfin", surface: surface, borderColor: borderColor)
+            }
+            .background(surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(borderColor, lineWidth: 0.75)
             }
         }
-        .padding(expanded ? 20 : 12)
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(
             LinearGradient(
                 colors: AppTheme.glassColors(dark: colorScheme == .dark),
@@ -886,98 +941,100 @@ private struct LaunchpadThemePreviewArtwork: View {
         )
     }
 
-    private func previewHeader(inverted: Bool) -> some View {
+    private func cleanGridCard(symbol: String, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: symbol)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.accent)
+                    .frame(width: 22, height: 22)
+                    .background(AppTheme.softAccent)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Spacer()
+                Circle().fill(Color.green).frame(width: 5, height: 5)
+            }
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(AppTheme.primaryInk)
+                .lineLimit(1)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(AppTheme.hairline, lineWidth: 0.75)
+        }
+    }
+
+    private func commandRow(symbol: String, title: String, metric: String, surface: Color, stroke: Color) -> some View {
+        HStack(spacing: 7) {
+            Rectangle()
+                .fill(AppTheme.accent.opacity(0.85))
+                .frame(width: 2.5, height: 18)
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: 16)
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+                .lineLimit(1)
+            Spacer()
+            Text(metric)
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(AppTheme.secondaryInk)
+            Circle().fill(Color.green).frame(width: 5, height: 5)
+        }
+        .padding(.trailing, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(stroke, lineWidth: 0.85)
+        }
+    }
+
+    private var previewHeader: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Nastart NAS")
-                    .font((expanded ? Font.headline : Font.caption).weight(.semibold))
+                    .font(Font.caption.weight(.semibold))
                 Text("DSM")
-                    .font(expanded ? .caption : .caption2)
+                    .font(.caption2)
                     .foregroundStyle(AppTheme.secondaryInk)
             }
             Spacer()
             Image(systemName: "magnifyingglass")
-                .font(expanded ? .body : .caption)
+                .font(.caption)
                 .foregroundStyle(AppTheme.secondaryInk)
         }
-        .foregroundStyle(inverted ? AppTheme.invertedForeground : AppTheme.primaryInk)
+        .foregroundStyle(AppTheme.primaryInk)
     }
 
-    private func previewMetric(symbol: String, value: String, glass: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: expanded ? 7 : 4) {
+    private func previewService(symbol: String, title: String, surface: Color, borderColor: Color) -> some View {
+        HStack(spacing: 7) {
             Image(systemName: symbol)
-                .font(expanded ? .caption : .caption2)
+                .font(.caption2)
                 .foregroundStyle(AppTheme.accent)
-            Text(value)
-                .font((expanded ? Font.subheadline : Font.caption2).weight(.semibold))
-                .foregroundStyle(AppTheme.primaryInk)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(expanded ? 11 : 7)
-        .background(glass ? Color.white.opacity(colorScheme == .dark ? 0.08 : 0.35) : AppTheme.secondarySurface)
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 14 : 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: expanded ? 14 : 10, style: .continuous)
-                .stroke(AppTheme.hairline.opacity(glass ? 0.6 : 1), lineWidth: 1)
-        }
-    }
-
-    private func commandPreviewMeter(_ label: LocalizedStringKey, symbol: String, value: Double) -> some View {
-        HStack(spacing: 6) {
-            Group {
-                if expanded { Text(label).lineLimit(1) } else { Image(systemName: symbol) }
-            }
-            .font(expanded ? .caption : .caption2)
-            .foregroundStyle(.secondary)
-            .frame(width: expanded ? 48 : 16, alignment: .leading)
-
-            MetricProgressBar(value: value)
-
-            Text(launchpadPercentText(value))
-                .font((expanded ? Font.caption : .caption2).weight(.medium).monospacedDigit())
-                .foregroundStyle(AppTheme.primaryInk)
-                .frame(width: expanded ? 36 : 30, alignment: .trailing)
-        }
-    }
-
-    private func previewService(
-        symbol: String,
-        title: String,
-        inverted: Bool = false,
-        glass: Bool = false
-    ) -> some View {
-        HStack(spacing: expanded ? 11 : 7) {
-            Image(systemName: symbol)
-                .font(expanded ? .subheadline : .caption2)
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: expanded ? 32 : 22, height: expanded ? 32 : 22)
+                .frame(width: 22, height: 22)
                 .background(AppTheme.softAccent)
-                .clipShape(RoundedRectangle(cornerRadius: expanded ? 9 : 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             Text(title)
-                .font((expanded ? Font.subheadline : Font.caption2).weight(.medium))
+                .font(.caption2.weight(.medium))
                 .lineLimit(1)
             Spacer()
-            Circle()
-                .fill(Color.green)
-                .frame(width: expanded ? 7 : 5, height: expanded ? 7 : 5)
+            Circle().fill(Color.green).frame(width: 5, height: 5)
         }
-        .foregroundStyle(inverted ? AppTheme.invertedForeground : AppTheme.primaryInk)
-        .padding(.horizontal, expanded ? 12 : 8)
-        .frame(minHeight: expanded ? 52 : 30)
-        .background(
-            glass
-                ? Color.white.opacity(colorScheme == .dark ? 0.07 : 0.26)
-                : (inverted ? Color.white.opacity(0.08) : AppTheme.secondarySurface)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: expanded ? 16 : 11, style: .continuous))
+        .foregroundStyle(AppTheme.primaryInk)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 30)
+        .background(surface)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: expanded ? 16 : 11, style: .continuous)
-                .stroke(
-                    glass ? Color.white.opacity(colorScheme == .dark ? 0.16 : 0.42) : AppTheme.hairline,
-                    lineWidth: 1
-                )
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(borderColor, lineWidth: 0.75)
         }
     }
 }
@@ -1009,9 +1066,10 @@ private struct LaunchpadGroupOrderView: View {
                     NastartIconRowLabel("category.tools", symbol: ServiceCategory.tools.symbolName)
                 }
             } header: {
-                Text("mine.appearance.group_default")
+                NastartSectionHeader40(title: "mine.appearance.group_default", isFirstSection: true)
             } footer: {
                 Text("mine.appearance.group_footer")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
 
             Section {
@@ -1020,12 +1078,13 @@ private struct LaunchpadGroupOrderView: View {
                         NastartIconRowLabel(LocalizedStringKey(category.titleKey), symbol: category.symbolName)
                         Spacer()
                         Image(systemName: "line.3.horizontal")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DeviceInformationStyle.note)
                     }
+                    .frame(minHeight: AppTheme.standardRowContentMinHeight)
                 }
                 .onMove(perform: moveGroup)
             } header: {
-                Text("mine.appearance.group_order")
+                NastartSectionHeader40(title: "mine.appearance.group_order")
             }.nastartListSection()
         }
         .nastartInlineStackedPageList()
@@ -1058,15 +1117,16 @@ private struct PlayerSettingsView: View {
             Section {
                 NastartPlayerDefaultsRows()
             } header: {
-                Text("视频播放")
+                NastartSectionHeader40(title: "视频播放", isFirstSection: true)
             } footer: {
-                Text("mine.players.behavior_footer")
+                Text("默认使用内置播放器，打开文件时也可切换外部播放器。")
+                    .nastartTextRole(.helperStatus)
                     .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
 
             Section {
                 NastartAdaptiveMenuRow(
-                    title: "歌词与曲目文本",
+                    title: "歌词与文本",
                     symbol: "text.bubble",
                     selectedTitle: AudioTextDisplayMode(rawValue: audioTextDisplayRaw)?.title
                         ?? AudioTextDisplayMode.system.title,
@@ -1076,19 +1136,20 @@ private struct PlayerSettingsView: View {
                 .accessibilityIdentifier("mine.players.audio.text_display")
 
                 NastartAdaptiveMenuRow(
-                    title: "上下曲切换范围",
+                    title: "切歌范围",
                     symbol: "forward.end",
-                    selectedTitle: AudioQueueSwitchingScope(rawValue: audioQueueScopeRaw)?.title
-                        ?? AudioQueueSwitchingScope.library.title,
+                    selectedTitle: compactQueueScopeTitle(
+                        AudioQueueSwitchingScope(rawValue: audioQueueScopeRaw) ?? .library
+                    ),
                     selection: $audioQueueScopeRaw,
                     options: AudioQueueSwitchingScope.allCases.map { ($0.rawValue, $0.title) }
                 )
                 .accessibilityIdentifier("mine.players.audio.queue_scope")
 
                 NastartAdaptiveMenuRow(
-                    title: "Audio Station 默认策略",
+                    title: "音频输出策略",
                     symbol: "waveform",
-                    selectedTitle: audioPassthrough.deliveryMode.title,
+                    selectedTitle: compactDeliveryTitle(audioPassthrough.deliveryMode),
                     selection: $audioPassthrough.deliveryMode,
                     options: AudioStationDeliveryMode.allCases.map { ($0, $0.title) }
                 )
@@ -1102,12 +1163,12 @@ private struct PlayerSettingsView: View {
                 }
 
                 DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("mine.players.audio.text_display_help")
                         Text("mine.players.audio.queue_scope_help")
                         Text("mine.players.audio.delivery_help")
                     }
-                    .font(.subheadline)
+                    .nastartTextRole(.helperStatus)
                     .foregroundStyle(DeviceInformationStyle.note)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 4)
@@ -1116,7 +1177,7 @@ private struct PlayerSettingsView: View {
                 }
                 .accessibilityIdentifier("mine.players.audio.help")
             } header: {
-                Text("音频播放")
+                NastartSectionHeader40(title: "音频播放")
             }
             .nastartListSection()
             .onChange(of: audioPassthrough) { prefs in
@@ -1125,32 +1186,48 @@ private struct PlayerSettingsView: View {
 
             Section {
                 if ExternalOpenTarget.installedPlayers.isEmpty {
-                    HStack(spacing: 12) {
+                    HStack(spacing: AppTheme.informationRowGap) {
                         NastartRowIcon(symbol: "app.dashed", color: DeviceInformationStyle.note)
                         Text("mine.players.external_none")
+                            .nastartTextRole(.rowTitle)
                             .foregroundStyle(DeviceInformationStyle.note)
                     }
+                    .frame(minHeight: AppTheme.standardRowContentMinHeight, alignment: .leading)
                 } else {
                     ForEach(ExternalOpenTarget.installedPlayers) { target in
-                        HStack(spacing: 12) {
+                        HStack(spacing: AppTheme.informationRowGap) {
                             NastartRowIcon(symbol: "checkmark.circle")
                             Text(target.displayName)
+                                .nastartTextRole(.rowTitle)
                         }
+                        .frame(minHeight: AppTheme.standardRowContentMinHeight, alignment: .leading)
                     }
                 }
             } header: {
-                Text("mine.players.external_installed")
+                NastartSectionHeader40(title: "mine.players.external_installed")
             }.nastartListSection()
 
             Section {
                 NastartPlayerIntegrationRows(state: integrationState)
             } header: {
-                Text("mine.players.integrations")
+                NastartSectionHeader40(title: "mine.players.integrations")
             } footer: { NastartPlayerIntegrationNotice() }.nastartListSection()
         }
         .nastartInlineStackedPageList()
+        .nastartFeatureSectionSpacing()
         .navigationTitle("mine.players.title")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func compactQueueScopeTitle(_ scope: AudioQueueSwitchingScope) -> String {
+        switch scope {
+        case .library: return "整个曲库"
+        case .collection: return "当前列表"
+        }
+    }
+
+    private func compactDeliveryTitle(_ mode: AudioStationDeliveryMode) -> String {
+        mode.badgeText
     }
 
     private func integrationState(for product: MediaServiceProduct) -> NastartPlayerServiceState {
@@ -1316,7 +1393,7 @@ private struct SyncSettingsView: View {
                 }
                 .accessibilityIdentifier("mine.sync.scope.open")
             } header: {
-                Text("mine.sync.scope.title").foregroundStyle(DeviceInformationStyle.note)
+                NastartSectionHeader40(title: "mine.sync.scope.title")
             }.nastartListSection()
 
             if presentation.showsPlusLink {
@@ -1327,7 +1404,7 @@ private struct SyncSettingsView: View {
                         NastartIconRowLabel("plus.locked.icloud", symbol: "lock")
                     }
                 } header: {
-                    Text("mine.sync.scope")
+                    NastartSectionHeader40(title: "mine.sync.scope")
                 }.nastartListSection()
             }
         }
@@ -1411,8 +1488,6 @@ private struct PrivacySecurityView: View {
 
     var body: some View {
         Form {
-            Section { NastartPrivacyDataRows(showsPolicyLink: true) }
-                header: { Text("privacy.summary.title") }.nastartListSection()
             Section {
                 NavigationLink {
                     KeychainSettingsView()
@@ -1425,7 +1500,10 @@ private struct PrivacySecurityView: View {
                     NastartPrivacyActionLabel(key: "mine.privacy.reset_certificates", symbol: "checkmark.shield")
                 }
             } header: {
-                Text("mine.privacy.security")
+                NastartSectionHeader40(title: "mine.privacy.security", isFirstSection: true)
+            } footer: {
+                Text("凭据仅存系统钥匙串，数据仅保留在本机与你授权的 NAS / iCloud，无第三方追踪。")
+                    .foregroundStyle(DeviceInformationStyle.note)
             }.nastartListSection()
 
             Section {
@@ -1450,10 +1528,27 @@ private struct PrivacySecurityView: View {
                     NastartPrivacyActionLabel(key: "mine.privacy.clear_cache", symbol: "trash")
                 }.disabled(cacheClearing)
             } header: {
-                Text("privacy.management.title")
+                NastartSectionHeader40(title: "privacy.management.title")
             } footer: {
                 Text("mine.privacy.cache.footer")
                     .foregroundStyle(DeviceInformationStyle.note)
+            }.nastartListSection()
+
+            Section {
+                NavigationLink {
+                    PrivacyDataStorageDetailView()
+                } label: {
+                    NastartPrivacyActionLabel(key: "privacy.summary.title", symbol: "doc.text")
+                }
+                .accessibilityIdentifier("privacy.storage.detail")
+                if let policyURL = URL(string: "https://nastart.lagransun.cn/privacy.html") {
+                    Link(destination: policyURL) {
+                        NastartPrivacyActionLabel(key: "mine.privacy.policy", symbol: "arrow.up.right.square")
+                    }
+                    .accessibilityIdentifier("privacy.policy.link")
+                }
+            } header: {
+                NastartSectionHeader40(title: "说明与政策")
             }.nastartListSection()
         }
         .nastartInlineStackedPageList()
@@ -1484,6 +1579,21 @@ private struct PrivacySecurityView: View {
 
     private var cacheHintTitle: LocalizedStringKey {
         cacheClearPartial ? "mine.privacy.clear_cache_partial" : "mine.privacy.clear_cache_hint"
+    }
+}
+
+private struct PrivacyDataStorageDetailView: View {
+    var body: some View {
+        Form {
+            Section {
+                NastartPrivacyDataRows(showsPolicyLink: true)
+            } header: {
+                NastartSectionHeader40(title: "privacy.summary.title", isFirstSection: true)
+            }.nastartListSection()
+        }
+        .nastartInlineStackedPageList()
+        .navigationTitle("privacy.summary.title")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1527,18 +1637,18 @@ private struct KeychainSettingsView: View {
             Section {
                 NastartSavedCredentialRow(hasCredential: hasDSMCredential)
             } header: {
-                Text("mine.privacy.keychain_items")
+                NastartSectionHeader40(title: "mine.privacy.keychain_items")
             }.nastartListSection()
 
             Section {
                 Button(role: .destructive) {
                     showClearConfirmation = true
                 } label: {
-                    Label("mine.privacy.keychain.clear", systemImage: "trash")
+                    NastartIconRowLabel("mine.privacy.keychain.clear", symbol: "trash", color: .red)
                 }
                 .disabled(!hasDSMCredential)
             } header: {
-                Text("mine.privacy.keychain_actions")
+                NastartSectionHeader40(title: "mine.privacy.keychain_actions")
             }.nastartListSection()
         }
         .nastartInlineStackedPageList()
@@ -1606,12 +1716,21 @@ enum DataExportPayload {
         }
     }
 
+    private static let exportISOFormatterLock = NSLock()
+    private static let exportISOFormatter = ISO8601DateFormatter()
+
+    private static func isoString(from date: Date) -> String {
+        exportISOFormatterLock.lock()
+        defer { exportISOFormatterLock.unlock() }
+        return exportISOFormatter.string(from: date)
+    }
+
     static func text(selection: Selection, exportedAt: Date,
                      launchpad: () -> [Service], pending: () -> [TaskItem],
                      history: () -> [TaskItem], settings: () -> Preferences) -> String {
         var payload: [String: Any] = [
             "formatVersion": 1,
-            "exportedAt": ISO8601DateFormatter().string(from: exportedAt)
+            "exportedAt": isoString(from: exportedAt)
         ]
         if selection.launchpad {
             payload["launchpad"] = launchpad().map { service in
@@ -1643,13 +1762,13 @@ enum DataExportPayload {
             "id": task.id.uuidString,
             "title": DiagnosticLogStore.redactedExportText(task.title),
             "target": DiagnosticLogStore.redactedExportText(task.subtitle),
-            "createdAt": ISO8601DateFormatter().string(from: task.createdAt),
+            "createdAt": isoString(from: task.createdAt),
             "daysBefore": task.daysBefore,
             "muted": task.isMuted
         ]
         if let raw = task.kindRawValue, let kind = ReminderKind(rawValue: raw) { value["kind"] = kind.rawValue }
-        if let date = task.completedAt { value["completedAt"] = ISO8601DateFormatter().string(from: date) }
-        if let date = task.targetDate { value["targetDate"] = ISO8601DateFormatter().string(from: date) }
+        if let date = task.completedAt { value["completedAt"] = isoString(from: date) }
+        if let date = task.targetDate { value["targetDate"] = isoString(from: date) }
         return value
     }
 }
@@ -1705,7 +1824,7 @@ struct NastartDataExportContent: View {
                 NastartExportSelectionRows(includeLaunchpad: $includeLaunchpad,
                     includeReminders: $includeReminders, includeSettings: $includeSettings)
             } header: {
-                Text("mine.privacy.export_scope")
+                NastartSectionHeader40(title: "mine.privacy.export_scope", isFirstSection: true)
             } footer: {
                 Text("mine.privacy.export_footer")
             }.modifier(SectionStyle(surface: isolatedStyle?.surface))
@@ -1856,7 +1975,7 @@ private struct HelpAboutView: View {
                     NavigationLink { HelpTopicView(topic: topic) } label: { NastartHelpTopicLabel(topic: topic) }
                         .accessibilityIdentifier("help.topic." + topic.id)
                 }
-            } header: { Text("help.guide") }.nastartListSection()
+            } header: { NastartSectionHeader40(title: "help.guide", isFirstSection: true) }.nastartListSection()
             Section {
                 NastartIconValueRow("Nastart", symbol: "app.badge", value: versionText)
                 NastartIconValueRow("mine.about.compatibility", symbol: "server.rack", value: "DSM 7.2+")
@@ -1914,12 +2033,18 @@ private struct DiagnosticLogsView: View {
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var diagnostics: DiagnosticLogStore
     @State private var showCopiedHint = false
+    @State private var currentLaunchOnly = true
+    @State private var exportFile: DiagnosticTextFile?
+    @State private var showingExport = false
+    @State private var exportFailed = false
     @State private var showClearConfirmation = false
     @State private var selectedLevelFilter: DiagnosticLevelFilter = .all
     @State private var selectedCategoryKey = DiagnosticCategoryFilter.allKey
 
     private var reversedEntries: [DiagnosticLogEntry] {
-        Array(diagnostics.entries.reversed())
+        diagnostics.entries.reversed().filter {
+            !currentLaunchOnly || $0.date >= diagnostics.launchStartedAt
+        }
     }
 
     private var filteredEntries: [DiagnosticLogEntry] {
@@ -1938,7 +2063,7 @@ private struct DiagnosticLogsView: View {
     }
 
     private var diagnosticExportText: String {
-        diagnostics.exportText(context: diagnosticExportContext)
+        diagnostics.exportText(context: diagnosticExportContext, currentLaunchOnly: currentLaunchOnly)
     }
 
     private var diagnosticExportContext: DiagnosticExportContext {
@@ -1956,24 +2081,28 @@ private struct DiagnosticLogsView: View {
     var body: some View {
         List {
             Section {
-                DiagnosticActions(exportText: diagnosticExportText, isEmpty: diagnostics.entries.isEmpty,
+                DiagnosticActions(exportText: diagnosticExportText, isEmpty: reversedEntries.isEmpty,
+                    export: {
+                        exportFile = DiagnosticTextFile(text: diagnosticExportText)
+                        showingExport = true
+                    },
                     copy: {
                         UIPasteboard.general.string = diagnosticExportText
                         showCopiedHint = true
                     }, clear: { showClearConfirmation = true })
             } header: {
-                Text("diagnostics.actions")
+                NastartSectionHeader40(title: "diagnostics.actions", isFirstSection: true)
             }.nastartListSection()
 
             Section {
                 DiagnosticSummaryView(
-                    total: diagnostics.entries.count,
-                    warnings: diagnostics.entries.filter { $0.level == .warning }.count,
-                    errors: diagnostics.entries.filter { $0.level == .error }.count,
+                    total: reversedEntries.count,
+                    warnings: currentLaunchOnly ? diagnostics.launchWarningCount : reversedEntries.filter { $0.level == .warning }.count,
+                    errors: currentLaunchOnly ? diagnostics.launchErrorCount : reversedEntries.filter { $0.level == .error }.count,
                     latestTime: reversedEntries.first?.displayTime
                 )
             } header: {
-                Text("diagnostics.summary")
+                NastartSectionHeader40(title: "diagnostics.summary")
             }.nastartListSection()
 
             #if DEBUG && canImport(MobileVLCKit)
@@ -1988,6 +2117,11 @@ private struct DiagnosticLogsView: View {
             #endif
 
             Section {
+                Picker("diagnostics.filter.window", selection: $currentLaunchOnly) {
+                    Text("diagnostics.filter.launch").tag(true)
+                    Text("diagnostics.filter.all").tag(false)
+                }
+                .accessibilityIdentifier("diagnostics.filter.window")
                 Picker("diagnostics.filter.level", selection: $selectedLevelFilter) {
                     ForEach(DiagnosticLevelFilter.allCases) { filter in
                         Text(filter.titleKey).tag(filter)
@@ -2003,7 +2137,7 @@ private struct DiagnosticLogsView: View {
                     }
                 }
             } header: {
-                Text("diagnostics.filter")
+                NastartSectionHeader40(title: "diagnostics.filter")
             }.nastartListSection()
 
             Section {
@@ -2053,7 +2187,7 @@ private struct DiagnosticLogsView: View {
                     }
                 }
             } header: {
-                Text("diagnostics.recent")
+                NastartSectionHeader40(title: "diagnostics.recent")
             } footer: {
                 Text("diagnostics.footer")
                     .foregroundStyle(DeviceInformationStyle.note)
@@ -2062,6 +2196,14 @@ private struct DiagnosticLogsView: View {
         .nastartInlineStackedPageList()
         .navigationTitle("diagnostics.title")
         .navigationBarTitleDisplayMode(.inline)
+        .fileExporter(isPresented: $showingExport, document: exportFile, contentType: .plainText,
+                      defaultFilename: "Nastart-Diagnostics.txt") { result in
+            exportFile = nil
+            if case .failure = result { exportFailed = true }
+        }
+        .alert("mine.share.failed", isPresented: $exportFailed) {
+            Button("action.ok", role: .cancel) {}
+        }
         .alert("diagnostics.copy_done", isPresented: $showCopiedHint) {
             Button("action.ok", role: .cancel) {}
         }
@@ -2119,10 +2261,33 @@ private enum DiagnosticCategoryFilter {
 }
 
 /// Production supplies its existing side effects; isolated fixtures supply local counters.
+struct DiagnosticTextFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.plainText]
+    let text: String
+
+    init(text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents, let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.text = text
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        makeFileWrapper()
+    }
+
+    func makeFileWrapper() -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
+    }
+}
+
 private struct DiagnosticActions: View {
     var isolatedSurface: AnyView? = nil
     let exportText: String
     let isEmpty: Bool
+    var export: (() -> Void)? = nil
     let copy: () -> Void
     let clear: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -2134,13 +2299,19 @@ private struct DiagnosticActions: View {
             : AnyLayout(HStackLayout(spacing: 8))
     }
 
+    private var exportTile: some View {
+        DiagnosticActionTile(isolatedSurface: isolatedSurface, titleKey: "diagnostics.export.short",
+                             systemImage: "square.and.arrow.up")
+    }
+
     var body: some View {
         actionLayout {
-            NastartShareButton(text: { exportText }) {
-                DiagnosticActionTile(
-                    isolatedSurface: isolatedSurface, titleKey: "diagnostics.export.short",
-                    systemImage: "square.and.arrow.up"
-                )
+            Group {
+                if let export {
+                    Button(action: export) { exportTile }
+                } else {
+                    NastartShareButton(text: { exportText }) { exportTile }
+                }
             }
             .accessibilityLabel(Text("diagnostics.export"))
             .accessibilityIdentifier("diagnostics.action.export")

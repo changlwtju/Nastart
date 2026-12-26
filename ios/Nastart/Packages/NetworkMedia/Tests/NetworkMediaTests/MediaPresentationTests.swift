@@ -112,4 +112,15 @@ final class MediaPresentationTests: XCTestCase {
         let primaryLuma = 0.299 * whitePoster.primaryRed + 0.587 * whitePoster.primaryGreen + 0.114 * whitePoster.primaryBlue
         XCTAssertLessThanOrEqual(primaryLuma, 0.31)
     }
+
+    func testBluRayGroupPrimaryPlayableFileSelectsLargestMainFeature() throws {
+        let menu = RemoteMediaEntry(path: try DAVPath("movies/KillBill/BDMV/STREAM/00000.m2ts"), isDirectory: false, size: 12_000_000)
+        let mainFeature = RemoteMediaEntry(path: try DAVPath("movies/KillBill/BDMV/STREAM/00001.m2ts"), isDirectory: false, size: 33_940_000_000)
+        let extra = RemoteMediaEntry(path: try DAVPath("movies/KillBill/BDMV/STREAM/00002.m2ts"), isDirectory: false, size: 450_000_000)
+        let groups = MediaPresentation.groups([extra, menu, mainFeature], root: try DAVPath("movies"))
+        let disc = try XCTUnwrap(groups.first)
+        XCTAssertEqual(disc.kind, .bluRay)
+        XCTAssertEqual(disc.primaryPlayableFile(canPlay: { $0.isVideo })?.path, mainFeature.path)
+        XCTAssertNil(disc.primaryPlayableFile(canPlay: { _ in false }))
+    }
 }

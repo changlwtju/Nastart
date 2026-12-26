@@ -27,35 +27,36 @@ struct LaunchpadDataStatusBanner: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(titleKey)
-                        .font(.subheadline.weight(.semibold))
+                        .nastartTextRole(.sectionTitle)
                     if let cachedAt, state == .cached || state == .stale {
                         Text(LaunchpadCachedTime.text(cachedAt))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .nastartTextRole(.helperStatus)
+                            .foregroundStyle(AppTheme.secondaryInk)
                     } else {
                         Text(LocalizedStringKey(sourceKey))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .nastartTextRole(.helperStatus)
+                            .foregroundStyle(AppTheme.secondaryInk)
                     }
                     if !dsmConnected {
                         Text("data.refresh.services_independent")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .nastartTextRole(.helperStatus)
+                            .foregroundStyle(AppTheme.secondaryInk)
                     }
                 }
 
                 Spacer(minLength: 8)
 
                 Image(systemName: dsmConnected ? "arrow.clockwise" : "link")
-                    .font(.caption.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(AppTheme.accent)
             }
-            .padding(12)
+            .padding(.horizontal, AppTheme.cardHorizontalInset)
+            .padding(.vertical, AppTheme.cardVerticalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .nastartSurface()
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous)
                     .stroke(color.opacity(0.35), lineWidth: 1)
             }
         }
@@ -161,11 +162,11 @@ struct LaunchpadAgentHealthRow: View {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(LocalizedStringKey(text.titleKey))
-                        .font(.subheadline.weight(.semibold))
+                        .nastartTextRole(.sectionTitle)
                     if let detailKey = text.detailKey {
                         Text(LocalizedStringKey(detailKey))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .nastartTextRole(.helperStatus)
+                            .foregroundStyle(AppTheme.secondaryInk)
                     }
                 }
             } icon: {
@@ -182,536 +183,15 @@ struct LaunchpadAgentHealthRow: View {
                     .accessibilityIdentifier("launchpad.agent.repair")
             }
         }
-        .padding(12)
+        .padding(.horizontal, AppTheme.cardHorizontalInset)
+        .padding(.vertical, AppTheme.cardVerticalInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-enum LaunchpadReminderPolicy {
-    static let certificateWarningDays = 14
-}
-
-struct CommandCenterLaunchpad: View {
-    let device: NASDevice
-    let services: [LaunchpadService]
-    var hiddenServices: [LaunchpadService] = []
-    let categories: [ServiceCategory]
-    let options: LaunchpadDisplayOptions
-    let isConnected: Bool
-    let nasStatus: LaunchpadNASStatus
-    let groupDefaultExpanded: (ServiceCategory) -> Bool
-    let contentWidth: CGFloat
-    let scrollToGroup: (ServiceCategory) -> Void
-
-    @Environment(\.horizontalSizeClass) private var widthClass
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @EnvironmentObject private var dataStore: AppDataStore
-    @EnvironmentObject private var connection: NASConnectionStore
-    @State private var selectedCategory: ServiceCategory?
-    @State private var expansionOverrides: [ServiceCategory: Bool] = [:]
-    @State private var filterAttention = false
-    @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocus: CommandFocus?
-    @State private var focusToRestore: CommandFocus?
-
-    private var groups: [CommandServiceGroup] {
-        let visible = showingAttention ? services.filter(needsAttention)
-            : services.filter { !connection.isConnected || $0.category.isLaunchpadPrimary }
-        let byCategory = Dictionary(grouping: visible, by: \.category)
-        return categories.compactMap { category in
-            let rows = byCategory[category, default: []]
-            return rows.isEmpty ? nil : CommandServiceGroup(category: category, services: rows)
-        }
-    }
-
-    private var attentionCount: Int {
-        options.showServiceStatus ? services.filter(needsAttention).count : 0
-    }
-
-    private var showingAttention: Bool { filterAttention && attentionCount > 0 }
-
-    private var usesColumns: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && widthClass == .regular &&
-            MediaInformationPageLayout.usesStackedColumns(
-                width: contentWidth + 2 * MediaInformationPageLayout.edge, accessibilitySize: typeSize.isAccessibilitySize)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            DeviceSummaryPanel(device: device, compact: options.compactMetrics, isConnected: isConnected,
-                               status: nasStatus, theme: .commandCenter)
-            if connection.isConnected { LaunchpadCertificateReminder(device: device) }
-            LaunchpadMediaShortcuts()
-
-            let groups = groups
-            if !groups.isEmpty || attentionCount > 0 {
-                inventoryHeader
-            }
-            if let first = groups.first {
-                let selection = groups.first { $0.category == selectedCategory } ?? first
-                if usesColumns {
-                    HStack(alignment: .top, spacing: MediaInformationPageLayout.stackedColumnSpacing) {
-                        VStack(spacing: 0) {
-                            ForEach(groups) { group in
-                                Button { selectedCategory = group.category } label: {
-                                    groupLabel(group, selected: group.category == selection.category)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("launchpad.stack.sidebar." + group.id)
-                                .accessibilityFocused($voiceOverFocus, equals: .category(group.category))
-                                .accessibilityAddTraits(group.category == selection.category ? .isSelected : [])
-                                if group.id != groups.last?.id { Divider().padding(.horizontal, 12) }
-                            }
-                        }
-                        .frame(width: MediaInformationPageLayout.stackedLeadingWidth(for: contentWidth + 2 * MediaInformationPageLayout.edge))
-                        .nastartStackedGroup(highlightBorder: !connection.isConnected)
-
-                        VStack(spacing: 0) {
-                            groupLabel(selection, rackHeader: true)
-                                .accessibilityAddTraits(.isHeader)
-                            Divider().padding(.horizontal, 12)
-                            serviceRows(selection)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .nastartStackedGroup(highlightBorder: !connection.isConnected)
-                        .id(selection.category)
-                    }
-                } else {
-                    ForEach(groups) { group in
-                        let expanded = isExpanded(group.category)
-                        VStack(spacing: 0) {
-                            if showingAttention {
-                                groupLabel(group, rackHeader: true)
-                                    .accessibilityAddTraits(.isHeader)
-                                    .accessibilityFocused($voiceOverFocus, equals: .category(group.category))
-                            } else {
-                                Button {
-                                    selectedCategory = group.category
-                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                                        expansionOverrides[group.category] = !expanded
-                                    }
-                                } label: {
-                                    groupLabel(group, expanded: expanded, rackHeader: true)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("launchpad.stack.group." + group.id)
-                                .accessibilityFocused($voiceOverFocus, equals: .category(group.category))
-                                .accessibilityValue(Text(expanded ? "launchpad.stack.expanded" : "launchpad.stack.collapsed"))
-                            }
-
-                            if expanded {
-                                Divider().padding(.horizontal, 12)
-                                serviceRows(group)
-                            }
-                        }
-                        .nastartStackedGroup(highlightBorder: !connection.isConnected)
-                        .id(group.category)
-                    }
-                }
-            }
-
-            if !showingAttention {
-                if connection.isConnected {
-                    LaunchpadSecondaryTools(services: services, hiddenServices: hiddenServices,
-                                            categories: categories, options: options)
-                } else if !hiddenServices.isEmpty {
-                    OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
-                }
-            }
-            if !connection.isConnected { LaunchpadCertificateReminder(device: device) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: attentionCount) { count in
-            if count == 0 { filterAttention = false }
-        }
-        .onChange(of: usesColumns) { wide in
-            if let focus = voiceOverFocus {
-                selectedCategory = focus.category
-                focusToRestore = wide || isExpanded(focus.category)
-                    ? focus : .category(focus.category)
-            }
-            if let selectedCategory { scrollToGroup(selectedCategory) }
-        }
-        .task(id: focusToRestore) {
-            guard let focusToRestore else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            voiceOverFocus = focusToRestore
-            self.focusToRestore = nil
-        }
-    }
-
-    private var inventoryHeader: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) {
-                inventoryTitle
-                Spacer(minLength: 8)
-                attentionButton
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                inventoryTitle
-                attentionButton
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var inventoryTitle: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("launchpad.stack.service_groups")
-                .font(.title3.weight(.medium))
-                .accessibilityAddTraits(.isHeader)
-            if !connection.isConnected && !groups.isEmpty {
-                Text("\(groups.count) 组 · \(services.count) 项")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(AppTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-        }
-    }
-
-    @ViewBuilder private var attentionButton: some View {
-        if attentionCount > 0 {
-            Button {
-                filterAttention.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    if showingAttention {
-                        Text("launchpad.stack.show_all")
-                    } else {
-                        Text("launchpad.stack.needs_attention \(attentionCount)")
-                            .monospacedDigit()
-                    }
-                    Image(systemName: showingAttention ? "line.3.horizontal.decrease" : "chevron.forward")
-                        .font(.caption.weight(.semibold))
-                        .accessibilityHidden(true)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("launchpad.stack.attention")
-        }
-    }
-
-    private func isExpanded(_ category: ServiceCategory) -> Bool {
-        showingAttention || (expansionOverrides[category] ?? groupDefaultExpanded(category))
-    }
-
-    private func needsAttention(_ service: LaunchpadService) -> Bool {
-        let status = displayedStatus(service)
-        return status == .warning || status == .offline
-    }
-
-    private func groupLabel(_ group: CommandServiceGroup, selected: Bool = false, expanded: Bool? = nil,
-                            rackHeader: Bool = false) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: group.category.symbolName)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : AppTheme.accent)
-                .frame(width: 26, height: 26)
-                .background {
-                    if !connection.isConnected {
-                        RoundedRectangle(cornerRadius: 6).fill(AppTheme.accent.opacity(0.11))
-                    }
-                }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(LocalizedStringKey(group.category.titleKey))
-                    .font(.subheadline.weight(selected || rackHeader ? .semibold : .regular))
-                if options.showServiceStatus, !showingAttention {
-                    let issues = group.services.filter(needsAttention).count
-                    if issues > 0 {
-                        Label("launchpad.stack.issues \(issues)", systemImage: "exclamationmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
-                    }
-                }
-            }
-            Spacer(minLength: 4)
-            Text(group.services.count.formatted())
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background {
-                    if !connection.isConnected {
-                        RoundedRectangle(cornerRadius: 6).fill(AppTheme.pillFillSubtle)
-                    }
-                }
-                .accessibilityLabel(Text("launchpad.stack.services \(group.services.count)"))
-            if let expanded {
-                Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            } else if selected {
-                Image(systemName: "checkmark").font(.caption.weight(.medium)).accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(minHeight: 48)
-        .background {
-            if !connection.isConnected {
-                selected ? AppTheme.softAccent : rackHeader ? AppTheme.accent.opacity(0.065) : Color.clear
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    private func serviceRows(_ group: CommandServiceGroup) -> some View {
-        VStack(spacing: 0) {
-            ForEach(group.services) { service in
-                CommandServiceRailRow(service: service, options: options, displayedStatus: displayedStatus(service))
-                    .accessibilityFocused($voiceOverFocus, equals: .service(group.category, service.id))
-                if service.id != group.services.last?.id {
-                    Divider()
-                        .padding(.leading, MediaInformationPageLayout.rowInset + AppTheme.informationTitleOffset)
-                        .padding(.trailing, MediaInformationPageLayout.rowInset)
-                }
-            }
-        }
-    }
-
-    private func displayedStatus(_ service: LaunchpadService) -> ServiceStatus {
-        service.source == .dsm && service.name == "DSM"
-            && !dataStore.isDSMReachable && !dataStore.isRestoringConnection
-            ? .warning : service.status
-    }
-}
-
-private enum CommandFocus: Hashable {
-    case category(ServiceCategory)
-    case service(ServiceCategory, UUID)
-
-    var category: ServiceCategory {
-        switch self {
-        case .category(let category), .service(let category, _): return category
-        }
-    }
-}
-
-private struct CommandServiceGroup: Identifiable {
-    let category: ServiceCategory
-    let services: [LaunchpadService]
-    var id: String { category.rawValue }
-}
-
-/// iPad 等宽屏上服务卡片排成两列（分组多为 1～3 个服务，三列会留出大片空白）；iPhone 和无障碍字号仍是单列。
-/// 分组标题和折叠行仍占整行，排序、隐藏和折叠逻辑不变。
-private struct LaunchpadServiceColumns<Content: View>: View {
-    let spacing: CGFloat
-    /// 窄屏时沿用各主题原来的容器：默认主题是 `LazyVStack`，另两个是 `VStack`。
-    var lazy = false
-    @ViewBuilder let content: Content
-    @Environment(\.horizontalSizeClass) private var widthClass
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        if widthClass == .regular && !typeSize.isAccessibilitySize {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: 2),
-                      alignment: .leading, spacing: spacing) { content }
-        } else if lazy {
-            LazyVStack(spacing: spacing) { content }
-        } else {
-            VStack(spacing: spacing) { content }
-        }
-    }
-}
-
-private struct CommandServiceRailRow: View {
-    let service: LaunchpadService
-    let options: LaunchpadDisplayOptions
-    let displayedStatus: ServiceStatus
-
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @EnvironmentObject private var dataStore: AppDataStore
-    @EnvironmentObject private var connection: NASConnectionStore
-
-    var body: some View {
-        NavigationLink {
-            ServiceDetailView(service: service)
-        } label: {
-            HStack(spacing: AppTheme.informationRowGap) {
-                ServiceIconView(service: service, size: AppTheme.informationIconWidth)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(service.name).font(connection.isConnected ? .body : .body.weight(.medium))
-                    if options.showSubtitle {
-                        Text(LocalizedStringKey(service.detail))
-                            .font(.caption)
-                            .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
-                    }
-                    if typeSize.isAccessibilitySize, options.showServiceStatus { statusLabel }
-                }
-                Spacer(minLength: 6)
-                if !typeSize.isAccessibilitySize, options.showServiceStatus { statusLabel }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, MediaInformationPageLayout.rowInset)
-            .padding(.vertical, 8)
-            .frame(minHeight: 48)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("launchpad.stack.service." + service.name)
-        .contextMenu {
-            Button(role: .destructive) {
-                dataStore.setService(service, visibleOnLaunchpad: false)
-            } label: {
-                Label("launchpad.service.hide", systemImage: "eye.slash")
-            }
-        }
-    }
-
-    @ViewBuilder private var statusLabel: some View {
-        if connection.isConnected {
-            ServiceStatusBadge(status: displayedStatus)
-        } else {
-            HStack(spacing: 5) {
-                StatusDot(status: displayedStatus).accessibilityHidden(true)
-                Text(LocalizedStringKey(displayedStatus.titleKey))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(AppTheme.pillFillSubtle.opacity(0.75), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .fixedSize(horizontal: true, vertical: false)
-        }
-    }
-}
-
-struct GlassDeckLaunchpad: View {
-    let device: NASDevice
-    let services: [LaunchpadService]
-    var hiddenServices: [LaunchpadService] = []
-    let categories: [ServiceCategory]
-    let options: LaunchpadDisplayOptions
-    let isConnected: Bool
-    let nasStatus: LaunchpadNASStatus
-    let groupDefaultExpanded: (ServiceCategory) -> Bool
-    @EnvironmentObject private var connection: NASConnectionStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            DeviceSummaryPanel(device: device, compact: options.compactMetrics, isConnected: isConnected, status: nasStatus, theme: .glassDeck)
-            if connection.isConnected { LaunchpadCertificateReminder(device: device) }
-            LaunchpadMediaShortcuts()
-            if connection.isConnected {
-                LaunchpadServiceAlerts(services: services, enabled: options.showServiceStatus)
-            } else {
-                LaunchpadCertificateReminder(device: device)
-            }
-
-            ForEach(categories.filter { !connection.isConnected || $0.isLaunchpadPrimary }) { category in
-                let categoryServices = services.filter { $0.category == category }
-                if !categoryServices.isEmpty {
-                    GlassGroupSection(category: category, services: categoryServices, options: options, initiallyExpanded: groupDefaultExpanded(category))
-                }
-            }
-
-            if connection.isConnected {
-                LaunchpadSecondaryTools(services: services, hiddenServices: hiddenServices,
-                                        categories: categories, options: options)
-            } else if !hiddenServices.isEmpty {
-                OtherDiscoveredServicesDrawer(hiddenServices: hiddenServices)
-            }
-        }
-    }
-}
-
-private struct GlassGroupSection: View {
-    let category: ServiceCategory
-    let services: [LaunchpadService]
-    let options: LaunchpadDisplayOptions
-    @State private var isExpanded: Bool
-
-    init(category: ServiceCategory, services: [LaunchpadService], options: LaunchpadDisplayOptions, initiallyExpanded: Bool) {
-        self.category = category
-        self.services = services
-        self.options = options
-        _isExpanded = State(initialValue: initiallyExpanded)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(LocalizedStringKey(category.titleKey))
-                        .font(.subheadline.weight(.medium))
-                    Text("\(services.count)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 2)
-
-            if isExpanded {
-                LaunchpadServiceColumns(spacing: 11) {
-                    ForEach(services) { service in
-                        GlassServiceRow(service: service, options: options)
-                    }
-                }
-            } else {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isExpanded = true
-                    }
-                } label: {
-                    GlassCollapsedGroupRow(category: category, services: services)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
-private struct GlassCollapsedGroupRow: View {
-    let category: ServiceCategory
-    let services: [LaunchpadService]
-
-    var body: some View {
-        HStack(spacing: 12) {
-            CollapsedCategoryIcon(category: category, size: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(LocalizedStringKey(category.titleKey))
-                    .font(.body.weight(.medium))
-                CollapsedServiceNames(services: services)
-            }
-            Spacer()
-            Text("\(services.count)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-        .padding(12)
-        .nastartSurface()
-        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                .stroke(AppTheme.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous)
+                .stroke(AppTheme.hairline, lineWidth: 0.75)
         }
-        .shadow(color: .black.opacity(0.05), radius: 10, y: 5)
     }
 }
 
@@ -756,63 +236,8 @@ enum LaunchpadResourceWarning {
     }
 }
 
-private struct GlassServiceRow: View {
-    let service: LaunchpadService
-    let options: LaunchpadDisplayOptions
-    @EnvironmentObject private var dataStore: AppDataStore
-    @EnvironmentObject private var connection: NASConnectionStore
-
-    private var displayedStatus: ServiceStatus {
-        service.source == .dsm && service.name == "DSM"
-            && !dataStore.isDSMReachable && !dataStore.isRestoringConnection
-            ? .warning : service.status
-    }
-
-    var body: some View {
-        NavigationLink {
-            ServiceDetailView(service: service)
-        } label: {
-            HStack(spacing: 14) {
-                ServiceIconView(service: service, size: 42)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(service.name)
-                        .font(connection.isConnected ? .body : .body.weight(.medium))
-                        .lineLimit(connection.isConnected ? nil : 1)
-                    if options.showSubtitle {
-                        Text(LocalizedStringKey(service.detail))
-                            .font(.caption)
-                            .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
-                            .lineLimit(connection.isConnected ? nil : 1)
-                    }
-                    if connection.isConnected && options.showServiceStatus {
-                        ServiceStatusBadge(status: displayedStatus)
-                    }
-                }
-                Spacer()
-                if !connection.isConnected && options.showServiceStatus {
-                    StatusDot(status: displayedStatus)
-                }
-            }
-            .padding(15)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .nastartSurface()
-            .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous)
-                    .stroke(AppTheme.hairline, lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.045), radius: 12, y: 6)
-            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button(role: .destructive) {
-                dataStore.setService(service, visibleOnLaunchpad: false)
-            } label: {
-                Label("launchpad.service.hide", systemImage: "eye.slash")
-            }
-        }
-    }
+enum LaunchpadReminderPolicy {
+    static let certificateWarningDays = 14
 }
 
 struct ProductLaunchpad: View {
@@ -824,13 +249,14 @@ struct ProductLaunchpad: View {
     let isConnected: Bool
     let nasStatus: LaunchpadNASStatus
     let groupDefaultExpanded: (ServiceCategory) -> Bool
-    @EnvironmentObject private var connection: NASConnectionStore
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 18) {
-            DeviceSummaryPanel(device: device, compact: options.compactMetrics, isConnected: isConnected, status: nasStatus)
-            LaunchpadCertificateReminder(device: device)
-            LaunchpadMediaShortcuts(compactEntrance: true)
+        LazyVStack(alignment: .leading, spacing: NastartPageRhythm.groupGap) {
+            VStack(alignment: .leading, spacing: NastartPageRhythm.cardGap) {
+                DeviceSummaryPanel(device: device, compact: options.compactMetrics, isConnected: isConnected, status: nasStatus)
+                LaunchpadCertificateReminder(device: device)
+                LaunchpadMediaShortcuts()
+            }
             CleanLaunchpadAttentionHeader(services: services, enabled: options.showServiceStatus)
 
             ForEach(categories.filter(\.isLaunchpadPrimary)) { category in
@@ -882,9 +308,10 @@ private struct CleanLaunchpadAttentionHeader: View {
     var body: some View {
         let issues = issues
         if !services.isEmpty {
-            HStack(spacing: 8) {
+            HStack(alignment: .lastTextBaseline, spacing: 8) {
                 Text("launchpad.stack.service_groups")
-                    .font(.subheadline.weight(.medium))
+                    .nastartTextRole(.sectionTitle)
+                    .foregroundStyle(AppTheme.secondaryInk)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if !issues.isEmpty {
@@ -896,9 +323,9 @@ private struct CleanLaunchpadAttentionHeader: View {
                             Text(issues.count.formatted())
                                 .monospacedDigit()
                         }
-                        .font(.subheadline.weight(.medium))
+                        .nastartTextRole(.helperStatus, weight: .medium)
                         .foregroundStyle(AppTheme.accentDeep)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .frame(minWidth: 44, minHeight: 40, alignment: .trailing)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -906,22 +333,30 @@ private struct CleanLaunchpadAttentionHeader: View {
                     .accessibilityIdentifier("launchpad.clean.attention")
                 }
             }
-            .padding(.horizontal, 2)
+            .frame(minHeight: AppTheme.sectionHeaderHeight, alignment: .bottom)
             .sheet(isPresented: $showingIssues) {
                 NavigationStack {
-                    List(issues) { service in
-                        NavigationLink {
-                            ServiceDetailView(service: service)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(service.name)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                ServiceStatusBadge(status: dataStore.displayedStatus(for: service))
+                    List {
+                        Section {
+                            ForEach(issues) { service in
+                                NavigationLink {
+                                    ServiceDetailView(service: service)
+                                } label: {
+                                    HStack(spacing: AppTheme.informationRowGap) {
+                                        ServiceIconView(service: service, size: AppTheme.rowIconSize)
+                                        Text(service.name)
+                                            .nastartTextRole(.rowTitle)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 8)
+                                        ServiceStatusBadge(status: dataStore.displayedStatus(for: service))
+                                    }
+                                    .frame(minHeight: AppTheme.standardRowContentMinHeight, alignment: .leading)
+                                }
                             }
-                        }
+                        }.nastartListSection()
                     }
-                    .nastartInlineStackedPageList()
                     .accessibilityIdentifier("launchpad.clean.attention.list")
+                    .nastartInlineStackedPageList()
                     .navigationTitle(Text("launchpad.stack.needs_attention \(issues.count)"))
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -930,34 +365,6 @@ private struct CleanLaunchpadAttentionHeader: View {
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-private struct LaunchpadServiceAlerts: View {
-    let services: [LaunchpadService]
-    let enabled: Bool
-    @EnvironmentObject private var dataStore: AppDataStore
-
-    var body: some View {
-        if enabled {
-            let issues = services.filter {
-                let status = dataStore.displayedStatus(for: $0)
-                return status == .warning || status == .offline
-            }
-            if !issues.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("launchpad.stack.needs_attention \(issues.count)", systemImage: "exclamationmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                    Text(issues.map(\.name).joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(DeviceInformationStyle.note)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
             }
         }
     }
@@ -973,21 +380,19 @@ private struct LaunchpadSecondaryTools: View {
 
     var body: some View {
         if !hiddenServices.isEmpty || services.contains(where: { !$0.category.isLaunchpadPrimary }) {
-            VStack(alignment: .leading) {
-                Button {
-                    isPresented = true
-                } label: {
-                    Label("launchpad.secondary_tools.title", systemImage: "square.grid.2x2")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+            Button {
+                isPresented = true
+            } label: {
+                NastartNavigationRowCard(density: .standard) {
+                    HStack(spacing: AppTheme.informationRowGap) {
+                        NastartIconRowLabel("launchpad.secondary_tools.title", symbol: "square.grid.2x2")
+                        Spacer(minLength: 8)
+                        NastartRowChevron()
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("launchpad.secondary_tools.open")
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("launchpad.secondary_tools.open")
             .sheet(isPresented: $isPresented) {
                 NavigationStack {
                     ScrollView {
@@ -1040,7 +445,7 @@ private struct ServiceGroupSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     isExpanded.toggle()
@@ -1048,25 +453,31 @@ private struct ServiceGroupSection: View {
             } label: {
                 HStack(spacing: 8) {
                     Text(LocalizedStringKey(category.titleKey))
-                        .font(.subheadline.weight(.medium))
+                        .nastartTextRole(.sectionTitle)
+                        .foregroundStyle(AppTheme.secondaryInk)
                     Text("\(services.count)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .nastartTextRole(.helperStatus)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .monospacedDigit()
                     Spacer()
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppTheme.secondaryInk)
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: AppTheme.sectionHeaderHeight, alignment: .bottom)
+                .padding(.bottom, 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 2)
+            .accessibilityIdentifier("launchpad.stack.group." + category.rawValue)
 
             if isExpanded {
-                LaunchpadServiceColumns(spacing: 10, lazy: true) {
-                    ForEach(services) { service in
+                NastartGroupedCard {
+                    ForEach(Array(services.enumerated()), id: \.element.id) { index, service in
                         ServiceListRow(service: service, options: options)
+                        if index < services.count - 1 {
+                            NastartCardDivider()
+                        }
                     }
                 }
             } else {
@@ -1088,18 +499,18 @@ private struct CollapsedServicePreview: View {
     let services: [LaunchpadService]
 
     var body: some View {
-        HStack(spacing: 10) {
-            CollapsedCategoryIcon(category: category, size: 30)
-            CollapsedServiceNames(services: services)
-            Spacer()
-            Text("launchpad.group.collapsed_hint")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+        NastartNavigationRowCard(density: .standard) {
+            HStack(spacing: AppTheme.informationRowGap) {
+                CollapsedCategoryIcon(category: category, size: AppTheme.rowIconSize)
+                CollapsedServiceNames(services: services)
+                Spacer()
+                Text("launchpad.group.collapsed_hint")
+                    .nastartTextRole(.helperStatus)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
-        .padding(11)
-        .nastartCard(cornerRadius: 16)
     }
 }
 
@@ -1109,11 +520,11 @@ private struct CollapsedCategoryIcon: View {
 
     var body: some View {
         Image(systemName: category.symbolName)
-            .font(.system(size: size * 0.42, weight: .medium))
+            .font(.system(size: size * 0.44, weight: .medium))
             .foregroundStyle(AppTheme.accent)
             .frame(width: size, height: size)
-            .background(AppTheme.accent.opacity(0.1))
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .background(AppTheme.accent.opacity(0.11))
+            .clipShape(RoundedRectangle(cornerRadius: AppTheme.rowIconCornerRadius, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -1123,8 +534,8 @@ private struct CollapsedServiceNames: View {
 
     var body: some View {
         Text(summary)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .nastartTextRole(.helperStatus)
+            .foregroundStyle(AppTheme.secondaryInk)
             .lineLimit(1)
             .minimumScaleFactor(0.78)
     }
@@ -1141,6 +552,7 @@ private struct ServiceListRow: View {
     let options: LaunchpadDisplayOptions
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connection: NASConnectionStore
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var needsDSMLogin: Bool {
         service.source == .dsm && service.name == "DSM"
@@ -1155,52 +567,51 @@ private struct ServiceListRow: View {
         NavigationLink {
             ServiceDetailView(service: service)
         } label: {
-            HStack(alignment: .center, spacing: 13) {
-                ServiceIconView(service: service, size: 38)
-
-                VStack(alignment: .leading, spacing: 7) {
-                    if connection.isConnected {
-                        Text(service.name).font(.body).fixedSize(horizontal: false, vertical: true)
-                        if options.showServiceStatus { serviceStatus }
-                    } else {
-                        HStack(spacing: 8) {
-                            Text(service.name)
-                                .font(.body.weight(.medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                            if options.showServiceStatus { serviceStatus }
-                        }
-                    }
-                    if options.showSubtitle {
-                        Text(LocalizedStringKey(service.detail))
-                            .font(.caption)
-                            .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
-                            .lineLimit(connection.isConnected ? nil : 1)
-                    }
-
-                }
-                .layoutPriority(1)
-
-                Spacer(minLength: 10)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, 2)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
-            .contentShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
+            rowContent
+                .padding(.horizontal, AppTheme.cardHorizontalInset)
+                .padding(.vertical, AppTheme.cardVerticalInset)
+                .frame(minHeight: options.showSubtitle ? AppTheme.twoLineRowMinHeight : AppTheme.standardRowMinHeight, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("launchpad.service." + service.name)
         .contextMenu {
             Button(role: .destructive) {
                 dataStore.setService(service, visibleOnLaunchpad: false)
             } label: {
                 Label("launchpad.service.hide", systemImage: "eye.slash")
             }
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(alignment: .center, spacing: AppTheme.informationRowGap) {
+            ServiceIconView(service: service, size: AppTheme.rowIconSize)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(service.name)
+                    .nastartTextRole(.rowTitle)
+                    .fixedSize(horizontal: false, vertical: true)
+                if options.showSubtitle {
+                    Text(LocalizedStringKey(service.detail))
+                        .nastartTextRole(.helperStatus)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if typeSize.isAccessibilitySize, options.showServiceStatus {
+                    serviceStatus
+                }
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: 8)
+
+            if !typeSize.isAccessibilitySize, options.showServiceStatus {
+                serviceStatus
+            }
+
+            NastartRowChevron()
         }
     }
 
@@ -1212,37 +623,23 @@ private struct ServiceListRow: View {
 private struct ServiceStatusBadge: View {
     let status: ServiceStatus
     var titleKey: String? = nil
-    @EnvironmentObject private var connection: NASConnectionStore
 
-    var body: some View {
-        if connection.isConnected {
-            label
-                .font(.subheadline)
-                .foregroundStyle(DeviceInformationStyle.note)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            label
-                .font(.caption2.weight(.medium))
-                .lineLimit(1)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .nastartSurface()
-                .clipShape(Capsule())
+    private var color: Color {
+        switch status {
+        case .online, .installed: return AppTheme.statusHealthy
+        case .warning: return AppTheme.statusWarning
+        case .offline: return AppTheme.statusDanger
+        case .unknown: return AppTheme.secondaryInk
         }
     }
 
-    private var label: some View {
-        HStack(spacing: 4) {
-            StatusDot(status: status).accessibilityHidden(true)
-            Text(LocalizedStringKey(titleKey ?? status.titleKey))
-        }
+    var body: some View {
+        NastartStatusLabel(titleKey: LocalizedStringKey(titleKey ?? status.titleKey), color: color)
     }
 }
 
 /// Uses the same live File Station root and media router as the Device/service pages.
 struct LaunchpadMediaShortcuts: View {
-    var compactEntrance = false
     @EnvironmentObject private var appearance: AppearanceStore
     @EnvironmentObject private var entitlement: EntitlementStore
     @EnvironmentObject private var dataStore: AppDataStore
@@ -1252,56 +649,47 @@ struct LaunchpadMediaShortcuts: View {
         dataStore.uniqueLaunchpadServices(dataStore.services.filter { $0.isJellyfin && !$0.isDeveloperConsole })
     }
     var body: some View {
-        NavigationLink {
-            networkMediaLibraryView(nas: networkNASContext, appearance: networkAppearance, services: networkServicesContext,
-                destinations: NetworkMediaDestinations(files: AnyView(fileDestination),
-                    media: AnyView(LaunchpadMediaDestinations(libraries: libraries + dataStore.uniqueLaunchpadServices(
-                        dataStore.services.filter { $0.isEmby || $0.isSubsonic || $0.isPlex }))),
-                    audioStation: AnyView(AudioStationLibraryView()),
-                    audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
-                    playback: { source, close in
-                        AnyView(NetworkLibraryPlayerPresentation(source: source, close: close))
-                    }, credits: networkCreditsContext, resumeSeconds: { id in
-                        LocalPlaybackResumeStore.shared.entry(for: "network-file:" + id)?.positionSeconds
-                    }))
-                .id(connection.dsmSession?.authenticationGeneration)
-                .task {
-                    DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
-                        messageKey: "diagnostics.network_media.credits_context", details: networkCreditsEvidence)
-                }
-        } label: {
-            if compactEntrance {
-                HStack(spacing: AppTheme.informationRowGap) {
-                    NastartIconRowLabel("存储与媒体", symbol: "externaldrive.badge.wifi")
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.forward")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, MediaInformationPageLayout.rowInset)
-                .padding(.vertical, 10)
-                .frame(minHeight: 48)
-                .nastartSurface()
-                .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius, style: .continuous))
-                .contentShape(Rectangle())
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: "externaldrive.badge.wifi")
-                        .font(.system(size: 20, weight: .semibold)).foregroundStyle(AppTheme.accent)
-                        .frame(width: 42, height: 42)
-                        .background(AppTheme.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("存储与媒体").font(.headline)
-                        Text("浏览文件 · 整理媒体库").font(connection.isConnected ? .subheadline : .caption)
-                            .foregroundStyle(connection.isConnected ? DeviceInformationStyle.note : .secondary)
+        VStack(spacing: NastartPageRhythm.cardGap) {
+            NavigationLink {
+                networkMediaLibraryView(nas: networkNASContext, appearance: networkAppearance, services: networkServicesContext,
+                    destinations: NetworkMediaDestinations(files: AnyView(fileDestination),
+                        media: AnyView(LaunchpadMediaDestinations(libraries: libraries + dataStore.uniqueLaunchpadServices(
+                            dataStore.services.filter { $0.isEmby || $0.isSubsonic || $0.isPlex }))),
+                        audioStation: AnyView(AudioStationLibraryView()),
+                        audioStationSubtitle: AudioStationPassthroughPreferences.load().deliveryMode.title + " · 音乐库",
+                        playback: { source, close in
+                            AnyView(NetworkLibraryPlayerPresentation(source: source, close: close))
+                        }, credits: networkCreditsContext, resumeSeconds: { id in
+                            LocalPlaybackResumeStore.shared.entry(for: "network-file:" + id)?.positionSeconds
+                        }))
+                    .nastartPageTheme(continuousCanvas: true)
+                    .id(connection.dsmSession?.authenticationGeneration)
+                    .task {
+                        DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
+                            messageKey: "diagnostics.network_media.credits_context", details: networkCreditsEvidence)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                    .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
-            }
-        }.buttonStyle(.plain).accessibilityIdentifier("launchpad.open.networkLibrary")
+            } label: {
+                NastartNavigationRowCard(density: .standard) {
+                    HStack(spacing: AppTheme.informationRowGap) {
+                        NastartIconRowLabel("存储与媒体", symbol: "externaldrive.badge.wifi")
+                        Spacer(minLength: 8)
+                        NastartRowChevron()
+                    }
+                }
+            }.buttonStyle(.plain).accessibilityIdentifier("launchpad.open.networkLibrary")
+
+            NavigationLink {
+                PhotoAlbumView()
+            } label: {
+                NastartNavigationRowCard(density: .standard) {
+                    HStack(spacing: AppTheme.informationRowGap) {
+                        NastartIconRowLabel("相册", symbol: "photo.on.rectangle.angled")
+                        Spacer(minLength: 8)
+                        NastartRowChevron()
+                    }
+                }
+            }.buttonStyle(.plain).accessibilityIdentifier("launchpad.open.photos")
+        }
     }
     @ViewBuilder private var fileDestination: some View {
         if connection.dsmSession != nil {
@@ -1354,7 +742,15 @@ struct LaunchpadMediaShortcuts: View {
                 endpoints = [ServiceEndpointOverrides.load(service: service, session: session, agentConnection: connection.agentConnection),
                     service.preferredEndpoint(for: session?.baseURL), service.endpoint, service.alternateEndpoint]
                     .compactMap { $0 }.flatMap { EmbyClient.endpoints(startingAt: $0) }
-            } else if [.navidrome, .subsonic, .plex].contains(product) {
+            } else if [.navidrome, .subsonic].contains(product) {
+                endpoints = SubsonicLibraryEndpointPolicy.endpoints(
+                    for: service, dsmBaseURL: session?.baseURL,
+                    override: ServiceEndpointOverrides.load(
+                        service: service, session: session, agentConnection: connection.agentConnection,
+                        migrateLegacy: false
+                    )
+                )
+            } else if product == .plex {
                 endpoints = [ServiceEndpointOverrides.load(service: service, session: session, agentConnection: connection.agentConnection),
                     service.preferredEndpoint(for: session?.baseURL), service.endpoint, service.alternateEndpoint]
                     .compactMap { $0 }
@@ -1408,7 +804,7 @@ struct LaunchpadMediaShortcuts: View {
             guard let session, connection.dsmSession?.authenticationGeneration == session.authenticationGeneration else { return nil }
             let completed = await dataStore.refreshDSM(session: session, useAgent: connection.usesAgent)
             guard !Task.isCancelled, connection.dsmSession?.authenticationGeneration == session.authenticationGeneration else { return nil }
-            let current = networkServicesContext
+            let current = self.networkServicesContext
             return completed ? current : current.withInventory(.cached)
         }) { id, requestedEndpoint in
             guard connection.dsmSession?.authenticationGeneration == session?.authenticationGeneration,
@@ -1507,6 +903,19 @@ private struct NetworkLibraryPlayerPresentation: View {
                 guard !didPresent else { return }
                 let requestedAt = Date()
                 let traceID = String(UUID().uuidString.prefix(8))
+                let savedResumeSeconds = source.startsFromBeginning
+                    ? nil
+                    : LocalPlaybackResumeStore.shared.entry(for: "network-file:" + source.stableID)?.positionSeconds
+                let plannedStartSeconds = savedResumeSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+                PlaybackColdStartTracer.shared.recordPlayTap(
+                    traceID: traceID,
+                    entrySource: source.startsFromBeginning ? "network.file.restart" : "network.file.play",
+                    isResume: plannedStartSeconds > 0,
+                    plannedStartSeconds: plannedStartSeconds,
+                    container: source.fileExtension,
+                    bitrate: nil,
+                    networkType: PlaybackNetworkObserver.shared.snapshot().cacheKey
+                )
                 let lease: PlaybackProxyRouteLease
                 let transport: String
                 do {
@@ -1546,7 +955,13 @@ private struct NetworkLibraryPlayerPresentation: View {
                     do {
                         let iso = try await ISOPlaybackAdapter.prepare(
                             sourceURL: lease.url,
-                            allowsSelfSignedCertificates: false
+                            allowsSelfSignedCertificates: false,
+                            playbackTraceID: traceID,
+                            cacheKey: ISOIndexCacheKey(
+                                sourceIdentity: "network|\(source.stableID)",
+                                fileSize: source.byteCount,
+                                modifiedAt: nil
+                            )
                         )
                         finalLease = PlaybackProxyRouteLease(url: iso.playbackURL) {
                             ISOPlaybackAdapter.release(iso.playbackURL)
@@ -1574,6 +989,12 @@ private struct NetworkLibraryPlayerPresentation: View {
                     details: ["playbackTraceID": traceID, "route": transport,
                               "sourceScheme": source.originURL.scheme ?? "unknown",
                               "pathExtension": finalExtension])
+                PlaybackColdStartTracer.shared.recordMediaURLReady(
+                    traceID: traceID,
+                    playbackInfoMs: nil,
+                    route: .direct,
+                    viaLocalProxy: PlaybackColdStartTracer.isLoopbackProxy(finalLease.url)
+                )
                 PlayerOrientationController.prepareForPresentation(.landscape)
                 request = MediaPlaybackRequest(requestedAt: requestedAt, url: finalLease.url,
                     title: source.title, networkSource: source, contentKind: isDiscImage ? .discImage : .video,
@@ -1602,7 +1023,7 @@ private struct LaunchpadMediaShortcutLabel: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(.primary)
                 Text(statistic ?? NSLocalizedString("launchpad.media.count.unavailable", comment: ""))
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(DeviceInformationStyle.note)
             }.lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
@@ -1635,11 +1056,21 @@ private struct LaunchpadMediaDestinations: View {
                     Text("launchpad.media.library.empty").foregroundStyle(DeviceInformationStyle.note)
                 }
                 Menu {
-                    Button("Jellyfin") { newLibraryName = "Jellyfin"; addLibrary = true }
-                    Button("Emby") { newLibraryName = "Emby"; addLibrary = true }
-                    Button("Plex") { newLibraryName = "Plex"; addLibrary = true }
-                    Button("Navidrome") { newLibraryName = "Navidrome"; addLibrary = true }
-                    Button("Subsonic") { newLibraryName = "Subsonic"; addLibrary = true }
+                    Button { newLibraryName = "Jellyfin"; addLibrary = true } label: {
+                        Label("Jellyfin", systemImage: "play.rectangle")
+                    }
+                    Button { newLibraryName = "Emby"; addLibrary = true } label: {
+                        Label("Emby", systemImage: "play.rectangle")
+                    }
+                    Button { newLibraryName = "Plex"; addLibrary = true } label: {
+                        Label("Plex", systemImage: "play.rectangle")
+                    }
+                    Button { newLibraryName = "Navidrome"; addLibrary = true } label: {
+                        Label("Navidrome", systemImage: "music.note")
+                    }
+                    Button { newLibraryName = "Subsonic"; addLibrary = true } label: {
+                        Label("Subsonic", systemImage: "music.note")
+                    }
                 } label: {
                     Label("launchpad.media.library.add", systemImage: "plus.circle")
                 }
@@ -1693,54 +1124,46 @@ private struct OtherDiscoveredServicesDrawer: View {
                     expanded.toggle()
                 }
             } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "tray.full")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("launchpad.other_services.title")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("(\(hiddenServices.count))")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                NastartNavigationRowCard(density: .twoLine) {
+                    HStack(spacing: AppTheme.informationRowGap) {
+                        NastartRowIcon(symbol: "tray.full", color: AppTheme.secondaryInk)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text("launchpad.other_services.title")
+                                    .nastartTextRole(.rowTitle)
+                                    .foregroundStyle(.primary)
+                                Text("(\(hiddenServices.count))")
+                                    .nastartTextRole(.helperStatus)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                                    .monospacedDigit()
+                            }
+                            Text(drawerSubtitle)
+                                .nastartTextRole(.helperStatus)
+                                .foregroundStyle(AppTheme.secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(drawerSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondaryInk)
                     }
-                    Spacer()
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
             }
             .buttonStyle(.plain)
 
             if expanded {
-                VStack(spacing: 8) {
-                    ForEach(sortedServices) { service in
-                        HStack(spacing: 12) {
+                NastartGroupedCard {
+                    ForEach(Array(sortedServices.enumerated()), id: \.element.id) { index, service in
+                        HStack(spacing: AppTheme.informationRowGap) {
                             NavigationLink {
                                 ServiceDetailView(service: service)
                             } label: {
-                                HStack(spacing: 12) {
-                                    ServiceIconView(service: service, size: 34)
+                                HStack(spacing: AppTheme.informationRowGap) {
+                                    ServiceIconView(service: service, size: AppTheme.rowIconSize)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(service.name)
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            StatusDot(status: dataStore.displayedStatus(for: service))
-                                        }
+                                        Text(service.name)
+                                            .nastartTextRole(.rowTitle)
+                                            .foregroundStyle(.primary)
                                         HStack(spacing: 6) {
                                             Text(LocalizedStringKey(service.sourceTitleKey))
                                             Text("·")
@@ -1753,12 +1176,13 @@ private struct OtherDiscoveredServicesDrawer: View {
                                                     .foregroundStyle(AppTheme.accent)
                                             }
                                         }
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                        .nastartTextRole(.helperStatus)
+                                        .foregroundStyle(AppTheme.secondaryInk)
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 8)
+                                    ServiceStatusBadge(status: dataStore.displayedStatus(for: service))
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -1767,17 +1191,16 @@ private struct OtherDiscoveredServicesDrawer: View {
                                 dataStore.setService(service, visibleOnLaunchpad: true)
                             } label: {
                                 Text("launchpad.other_services.pin")
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(AppTheme.accent.opacity(0.12), in: Capsule())
-                                    .foregroundStyle(AppTheme.accent)
+                                    .nastartCapsule(.action, foreground: AppTheme.accentText, fill: AppTheme.softAccent)
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .nastartCard(cornerRadius: 14)
+                        .padding(.horizontal, AppTheme.cardHorizontalInset)
+                        .padding(.vertical, AppTheme.cardVerticalInset)
+                        .frame(minHeight: AppTheme.twoLineRowMinHeight, alignment: .leading)
+                        if index < sortedServices.count - 1 {
+                            NastartCardDivider()
+                        }
                     }
                 }
             }

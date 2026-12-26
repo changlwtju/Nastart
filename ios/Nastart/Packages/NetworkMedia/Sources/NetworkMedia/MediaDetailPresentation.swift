@@ -243,6 +243,45 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
     }
   }
 
+  /// In-memory cache for media poster/clip preview preferences so Hero backdrops
+  /// and trailer overlays do not hit CFPrefs/UserDefaults on every SwiftUI body
+  /// recomputation during active fullscreen playback.
+  @MainActor
+  public final class MediaAppearancePreferences: ObservableObject {
+    public static let livePosterPreviewKey = "appearance.livePosterPreview"
+    public static let liveClipPreviewOnWiFiKey = "appearance.liveClipPreviewOnWiFi"
+    public static let shared = MediaAppearancePreferences()
+
+    private let defaults: UserDefaults
+
+    @Published public var livePosterPreview: Bool {
+      didSet {
+        guard livePosterPreview != oldValue else { return }
+        defaults.set(livePosterPreview, forKey: Self.livePosterPreviewKey)
+      }
+    }
+
+    @Published public var liveClipPreviewOnWiFi: Bool {
+      didSet {
+        guard liveClipPreviewOnWiFi != oldValue else { return }
+        defaults.set(liveClipPreviewOnWiFi, forKey: Self.liveClipPreviewOnWiFiKey)
+      }
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+      self.defaults = defaults
+      self.livePosterPreview = defaults.object(forKey: Self.livePosterPreviewKey) as? Bool ?? true
+      self.liveClipPreviewOnWiFi = defaults.object(forKey: Self.liveClipPreviewOnWiFiKey) as? Bool ?? true
+    }
+
+    public func reloadFromDefaults() {
+      let nextPoster = defaults.object(forKey: Self.livePosterPreviewKey) as? Bool ?? true
+      if livePosterPreview != nextPoster { livePosterPreview = nextPoster }
+      let nextClip = defaults.object(forKey: Self.liveClipPreviewOnWiFiKey) as? Bool ?? true
+      if liveClipPreviewOnWiFi != nextClip { liveClipPreviewOnWiFi = nextClip }
+    }
+  }
+
   /// Seamless muted trailer or 12s Wi-Fi highlight preview displayed inside Hero backdrops
   /// across iPhone, iPad, and Apple TV.
   public struct MediaLiveTrailerOverlay: View {
@@ -250,9 +289,11 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
     let paused: Bool
     @Binding var isMuted: Bool
     @Binding var isPlayingLive: Bool
-    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @ObservedObject private var appearancePreferences = MediaAppearancePreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var controller = LiveTrailerController()
+
+    private var livePosterPreview: Bool { appearancePreferences.livePosterPreview }
 
     public init(
       source: MediaLivePreviewSource?,
@@ -343,21 +384,326 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
         self
       #endif
     }
+
+    /// Forces dark status bar / navigation bar chrome and protects the bottom Home Indicator
+    /// zone on full-bleed dark cinema detail pages on iOS/iPadOS.
+    public func mediaCinemaDetailChrome() -> some View {
+      #if os(iOS)
+        environment(\.colorScheme, .dark)
+          .toolbarBackground(.hidden, for: .navigationBar)
+          .toolbarColorScheme(.dark, for: .navigationBar)
+          .tint(.white)
+          .persistentSystemOverlays(.hidden)
+          .safeAreaInset(edge: .bottom, spacing: 0) {
+            LinearGradient(
+              colors: [
+                .clear,
+                Color(red: 0.03, green: 0.04, blue: 0.06).opacity(0.68),
+                Color(red: 0.03, green: 0.04, blue: 0.06).opacity(0.92)
+              ],
+              startPoint: .top,
+              endPoint: .bottom
+            )
+            .frame(height: 44)
+            .allowsHitTesting(false)
+            .ignoresSafeArea(edges: .bottom)
+          }
+          .background { MediaCinemaDetailAppearanceBridge() }
+      #else
+        self
+      #endif
+    }
   }
+
+  #if os(iOS)
+    struct MediaCinemaDetailAppearanceBridge: UIViewControllerRepresentable {
+      func makeCoordinator() -> Coordinator { Coordinator() }
+
+      func makeUIViewController(context: Context) -> HelperController {
+        let vc = HelperController()
+        vc.coordinator = context.coordinator
+        return vc
+      }
+
+      func updateUIViewController(_ uiViewController: HelperController, context: Context) {
+        context.coordinator.applyDarkChrome(from: uiViewController)
+      }
+
+      private final class TintObserverView: UIView {
+        var onAppearanceChange: (() -> Void)?
+
+        override func tintColorDidChange() {
+          super.tintColorDidChange()
+          onAppearanceChange?()
+        }
+
+        override func didMoveToWindow() {
+          super.didMoveToWindow()
+          if window != nil {
+            onAppearanceChange?()
+          }
+        }
+      }
+
+      final class HelperController: UIViewController {
+        weak var coordinator: Coordinator?
+        private var foregroundObservers: [NSObjectProtocol] = []
+
+        override func loadView() {
+          let observerView = TintObserverView()
+          observerView.backgroundColor = .clear
+          observerView.isUserInteractionEnabled = false
+          observerView.onAppearanceChange = { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil else { return }
+            self.coordinator?.applyDarkChrome(from: self)
+          }
+          view = observerView
+        }
+
+        override func viewDidLoad() {
+          super.viewDidLoad()
+          let center = NotificationCenter.default
+          let names: [Notification.Name] = [
+            UIApplication.willEnterForegroundNotification,
+            UIApplication.didBecomeActiveNotification,
+          ]
+          foregroundObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+              MainActor.assumeIsolated {
+                guard let self, self.viewIfLoaded?.window != nil else { return }
+                self.coordinator?.applyDarkChrome(from: self)
+              }
+            }
+          }
+        }
+
+        deinit {
+          let center = NotificationCenter.default
+          for observer in foregroundObservers {
+            center.removeObserver(observer)
+          }
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+          super.didMove(toParent: parent)
+          coordinator?.applyDarkChrome(from: self)
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+          super.viewWillAppear(animated)
+          coordinator?.applyDarkChrome(from: self)
+        }
+
+        override func viewDidLayoutSubviews() {
+          super.viewDidLayoutSubviews()
+          if viewIfLoaded?.window != nil {
+            coordinator?.applyDarkChrome(from: self)
+          }
+        }
+
+        override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+          super.traitCollectionDidChange(previousTraitCollection)
+          if viewIfLoaded?.window != nil {
+            coordinator?.applyDarkChrome(from: self)
+          }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+          super.viewDidAppear(animated)
+          coordinator?.applyDarkChrome(from: self)
+          // Re-apply after UIKit completes fullScreenCover dismissal & orientation restore.
+          for delay in [0.0, 0.15, 0.45] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+              guard let self, self.viewIfLoaded?.window != nil else { return }
+              self.coordinator?.applyDarkChrome(from: self)
+            }
+          }
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+          super.viewWillDisappear(animated)
+          guard isMovingFromParent || parent?.isMovingFromParent == true else { return }
+          let activeTC = transitionCoordinator ?? parent?.transitionCoordinator ?? navigationController?.transitionCoordinator
+          if let activeTC, activeTC.isInteractive {
+            // Never mutate navigationItem/tintColor synchronously mid-interactive pop;
+            // doing so on iOS 16 NavigationStack can hide the back button or stall the pop.
+            activeTC.animate(alongsideTransition: nil) { [weak self] context in
+              guard let self else { return }
+              if context.isCancelled {
+                self.coordinator?.applyDarkChrome(from: self, force: true)
+              } else {
+                self.coordinator?.restoreOriginalChrome(from: self)
+              }
+            }
+          } else {
+            coordinator?.restoreOriginalChrome(from: self)
+          }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+          super.viewDidDisappear(animated)
+          if isMovingFromParent || parent?.isMovingFromParent == true {
+            coordinator?.restoreOriginalChrome(from: self)
+          }
+        }
+      }
+
+      @MainActor
+      final class Coordinator {
+        private var savedHostStyle: UIUserInterfaceStyle?
+        private var savedNavStyle: UIUserInterfaceStyle?
+        private var savedBarStyle: UIUserInterfaceStyle?
+        private var savedNavViewTintColor: UIColor?
+        private var savedBarTintColor: UIColor?
+        private var savedStandardAppearance: UINavigationBarAppearance?
+        private var savedScrollEdgeAppearance: UINavigationBarAppearance?
+        private var savedCompactAppearance: UINavigationBarAppearance?
+        private weak var capturedHostVC: UIViewController?
+        private weak var capturedNav: UINavigationController?
+        private lazy var darkAppearance: UINavigationBarAppearance = makeDarkTransparentAppearance()
+        private var didCapture = false
+        private var isApplying = false
+
+        private func enclosingHostAndNav(from vc: UIViewController) -> (UIViewController?, UINavigationController?) {
+          var current: UIViewController? = vc
+          while let parent = current?.parent, !(parent is UINavigationController) {
+            current = parent
+          }
+          return (current, current?.navigationController ?? vc.navigationController)
+        }
+
+        private func makeDarkTransparentAppearance() -> UINavigationBarAppearance {
+          let appearance = UINavigationBarAppearance()
+          appearance.configureWithTransparentBackground()
+          appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+          appearance.largeTitleTextAttributes = [.foregroundColor: UIColor.white]
+          let whiteButton = UIBarButtonItemAppearance(style: .plain)
+          whiteButton.normal.titleTextAttributes = [.foregroundColor: UIColor.white]
+          whiteButton.highlighted.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.75)]
+          appearance.backButtonAppearance = whiteButton
+          appearance.buttonAppearance = whiteButton
+          appearance.doneButtonAppearance = whiteButton
+          return appearance
+        }
+
+        func applyDarkChrome(from vc: UIViewController, force: Bool = false) {
+          guard !isApplying else { return }
+          let (hostVC, nav) = enclosingHostAndNav(from: vc)
+          if !force {
+            // Skip appearance mutations while a push/pop/interactive transition is in flight.
+            if vc.isMovingFromParent || vc.parent?.isMovingFromParent == true || hostVC?.isMovingFromParent == true {
+              return
+            }
+            if vc.transitionCoordinator != nil || hostVC?.transitionCoordinator != nil || nav?.transitionCoordinator != nil {
+              return
+            }
+          }
+
+          isApplying = true
+          defer { isApplying = false }
+
+          if !didCapture, hostVC != nil || nav != nil {
+            capturedHostVC = hostVC
+            capturedNav = nav
+            savedHostStyle = hostVC?.overrideUserInterfaceStyle
+            savedNavStyle = nav?.overrideUserInterfaceStyle
+            savedBarStyle = nav?.navigationBar.overrideUserInterfaceStyle
+            savedNavViewTintColor = nav?.view.tintColor
+            savedBarTintColor = nav?.navigationBar.tintColor
+            savedStandardAppearance = hostVC?.navigationItem.standardAppearance
+            savedScrollEdgeAppearance = hostVC?.navigationItem.scrollEdgeAppearance
+            savedCompactAppearance = hostVC?.navigationItem.compactAppearance
+            didCapture = true
+          }
+
+          var didMutate = false
+          if let hostVC, hostVC.overrideUserInterfaceStyle != .dark {
+            hostVC.overrideUserInterfaceStyle = .dark
+            didMutate = true
+          }
+          if let nav, nav.overrideUserInterfaceStyle != .dark {
+            nav.overrideUserInterfaceStyle = .dark
+            didMutate = true
+          }
+          if let bar = nav?.navigationBar, bar.overrideUserInterfaceStyle != .dark {
+            bar.overrideUserInterfaceStyle = .dark
+            didMutate = true
+          }
+          if let navView = nav?.view, navView.tintColor != .white {
+            navView.tintColor = .white
+            didMutate = true
+          }
+          if let bar = nav?.navigationBar, bar.tintColor != .white {
+            bar.tintColor = .white
+            didMutate = true
+          }
+          if let item = hostVC?.navigationItem {
+            if item.standardAppearance !== darkAppearance {
+              item.standardAppearance = darkAppearance
+              didMutate = true
+            }
+            if item.scrollEdgeAppearance !== darkAppearance {
+              item.scrollEdgeAppearance = darkAppearance
+              didMutate = true
+            }
+            if item.compactAppearance !== darkAppearance {
+              item.compactAppearance = darkAppearance
+              didMutate = true
+            }
+          }
+          if didMutate || force {
+            hostVC?.setNeedsStatusBarAppearanceUpdate()
+            nav?.setNeedsStatusBarAppearanceUpdate()
+            hostVC?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+            nav?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+          }
+        }
+
+        func restoreOriginalChrome(from vc: UIViewController) {
+          guard didCapture, !isApplying else { return }
+          isApplying = true
+          defer { isApplying = false }
+
+          let (currentHostVC, currentNav) = enclosingHostAndNav(from: vc)
+          let hostVC = currentHostVC ?? capturedHostVC
+          let nav = currentNav ?? capturedNav
+          hostVC?.overrideUserInterfaceStyle = savedHostStyle ?? .unspecified
+          nav?.overrideUserInterfaceStyle = savedNavStyle ?? .unspecified
+          nav?.navigationBar.overrideUserInterfaceStyle = savedBarStyle ?? .unspecified
+          nav?.view.tintColor = savedNavViewTintColor
+          nav?.navigationBar.tintColor = savedBarTintColor
+          hostVC?.navigationItem.standardAppearance = savedStandardAppearance
+          hostVC?.navigationItem.scrollEdgeAppearance = savedScrollEdgeAppearance
+          hostVC?.navigationItem.compactAppearance = savedCompactAppearance
+          hostVC?.setNeedsStatusBarAppearanceUpdate()
+          nav?.setNeedsStatusBarAppearanceUpdate()
+          hostVC?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+          nav?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+          didCapture = false
+          capturedHostVC = nil
+          capturedNav = nil
+        }
+      }
+    }
+  #endif
 
   public struct MediaMotionBackdrop<Content: View>: View {
     let subtle: Bool
+    let paused: Bool
     let content: Content
-    @AppStorage("appearance.livePosterPreview") private var livePosterPreview = true
+    @ObservedObject private var appearancePreferences = MediaAppearancePreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drifting = false
 
-    public init(subtle: Bool = false, @ViewBuilder content: () -> Content) {
+    public init(subtle: Bool = false, paused: Bool = false, @ViewBuilder content: () -> Content) {
       self.subtle = subtle
+      self.paused = paused
       self.content = content()
     }
 
-    private var motionEnabled: Bool { !reduceMotion && livePosterPreview }
+    private var motionEnabled: Bool {
+      !paused && !reduceMotion && appearancePreferences.livePosterPreview
+    }
 
     public var body: some View {
       GeometryReader { proxy in
@@ -427,7 +773,7 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
     public var body: some View {
       #if os(tvOS)
         ZStack(alignment: .leading) {
-          MediaMotionBackdrop {
+          MediaMotionBackdrop(paused: previewPaused) {
             backdrop
           }
           MediaLiveTrailerOverlay(
@@ -1144,7 +1490,7 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
       #if os(tvOS)
         .font(.system(size: 26, weight: .medium))
       #else
-        .font(.subheadline.weight(.medium))
+        .mediaTextRole(.helperStatus, weight: .medium)
       #endif
       .padding(.horizontal, 10).padding(.vertical, 7)
       .background(
@@ -1185,7 +1531,7 @@ public struct MediaLivePreviewSource: Equatable, Sendable {
               #if os(tvOS)
                 .font(.system(size: 24))
               #else
-                .font(.subheadline.weight(.medium))
+                .mediaTextRole(.helperStatus, weight: .medium)
               #endif
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
@@ -1487,7 +1833,7 @@ public struct MediaDetailFactFlow: Layout {
       #if os(tvOS)
         ZStack(alignment: .bottomLeading) {
           ZStack {
-            MediaMotionBackdrop {
+            MediaMotionBackdrop(paused: previewPaused) {
               backdrop
             }
             MediaLiveTrailerOverlay(
@@ -1569,7 +1915,7 @@ public struct MediaDetailFactFlow: Layout {
 
             ZStack {
               Group {
-                MediaMotionBackdrop {
+                MediaMotionBackdrop(paused: previewPaused) {
                   backdrop
                 }
                 MediaLiveTrailerOverlay(
@@ -1583,11 +1929,12 @@ public struct MediaDetailFactFlow: Layout {
               .scaleEffect(pullScale, anchor: .center)
               .offset(y: parallaxY)
 
-              // Top status/nav legibility shield + smooth bottom feather wash into ambient canvas.
+              // Top status/nav legibility shield: keeps white Back/nav glyphs >= 4.5:1 even on pure white posters.
               LinearGradient(
                 stops: [
-                  .init(color: .black.opacity(0.38), location: 0.0),
-                  .init(color: .clear, location: 0.22)
+                  .init(color: .black.opacity(0.66), location: 0.0),
+                  .init(color: .black.opacity(0.56), location: 0.18),
+                  .init(color: .clear, location: 0.34)
                 ],
                 startPoint: .top,
                 endPoint: .bottom

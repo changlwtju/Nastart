@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Nastart B — Diagonally split power stem</title>
+  <rect id="background" width="1024" height="1024" fill="#CC7D5F"/>
+  <g id="power-mark" fill="#F9F9F7">
+    <path id="open-ring" d="M348 329 A248 248 0 1 0 676 329"
+      fill="none" stroke="#F9F9F7" stroke-width="96" stroke-linecap="round"/>
+    <path id="start-stem" d="M464 303 V237 A48 48 0 0 1 560 237 V375 Z
+      M464 357 L560 429 V458 A48 48 0 0 1 464 458 Z"/>
+  </g>
+</svg>

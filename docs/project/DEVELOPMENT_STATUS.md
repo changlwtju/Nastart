@@ -1,5 +1,101 @@
 # 当前开发进度、问题与后续计划
 
+2026-12-26 **§26 自适应播放接续。** 起播供给恢复取消后开放一次稳态预准备，正式接管复用清单准备结果。探针固定播放认证端点并区分拒绝。电视增加真实退场边界，F-06 长 GOP 与 iPad LAN 仍待真机时延。双端无签名 Release、移动端定向单测/UI 和电视回环通过。慢清单首次 32.7 秒分摊、两次降档低于 24 秒及原画恢复待 Muse。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-SECTION26.md)
+
+2026-12-26 **自适应播放第二轮复测接续。** F-06 精确前滚和过早升稳态回填造成不同阶段的等待，私网实际回源挡住旧版提前准备与测速。iPad AX 宽度由现有轮询窗口解释，待新包确认两列。电视零供给窗口增加有界自愈及代际事件，旧故障具体来源待同窗证据。双端 Release 和定向离线验证完成，真机复测待 Muse。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-FOLLOWUP.md)
+
+2026-12-26 **蜂窝自动路线与转码供给修正。** 移动端增加有界探索、同源影子测速、转码预留档位与提交计时，电视增加转码无轨反馈。13 两次退出无匹配系统记录，启动锚点独立保留。新包验证弱链路储备与续播门槛，18 真蜂窝待诊断。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-ADAPTIVE-PLAYBACK-HANDOFF.md)
+
+2026-12-26 **续播与并发弱链路接续。** 13 修正命名 Wi-Fi 路线的早期供给确认、启动及稳态预读和替换竞争，iPad 降低 MKV 原画私有 IP 路线的初始解码门槛。TV 按持续缺水及累计缓冲先协商转码，KS/AV 共享会话证据。DSM 过期态离线 UI 已验。双端 Release 过，移动端目标秒数、电视 B 实测和 C/D 完整对拍待 Muse。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-26-RESUME-WEAK-LINK-EVIDENCE.md)
+
+2026-12-25 **多终端和电视专项进源码。** 电视弱链路原画储备、预读、单次自动转码和脱敏沙盒证据，13 公网原画停滞恢复和正式 trace 留存，电视退出与焦点、字幕迁移、登录和 DSM 卡片已更新。iPad M-01 t3 前定位和首包仍需同断点配对证据。当前包无真机结果，P2 阻塞开放。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-MULTI-TERMINAL-AND-TV.md)
+
+2026-12-25 **续播分段与证书诊断跟进。** 13 F-06 最慢窗首视频包→接受帧 10.842 秒，另一慢窗主要在首包前；iPad M-01 前滚 0.485 秒且续播超 3.5 秒，13 M-01 单次 t3 后短回填 1.639 秒。新源码保留 t4 前后关联的 Range 和证书首条/总次/同类数。依赖 Muse 串行新包实验定位 Range、源供给与索引差异，再决定优化策略。iPhone 18 与其他 BLOCKED/U 继续登记，DSM 搜索待产品定夺。 [本轮交接](../../docs/archive/handoffs/2026-12/CODEX-2026-12-25-RESUME-RANGE-CERTIFICATE-FOLLOWUP.md)
+
+2026-12-25 **鉴权／定位跟进已对拍。** iPad F-10 SMB 为隐藏控件时旧轨触点落至播放画面。代码保护隐藏轨道并保持可见时间轴全宽。13 F-06 慢样本分别落于关键帧前滚和首帧后再缓冲，限定公网域名 Wi-Fi 原画的短回填已接入，旧/新断点各三次仍待新包。Reader 零窗口保留失败或取消终态。CTRL/F-07 目录原因已关闭，搜索策略待决策。其他 BLOCKED/U 保留。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-REVERIFICATION-FOLLOWUP.md)
+
+2026-12-25 **12-25 真机回执后源码接续。** 目录摘要与搜索计数可按操作 ID 同窗导出。SMB 等字节寻址 TS 接入稳定时长及共用 seek 边界。旧 DSM F-10 的 85% 坐标下取整复现 −8.87 秒的提交偏差，Muse 待以实际触点验收。M-01 慢轮差异主要出现在首个接受帧以前，F-06 续播等单机同窗。播放诊断按启动及 trace 补 Reader 和 ISO 字段。CTRL/F-07 服务端回执、4G 原画、竞品、iPhone 18 及未覆盖现场项目仍待相应窗口。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-AUTH-SEEK-FOLLOWUP.md)
+
+2026-12-25 **12-25 播放汇总已接续。** P0 夹具复现跨扫描/播放穿透，已接共享持久退避。离线复现 F-10 时间轴 85% 坐标偏差并修正；iPad CTRL/F-07 服务端条数、F-10 实际落点、M-01 同路线深定位和 13 F-06/F-01 的同窗归因待 Muse。诊断改为可导出文本文件，旧包缺字段、4G、竞品及 18 未转验收。 NetworkMedia 480 项含 6 跳过，iOS 817 项含 3 跳过，均零失败。13 模拟器 UI 4/4，iPad 字幕复跑 2/2，iOS/tvOS 无签名 Release 过。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-PLAYBACK-AUTH-SEEK-EVIDENCE.md)
+
+2026-12-25 **DSM 文本编辑域名／IP 对照。** 离线复现域名经过移除 Cookie 的代理时写权限检查失败。源码改为域名文本编辑在同一来源通过表单复用 File Station 会话，补阶段诊断、原地重试与冲突草稿。iPhone 13 模拟器 21 项单测、3 项 UI，iPad 编辑回归和 iOS Release 编译通过。实际 NAS 域名／IP 的配对结果待 Muse。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-25-DSM-FILE-EDIT-ORIGIN.md)
+
+2026-12-24 **大体积聚焦轮修正。** 旧包 F-06 保留 F，崩溃类型待系统报告。iPad F-10 已从旧包实屏确认错误总时长。源码修正 File Station 混合目录/短页/异常空态、DSM TS 时长、存储入口布局、紧凑横屏字幕、音量边界及健康检查告警频率。Jellyfin 同窗路线与供给仍待采。 两台模拟器最终定向回归及 iOS/tvOS Release 编译通过。 [聚焦轮接续](../archive/handoffs/2026-12/CODEX-2026-12-24-LARGE-FILE-FOLLOWUP.md)
+
+2026-12-24 **iOS 播放全维度校验后修复。** 客户端 WebDAV 401 与 DSM 407 已用离线故障夹具复核，Jellyfin 恢复策略、窗口诊断和共用控件已更新。iPhone 13 模拟器 778 项单测通过、3 项跳过，UI 3/3，iPad 9/9，双端无签名 Release 编译通过。真实 Wi-Fi 恢复受来源封锁状态制约，竞品速度与 60 秒稳态需按新包复测。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-24-VIDEO-PLAYBACK-FIXES.md)
+
+2026-12-20 **第三批尾部告警清零并双端覆装 iPad A16 与 Apple TV 4K**。修复 `LaunchpadLayoutViews.swift`、`AudioPlayerView.swift` 告警（iOS 增量编译 0 告警）。最新签名包已保数据覆装 **iPad A16**（`399367c3…`，seq `2104`，PID `8578`，仅运行时键变化）与 **Apple TV 4K**（`1438f69e…`，seq `3056`，PID `3556`，22 键逐字节一致）。**iPhone 13** 避让中，**iPhone 18** 离线。 [审计交接](../archive/handoffs/2026-12/ANTIGRAVITY-2026-12-20-CODE-AUDIT-AND-OPTIMIZATION.md)
+
+2026-12-20 **第二批代码端优化（Swift 6 隔离清零、格式化器缓存与写缓存 trace）回归通过**。改动涵盖 `AppTheme`/`PhotoAlbumStore`/`PhotoSourceAdapter`/`PhotoVisionIndexer`/`TasksView`/`LocalArtworkCache`/`TVAudioPlayerView` 七文件；`LocalArtworkCacheTests` **5/5**、iOS 三套单测 **235 过（1 跳过、0 失败）**、`NastartTVTests` **145/145** 均过。本批未覆装真机（**iPad A16** 仍 `a6f7aac7…`，**Apple TV 4K** 仍 `58f6950b…`，**iPhone 13** 避让中，**iPhone 18** 离线）。 [审计交接](../archive/handoffs/2026-12/ANTIGRAVITY-2026-12-20-CODE-AUDIT-AND-OPTIMIZATION.md)
+
+2026-12-20 **全仓代码审计优化并更新 iPad A16 与 Apple TV 4K**。完成 196 份 Swift / 151,458 行查缺补漏：LRC 正则缓存、`MineView` 导出 `ISO8601DateFormatter` 缓存、`PhotoAlbumModels` 零 `DateFormatter` 时间轴分组、`zh-Hans` 补齐 `"相册"`（2090/2090 对齐）及 `TVNASViews.swift` 三处 Swift 6/编译器告警清零。iOS 288 有效通过（1 跳过、0 失败），`NastartTVTests` **145/145** 通过。保数据覆装 **iPad A16**（`a6f7aac7…`，seq `2096`，PID `8571`，41 键零改动）与 **Apple TV 4K**（`58f6950b…`，seq `3048`，PID `3551`，22 键逐字节一致）。**iPhone 13** 避让中，**iPhone 18** 离线。 [审计交接](../archive/handoffs/2026-12/ANTIGRAVITY-2026-12-20-CODE-AUDIT-AND-OPTIMIZATION.md)
+
+2026-12-20 **iPad A16 与 Apple TV 4K 双端音频诊断加固并保数据签装**。iOS `AudioAirPlayDiagnostics.swift` 新增多频段 FLAC/WAV 无损对照与实时输出参数回显（`NonPlaybackPolicyTests` 206 过、定向 3/3、iOS Release 过），`43f51de2…` 已覆装 **iPad A16**（seq `2080`，PID `8552`，41 键零改动）；tvOS `TVAudioPlayerView.swift` 补齐 `sampleRateHz`/`outChannels`/`ioBufferMs`/`latencyMs` 会话日志（`NastartTVTests` **145/145**），`b0fa06aa…` 已覆装 **Apple TV 4K**（seq `3040`，PID `3544`，22 键逐字节一致）。**iPhone 13** 避让中，**iPhone 18** 离线。 [本轮交接](../archive/handoffs/2026-12/ANTIGRAVITY-2026-12-20-AIRPLAY-MULTIBAND-FIXTURE.md)
+
+2026-12-20 **视频、音频和投屏按入口核对**。补齐 SFTP、DSM 电视音频、Jellyfin 曲目及系统镜像与应用内投送的分项。MacBook 接收准备通过，用户报告的 iPhone 18 发闷缺发送端现场证据。iOS 15 项、tvOS 5 项和 6 项 File Station／WebDAV／FTP／FTPS／SFTP 回环通过。已用文件分析确认 AAC 夹具高频贡献很低，并留存多频段 FLAC。 [本轮证据](../archive/handoffs/2026-12/CODEX-2026-12-20-MEDIA-MATRIX-AND-AIRPLAY-PREFLIGHT.md)
+
+2026-12-19 **20:08 当前工作树四台真机更新确认**。两端构建严格验签。iPhone 13、Apple TV 与并行更新的 iPhone 18、iPad 均按真实安装回执及设备现装查询核实，记录两份独立同源 iOS 构建的包指纹和四台设备偏好。 [安装回执](../archive/handoffs/2026-12/CODEX-2026-12-19-FOUR-DEVICE-2008-UPDATE.md)
+
+2026-12-19 **四终端最新签名 Debug 包已保数据覆装并正常启动**。已核对并安装最新源码对应的严格验签包：iOS `0df0120d…`（ZIP `80ff0566…`）覆盖 iPhone 13、iPhone 18 Pro Max、iPad (A16)，tvOS `10f3da90…`（ZIP `6a6e4f80…`）覆盖 Apple TV 4K；四端均以无参数正常启动并确认新 Bundle 路径与运行 PID，偏好对比确认 `48`/`42`/`41` 键全部保留（非运行时键零差异）及 TV `22` 键逐字节一致，13 与 iPad 启动实屏展示 DS918+ 在线。未关闭功能验收项，待在四端继续文件编辑、Plus/提醒、实体遥控及大文件播放实测。 [部署回执](../archive/handoffs/2026-12/GEMINI-2026-12-19-FOUR-DEVICE-INSTALL.md)
+
+2026-12-19 **iPhone、iPad 文件编辑及提醒和 Plus 页面更新**。支持批量上传、新建及编辑 TXT／MD／CSV，按当前 NAS File Station 权限处理，只读限制和保存前字节冲突检查均有定向回归。提醒表单和 Plus 页面参考 iPad 既有 Claude 设计实测。iOS 和 tvOS 构建通过，13 项定向单测及 iPhone 13 与 iPad A16 各 4 项模拟器 UI 通过。待真机验收真实 NAS 权限和可售订阅的标价。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-19-FILE-TEXT-REMINDER-PLUS.md)
+
+2026-12-19 **移动端 DSM 单文件上传与签名包**。共享目录的更多菜单接系统文件选择器，提交前确认目录，DSM 拒绝覆盖同名文件。8 项定向请求测试、iPhone 13 和 iPad A16 各 3 项模拟器 UI 通过，签名包 `6fe8c37f…` 覆盖当前两机。待移动端独占窗口保数据覆装及专用目录真实写入验收。13 的 Jellyfin 测试继续等待现有 WDA 会话释放。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-19-DSM-FILE-UPLOAD.md)
+
+2026-12-19 **Apple TV 新版已装，DSM 文件管理第一批已编译测试**。电视 `b413b3bd…` 覆装后 DSM 在线，22 项偏好一致，实体遥控待验。iPhone 和 iPad 的 DSM 文件浏览支持新建文件夹、重命名和二次确认删除单个文件，6 项请求单测、iPhone 13 和 iPad A16 各 2 项模拟器 UI 通过，待两机用专用临时目录验收真实 DSM 写入。iPhone 13 Jellyfin 大文件和特殊格式在 DS One 窗口释放后另测。 [电视与播放窗口](../archive/handoffs/2026-12/CODEX-2026-12-19-TV-POLISH-INSTALL-AND-IPHONE13-PLAYBACK-WINDOW.md) · [文件管理](../archive/handoffs/2026-12/CODEX-2026-12-19-DSM-FILE-MANAGEMENT.md)
+
+2026-12-19 **Apple TV 页头与子页操作精修**。电视端页头统一 56 pt 高的圆角按钮、可见图标和文案、固定焦点尺寸。连接详情把操作与状态分开，存储与媒体换用语义匹配的连接管理入口。待真机验收。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-19-TV-TOOLBAR-POLISH.md)
+
+2026-12-19 **Apple TV 界面统一与 DSM 卡片优化**。统一功能卡三列、160 pt 高度与 24 pt 间距，重做 DSM 状态、并排刷新与诊断，以及浅暗警示文字色。Apple TV 设备 Debug 包 `67e38ab6…` 已签名，待实体遥控和电视坐距复核。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-19-TV-UI-CONSISTENCY.md)
+
+2026-12-19 **真机日志采集收尾**。应对上轮中断留下的大日志，采集按字节、时长和退出信号收尾，只回收自有采集子进程。回执接入播放报告，本机 5 项采集及 163 项报告相关测试通过。iPhone 13 与 iPad 两台当前均有活跃 WDA 会话，验收待原窗口负责人。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-19-BOUNDED-SYSLOG-CAPTURE.md)
+
+2026-12-19 **整理导航与播放现场工具**。两页网页夹具已完成本机烟测。Range 报告 46 项定向用例通过，并复算三条已存真机窗口。现有 iPhone 13 存档补证启动台、我的两页 16 pt 顶距。待 Muse 核现装签名包、独占窗口和网页实际历史，iPhone 18 蜂窝继续按原场景。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-19-ACCEPTANCE-PREPARATION.md)
+
+2026-12-18 **修复网页串流弹层草稿下拉丢失**。实际呈现容器接入编辑状态，保留空白表单拖下和显式取消。iPhone 13 与 iPad A16 模拟器通过网页前后历史和草稿，iPhone 另过边缘返回。Jellyfin 三项 Range 定向用例通过，真机前跳已采到目标画面。公网 h2 重播额外等待已缩小到后续 Range 与引擎就绪之前，待服务端对照及 iPhone 18 外地蜂窝样本。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-18-JELLYFIN-RANGE-AND-NAVIGATION-FOLLOWUP.md)
+
+2026-12-18 **导航统一**。从分组与间距检查点迁移移动端搜索、网页、媒体库和队列的关闭或取消，保留原生 push 与电视遥控焦点。模拟器 Debug 编译通过，iPhone 13、iPad A16、Apple TV 定向 UI 9/9、8/8、6/6。待 Muse 在更新窗口验证 iOS 16 与新系统的实际边缘返回、分屏、VoiceOver、网页手势和实体遥控。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-18-NAVIGATION-CONSISTENCY.md)
+
+2026-12-18 **Jellyfin 家庭 Wi-Fi 故障调查**。现装 iPhone 13 上实证原画与 HLS 可使用不同实际回源，同进程重播首个 LAN Range 24.819 秒无响应。后续用同版重抓请求与服务端时间线，补前向定位目标画面和 iPhone 18 外地蜂窝首重播。播放源码未改。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-18-IPHONE13-JELLYFIN-FIRST-PLAY-REOPEN-SEEK.md)
+
+2026-12-18 **我的分组与三端区块留白**。移动端四区分列，统一 16 pt 顶部、16 pt 大卡、18 pt 区块及节头留白。iPhone 13、iPad 和 Apple TV 定向 UI 3/3、5/5、4/4，iOS 单测 2/2。iOS `bdc4176e…` 与 tvOS `362f215f…` 签名构建通过，未覆装真机。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-18-SETTINGS-SPACING.md)
+
+2026-12-18 **三端字号、功能卡与胶囊统一**。iPhone 与 iPad 共用 Dynamic Type 语义层级，Apple TV 接入独立远视字号、留白和焦点表面。iPhone 13、iPad 与 Apple TV 定向 UI 分别 3/3、8/8、7/7，iOS 单测 24/24。iOS 签名包 `734e7dfe…`、tvOS 签名包 `e830af60…` 均验签通过，待真机窗口。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-18-MOBILE-TYPOGRAPHY.md)
+
+2026-12-18 **队列双行高度与 Apple TV 无线前台复核**。iPhone 13 复现双行 Cell 高度差 1.33 pt，编辑态按整点向上对齐内容高度。队列单测 22/22、iPhone 与 iPad 定向 UI 4/4，签名包 `b17434bf…` 待真机复验。Apple TV 真机无线激活和实屏确认，模拟器定向 4/4，实体遥控与真机起播待验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-18-QUEUE-ROW-AND-TV-NATIVE-CAPTURE.md)
+
+2026-12-17 **音频队列可访问性**。时长、选曲和减号各自占据行内区域，原生 Cell 与截图行边界可复核。iPhone 13 和 iPad A16 横竖屏模拟器队列 UI 4/4，队列单测 22/22，三态时长右沿 Δ 0.0 pt。签名包 `36a43d13…` 待 Muse 真机复验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-QUEUE-ACCESSIBILITY.md)
+
+2026-12-17 **修正开发工具误用 Jellyfin 网页配置**。iPhone 13 的服务清单显示 18444 对应 code-server。开发工具优先按名称识别，保留 Jellyfin 已有端口映射。修复前复现三处断言失败，修复后四项服务识别及 TLS 诊断回归通过。21:39 iOS Debug 签名包 `384a5e8c…` 已验签，待真机覆装与网页回归。18444 指纹差异仍待服务端部署记录，Apple TV 实体遥控和起播仍待独占窗口。
+
+2026-12-17 **Navidrome 复用已登录库端点与队列编辑删除**。服务详情复用同一服务已保存登录的原端点。编辑态提供每行减号，时长三态在 iPad 横竖屏和 iPhone 13 均实测零位移。33 项单测、18 项定向 UI 和 iOS 无签名 Release 通过，交 Muse 真机核对登录态与删除。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-NAVIDROME-ENDPOINT-AND-QUEUE-DELETE.md)
+
+2026-12-17 **iPad 离线回归与队列时长修正**。按实际视口修正侧栏、窄窗和滚动测试，iPad A16 原 9 个失败用例全部通过。80 项累计 78 通过、2 项需要实际 820 pt 窗口而跳过，首轮 4 个异常与复验均已留档。横屏队列时长列恢复显示。Muse 在签名包 `cc1cefd9…` 的 iPad 横竖屏和 iPhone 13 验证三态位移 0.0 pt，曲目与暂停进度保持。 [队列真机回执](../archive/handoffs/2026-12/MUSE-2026-12-17-QUEUE-EDIT-REVERIFICATION.md) [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-IPAD-OFFLINE-SUITE-FOLLOWUP.md)
+
+2026-12-17 **Muse 真机复验回执已归档**。签名包 `9f9f526b…` 在 iPad A16 与 iPhone 13 保数据安装，非运行时偏好零改动，原 DSM 实际会话在线。A3/A5/A4 触控及 AX 查询通过，A1/A2 的 62 个对比度点位全过，A6 搜索返回与 A7 已复验。A6 回退条目 AX 因片架为空待补，13 Navidrome 未登录，原生 VoiceOver 实听仍待现场。iPhone 18 字形容差裁定和 USB 补采按用户窗口接续。 [Muse 回执](../archive/handoffs/2026-12/MUSE-2026-12-17-A1-A7-REVERIFICATION.md)
+
+2026-12-17 **媒体界面 A1–A7 代码批**。侧栏保持原区堆栈，预览回程完成后切启动台；第三方许可使用原生 Back、懒加载有界段落及全文复制；存储媒体、海报网格与音频列表采用实屏校验的文字角色；Jellyfin 搜索与合成回退详情补返回及节头覆盖。旧包 iPad 两次冻结与 GPL AX 超时保留为历史失败，新包真机及原生 VoiceOver 待 Muse。 NetworkMedia 471＋4、iPhone 13 单测 970 与定向 UI 16/16、Apple TV 144＋3、双端无签名 Release 通过。iPad 全集 80 项中 70 通过、1 跳过、9 失败，A1–A7 定点与连接表单均通过。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-A1-A7-MEDIA-UI-CLOSEOUT.md)
+
+2026-12-16 **完成媒体服务/连接账号节头统一、正式主题预览／媒体概览 AA 对比度收口及全端扩面回归**：更新 `LaunchpadMediaLibraryViews.swift`（4 处分组头）与 `LaunchpadConnectionViews.swift`（`connect.section.account`）至 `NastartSectionHeader40`，升级 `MineView.swift` `LaunchpadThemePreviewScreen`、`commandPreviewMeter` 与 `LaunchpadLayoutViews.swift` `MediaOverviewTile` 副标题至 `DeviceInformationStyle.note`，扩展 `NonPlaybackPolicyTests.swift` 对比度防回退守护并修复 `OfflineMediaUITests.swift` iPad 横屏大字号连接表单底栏遮挡卷动。终版 `NetworkMedia` `470+4`、`iPhone 13` `970`（`3` 跳过）＋ UI `12/12`、`iPad A16` UI `9/9`、`Apple TV` `144/144`＋`3/3` 与双端 `Release` 全部通过，交 Muse 抽检与独立现场收尾。[收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-MEDIA-HEADERS-THEME-PREVIEW-AA-CLOSEOUT.md)
+
+2026-12-16 **同步 `iPhone 18` 真机补采并收口 Jellyfin／文件预览／AirPlay 对照连续画布与 AA 对比度**：Muse 已完成 `iPhone 18 Pro Max`（`30498f7b…`，iOS 27.3）三主题启动台对照、`16.0 pt` 外观/服务详情顶距、流光浅/暗顶栏连续性及非运行时键 `0` 改动验证（仅 iOS 27.3 行盒顶偏致字形 `18.33/18.67 pt` 超 `≤18` 边缘 `1–2 px`，权衡护住 iOS 16 `13` 零裁切保持 `-2.5 pt`）。源码同步为 `JellyfinLibraryView` / 收藏 / 搜索 / 集合 / 音乐专辑、`LocalFilePreviewScreen` 与 `AudioAirPlayComparisonScene` 补齐连续画布、内联标题及 `DeviceInformationStyle.note`（消除 `JellyfinShelfHeader` `.tertiary` 低对比计数），并将 `NonPlaybackPolicyTests` 连续画布守门扩至 `15` 份 iOS 文件与 `tvos/` 源码。应用改动后 `iPhone 13` UI `8/8` 与 `iPad A16` UI `7/7` 通过，终版后 `NastartTests` `970`（`3` 跳过 `0` 失败）、`NastartTVTests` `144/144`＋核心 `TVLaunchTests` `3/3` 与双平台 `Release` 构建均通过，转交 Muse 下次签名周期按需抽检并继续 Split View / VoiceOver / AirPlay 实声 / 实体遥控等独立现场项。[收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-JELLYFIN-CONTINUOUS-CANVAS-AND-IPHONE18-SYNC.md) · [四轮及18回执](../archive/handoffs/2026-12/MUSE-2026-12-16-TOP-SPACING-RECHECK-3.md)
+
+2026-12-16 **登记 `(e)` 第四轮真机全项收敛（`30498f7b…`）并收口连接／许可／文件连续画布与 iPad 横屏连接横幅**：`MUSE-2026-12-16-TOP-SPACING-RECHECK-3.md` 第四轮实机验证 `iPhone 13` / `iPad A16` 五页 `Section 0` 全部达标（帧高 `30 pt`、`frame gap 16.0 pt`、行盒顶偏 `0.33–2.00 pt` `≤ 2 pt`、字形净空 `16.33–18.00 pt`、跨机差 `0.83–1.33 pt`、`AXL` `30 → 59 pt` 无裁切零叠压），`(e)` 子页顶距至此收口。此后完成 [LaunchpadConnectionViews.swift](../../ios/Nastart/Nastart/Features/Launchpad/LaunchpadConnectionViews.swift)、[ThirdPartyAcknowledgementsView.swift](../../ios/Nastart/Nastart/Features/Mine/ThirdPartyAcknowledgementsView.swift) 与 [DevicesView.swift](../../ios/Nastart/Nastart/Features/Devices/DevicesView.swift) 剩余页面连续画布/`NastartSectionHeader40`/`DeviceInformationStyle.note` 迁清、iPad 宽屏大字号 `inlineBottomErrorBanner` 自适配减高，及 `OfflineMediaUITests` `testAcknowledgementListNoticeAndDetailAtAccessibilitySize` 与 `swipeFormSafely(up:)` 修复。终版后 `iPhone 13`（`NastartTests` `970` 含 `3` 跳过 `0` 失败 ＋ UI `8/8`）、`iPad A16`（UI `7/7`）、`Apple TV 4K`（`144/144`＋重点 UI `3/3`；全集 `104` 项含 `44` 项旧探针失败）与双端通用 `Release` 全部通过，交 Muse 按需抽检连接横幅、许可详情、`iPhone 18` 与独立现场项。[收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-CONTINUOUS-CANVAS-AND-IPAD-CONNECT-CLOSEOUT.md) · [四轮真机回执](../archive/handoffs/2026-12/MUSE-2026-12-16-TOP-SPACING-RECHECK-3.md)
+
+2026-12-16 **完成 `(e)` 残差 2 终项（节头行盒顶偏削减 `-2.5 pt`）与全端回归**：承接 `MUSE-2026-12-16-TOP-SPACING-RECHECK-2.md`（`d3cdeff3…` 真机已通过残差 1 `16.0 vs 16.0`、两机首节头 `30 pt`、`frame gap 16.0 pt`、跨机差 `1.0–1.5 pt` 及 `iPad AXL`），在 `AppTheme.swift` 为 `NastartSectionHeader40(isFirstSection: true)` 非大字号路径补入 `-2.5 pt` 视觉顶偏微调（保持 `16.0 pt` `frame gap` 与 `AXL/AX5` 零偏移），并补 `glyphTopOffset` 与 `AX5` 扩展高度单测。终版 `iPhone 13`（`NastartTests` `970` 含 `3` 跳过 `0` 失败＋UI `6/6`）、`iPad A16`（UI `5/5`）、`Apple TV`（`144/144`＋UI `3/3`）及双端通用 `Release` 全部通过，待 Muse 最小复验两机节头字形净空 `14–18 pt`。[顶偏收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-HEADER-GLYPH-TOP-TRIM.md) · [第二轮真机回执](../archive/handoffs/2026-12/MUSE-2026-12-16-TOP-SPACING-RECHECK-2.md)
+
+2026-12-16 **完成 `(e)` 子页顶距双残差二轮根治、全站次级节头统一与全端回归**：针对 `MUSE-2026-12-16-TOP-SPACING-RECHECK.md`（`fa4d91a0…` 已延续通过 `(a)(b)(c)(d)(g)` 与 `13 AXL`，`13` 音频 75/101 为 390 pt 窄宽 2 行自适应折行）留存的两条 `(e)` 残差，收拢 `NastartSectionHeader40(isFirstSection: true)` `.listRowInsets`/最小行高至 `28 pt`、升级 `NastartLegacyListTopMarginBridge` KVO 与双分支至 `16 pt`，统一各列表页 `16 pt` `topMargin` 并将网络详情/证书/Agent/服务资源/开发诊断/管理服务/事项详情与提醒接入 `NastartSectionHeader40`（`OfflineMediaUITests` 增补网络与诊断首节头几何断言）。`iPhone 13`（`NastartTests` `970` 含 `3` 跳过 `0` 失败 ＋ UI `6/6`）、`iPad A16`（UI `5/5`）、`Apple TV`（`144/144` ＋ UI `3/3`）及双端通用 `Release` 全部通过，待 Muse 定点复验 `(e)`。[二轮根治交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-TOP-SPACING-CONVERGENCE-FIX.md) · [二轮真机回执](../archive/handoffs/2026-12/MUSE-2026-12-16-TOP-SPACING-RECHECK.md)
+
+2026-12-16 **三主题同构真机主要项过验并修复子页顶距双残差**：`MUSE-2026-12-16-LAUNCHPAD-ISOMORPHISM-VERIFICATION.md` 已在真机确认三主题启动台同构、全页行高令牌、我的/主Tab/主题列表连续渐变顶栏、去假行预览、100% `AccessibilityXL` 与 iPad 侧栏；代码侧针对回执指出的 iOS 16 首卡 `35 pt` 与节头开头页 `35–50.5 pt` 跨机残差，完成 `NastartLegacyListTopMarginBridge` / `NastartLegacyListInsetPolicy` 与 `NastartSectionHeader40(isFirstSection: true)` ＋ `topMargin: 0` 修复并全端通过验证（`iPhone 13` `NastartTests` `969` 含 `3` 跳过 ＋ UI `6/6`、`iPad A16` UI `4/4` ＋独立侧栏 `1/1`、`Apple TV` `144/144`＋`3/3`、双平台 `Release`），待 Muse 覆装定点复核顶距及 18 栈列/流光对照。[顶距收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-SUBPAGE-TOP-SPACING-CLOSEOUT.md) · [真机通过回执](../archive/handoffs/2026-12/MUSE-2026-12-16-LAUNCHPAD-ISOMORPHISM-VERIFICATION.md)
+
+2026-12-16 **三主题启动台同构、预览示例清理、我的与主题列表顶栏主题化及全站行高令牌统一落地并收口 `MUSE-2026-12-16` 发现项**：以清流（`cleanGrid`）既定首页结构为准撤销栈列／流光首页分叉，清理主题预览假媒体行（「港湾灯火」等）为一致中性示例，统一 `我的`/`启动台主题`/`主题预览`/`Plus` 连续主题导航栏消除顶部纯白断层；将全站行组件及「外观」语言/显示菜单行、主题列表嵌入按钮、分组顺序、播放器节头、`ServiceDetailView` 与隐私/帮助行全部收齐 `56/68 pt` 最小行高、`36 pt` 图标、`16/12 pt` 内边距、`64 pt` 内缩分割线与 `40 pt` 组头。终版后 `iPhone 13`（`NastartTests` `968` 含 `3` 跳过 `0` 失败、UI `13/13`）、`iPad A16`（UI `6/6`）、`Apple TV 4K`（`144/144`＋UI `3/3`）及 `iOS`/`tvOS` 通用 `Release` 全部通过，下一步交 Muse 重建最新源码签名包覆装真机并现场核验。[本批交接](../archive/handoffs/2026-12/GEMINI-2026-12-16-LAUNCHPAD-ISOMORPHISM-AND-ROW-TOKENS.md) · [真机发现基线](../archive/handoffs/2026-12/MUSE-2026-12-16-TYPOGRAPHY-SIDEBAR-VERIFICATION.md)
+
+2026-12-15 **iPad 全局左侧栏导航迁移完成离线与跨端回归（iPhone / Apple TV 不变）**：将 iPad 四主入口迁入单一可展开/收起侧栏（宽窗 `>= 900 pt` 默认展开，收起后顶栏提供与 `< Back` 分离的独立 `sidebar.left` 入口并让正文全宽展示；窄窗默认收起、非压缩浮层展开并选中自动收回），以持久 `ZStack`＋UIKit 隐藏页 `accessibilityElementsHidden` 保留「设备→文件」滚动位置与层级返回并按扣侧栏后实际宽度自适应单双栏。终版 `iPad A16` UI `4/4`（含 10 张展开/收起/窄窗对照图）、`iPhone 13` UI `2/2`＋4 套件单测 `227`（`1` 跳过/`0` 失败）、`Apple TV` `144/144`＋UI `2/2` 与双平台 `Release` 编译均过；真机系统 Split View 拖动、原生 VoiceOver 与跨端实机抽检待 Muse。[侧栏交接](../archive/handoffs/2026-12/GEMINI-2026-12-15-IPAD-SIDEBAR-NAVIGATION.md)
+
+2026-12-15 **全 App 四级文字角色、卡片容器及三端界面基准对齐完成并全端回归通过**：在 `AppTheme` 与 `TVViews` 建立共享 `NastartTextRole`（移动 `17/16/16/14`、TV 十尺映射）和 `NastartNavigationRowCard`，使清流「连接摘要」（常规行标题+次级状态+次级详情入口）、「存储与媒体」与 `Devices` 基准页共享 `<= 1.0 pt` 左右外沿、圆角、内边距与细分隔线分组；同步完成事项、我的、文件胶囊、服务详情、设备状态、外观、播放器与连接子页对齐。终版 `iPhone 13`（`219` 通过/`1` 跳过）、`iPhone 18 Pro Max`（UI `5/5`）、`iPad A16`（UI `4/4`）、`Apple TV`（`147/147`）及双端通用 `Release` 全部通过，下一步交 Muse/Dot 保数据覆装四台真机并做现场验收。[收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-15-UNIFIED-TYPOGRAPHY-AND-CARDS.md)
+
+2026-12-15 **开机键图标候选送审**。同色同宽的 A 共笔开机键与 B 斜切直杆已核对 24、32、60 px 实尺寸和浅深壁纸。A 在 32 px 保留完整的开机轮廓，右上内折较含蓄。B 的斜切在 60 px 更明确，32 px 容易读成直杆断开。选定轮廓后再为 iPhone／iPad 与 Apple TV 按各自比例正式导出。 [候选对照](../design/app-icon/candidates-power-button-2026-12-15/nastart-power-comparison.png)
+
 2026-12-15 **P0／P1 Debug 真机部署**：iPhone 13／iPad A16 主程序 `2036d8cb…`、Apple TV 4K `81814714…` 保数据覆装并普通启动；iPad／电视三份偏好字节一致，iPhone 13 仅诊断日志键变化。iPhone 18 按用户指示延后。iPad 隔离连接失败留值、修复取消通过部分流程，新连取消遇系统密码提示；真实 SMB、原生读屏、真分屏和实体遥控继续待验。 [装机回执](../archive/handoffs/2026-12/MUSE-2026-12-15-CLAUDE-MOBILE-SPEC-P0-P1-DEVICE.md)
 
 2026-12-15 **界面规范统一（P0 共享规则与两条端到端路径 + P1 交互与代表性二级页收口）离线及跨尺寸过验**：围绕 `AppTheme`、`DevicesView`、`LaunchpadConnectionViews`、`MineView` 与 `LaunchpadView` 落实四级 Dynamic Type、`secondaryInk` AA 对比度、共享 `NastartAdaptiveMenuRow`、`NastartEmptyStateCard` 单动作按钮、文件同源媒体筛选与清空恢复锚点、连接就近校验与 AX10 全宽可滚动错误条、以及外观画廊/播放器菜单与附属关闭一致语义。终版后 `iPhone 18 Pro Max`（`221` 通过/`1` 跳过/`0` 失败）、`iPhone 13`（`4/4`）、`iPad A16`（`5/5`）与通用 iOS `Release` 无签名编译通过；真机签名装机、iPad 真分屏、原生 VoiceOver、真实 NAS 与 Apple TV 后续迁移交 Muse 及下批处理。 [规范收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-15-CLAUDE-MOBILE-SPEC-P0-P1.md)

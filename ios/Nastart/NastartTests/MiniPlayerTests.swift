@@ -652,6 +652,26 @@ private struct AudioFixture {
 
 @MainActor
 final class VideoPlayerGestureAndPictureTests: XCTestCase {
+    @MainActor
+    func testSingleDragCannotRaiseVolumeMoreThanTenPercentagePoints() {
+        XCTAssertEqual(VideoPlayerGesturePolicy.volumeLevel(
+            startValue: 0.05, translationHeight: -400, playerHeight: 390), 0.15, accuracy: 0.0001)
+        XCTAssertEqual(VideoPlayerGesturePolicy.volumeLevel(
+            startValue: 0.05, translationHeight: 400, playerHeight: 390), 0, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testVolumeZoneAvoidsSubtitleControlsAndPanelOwnsItsDrags() {
+        let size = CGSize(width: 844, height: 390)
+        let volumeZone = CGPoint(x: 700, y: 195)
+        XCTAssertTrue(VideoPlayerGesturePolicy.allowsVolumeDrag(at: volumeZone, playerSize: size))
+        XCTAssertFalse(VideoPlayerGesturePolicy.allowsVolumeDrag(at: CGPoint(x: 700, y: 290), playerSize: size))
+        XCTAssertFalse(VideoPlayerGesturePolicy.allowsVolumeDrag(at: CGPoint(x: 530, y: 195), playerSize: size))
+        XCTAssertFalse(VideoPlayerGesturePolicy.allowsDragStart(
+            location: volumeZone, playerSize: size, controlsVisible: true, topBarExclusion: 50,
+            bottomBarExclusion: 120, panelOpen: true))
+    }
+
     func testDoubleTapZonesAndAccumulation() {
         XCTAssertEqual(VideoPlayerGesturePolicy.doubleTapZone(at: 0, playerWidth: 390), .rewind)
         XCTAssertEqual(VideoPlayerGesturePolicy.doubleTapZone(at: 194, playerWidth: 390), .rewind)
@@ -945,31 +965,21 @@ final class VideoPlayerGestureAndPictureTests: XCTestCase {
         }
     }
 
-    func testAcknowledgementNoticeFormatterReflowsProseAndPreservesStructure() {
-        let raw = """
-                          Apache License
-                    Version 2.0, January 2004
-        =================================================
-
-        Copyright (C) 2024 Example Org
-        Copyright (C) 2025 Contributor
-
-          This is a hard-wrapped paragraph that spans
-        across multiple lines at column 72 and should
-        reflow smoothly on mobile screens.
-
-        - First bullet item wrapped
-          onto a second line.
-        - Second bullet item.
-        """
-        let blocks = AcknowledgementNoticeFormatter.blocks(from: raw)
-        XCTAssertEqual(blocks, [
-            .heading("Apache License — Version 2.0, January 2004"),
-            .copyright(["Copyright (C) 2024 Example Org", "Copyright (C) 2025 Contributor"]),
-            .paragraph("This is a hard-wrapped paragraph that spans across multiple lines at column 72 and should reflow smoothly on mobile screens."),
-            .listItem(marker: "•", body: "First bullet item wrapped onto a second line."),
-            .listItem(marker: "•", body: "Second bullet item.")
-        ])
+    func testAcknowledgementNoticeParagraphsPreserveTextAndBoundAccessibilityNodes() throws {
+        let app = Bundle(for: AppearanceStore.self)
+        let url = try XCTUnwrap(app.url(forResource: "GPL-3.0", withExtension: "txt",
+                                        subdirectory: "ThirdPartyAcknowledgements/Notices"))
+        let license = try String(contentsOf: url, encoding: .utf8)
+        for raw in [license, "one\r\n\r\ntwo\n \nthree",
+                    String(repeating: "许可证🎵", count: 400),
+                    String(repeating: "  long line ", count: 200)] {
+            let paragraphs = AcknowledgementNoticeFormatter.paragraphs(from: raw)
+            XCTAssertGreaterThan(paragraphs.count, 1)
+            XCTAssertTrue(paragraphs.allSatisfy { $0.count <= AcknowledgementNoticeFormatter.maximumParagraphLength })
+            XCTAssertEqual(Array(paragraphs.joined().utf8), Array(raw.utf8))
+        }
+        XCTAssertEqual(AcknowledgementNoticeFormatter.paragraphs(from: "First.\n\nSecond."),
+                       ["First.\n\n", "Second."])
     }
 
     private func waitBriefRunLoopTick() {

@@ -15,15 +15,12 @@
     override func tearDown() async throws {
       if let process {
         try Data().write(to: directory.appendingPathComponent("stop"))
-        for _ in 0..<100 {
-          if !process.isRunning { break }
-          try await Task.sleep(for: .milliseconds(50))
-        }
-        if process.isRunning {
-          process.terminate()
+        do {
+          try await process.waitForFixtureExit()
+        } catch {
           XCTFail("Owned FTP fixture did not stop")
+          try await process.terminateFixture()
         }
-        process.waitUntilExit()
         let state = try self.state()
         XCTAssertEqual(state["allWorkersStopped"] as? Bool, true)
         XCTAssertEqual(state["unexpected"] as? [String], [])

@@ -270,13 +270,24 @@ struct TVJellyfinClient {
                               ["Format": "pgssub", "Method": "Encode"],
                               ["Format": "ass", "Method": "Encode"]]]
     }
-    func playbackRequest(_ id: String, selection: TVSourceSelection? = nil) throws -> URLRequest {
+    func playbackRequest(_ id: String, selection: TVSourceSelection? = nil,
+                         weakLinkBitrate: Int? = nil) throws -> URLRequest {
         var body: [String: Any] = [
             "UserId": userID ?? "", "StartTimeTicks": 0, "IsPlayback": true,
             "MaxStreamingBitrate": 20_000_000, "EnableDirectPlay": selection == nil,
             "EnableDirectStream": selection == nil, "EnableTranscoding": true,
             "AllowVideoStreamCopy": true, "AllowAudioStreamCopy": true,
             "AutoOpenLiveStream": true, "DeviceProfile": Self.playbackProfile]
+        if let weakLinkBitrate {
+            var profile = Self.playbackProfile
+            profile["MaxStreamingBitrate"] = weakLinkBitrate
+            body["DeviceProfile"] = profile
+            body["MaxStreamingBitrate"] = weakLinkBitrate
+            body["EnableDirectPlay"] = false
+            body["EnableDirectStream"] = false
+            body["AllowVideoStreamCopy"] = false
+            body["AllowAudioStreamCopy"] = false
+        }
         if let selection {
             guard !selection.sourceID.isEmpty, selection.subtitleIndex >= -1, selection.audioIndex.map({ $0 >= 0 }) ?? true else { throw TVClientError.invalidResponse }
             body["MediaSourceId"] = selection.sourceID
@@ -303,7 +314,7 @@ struct TVJellyfinClient {
     }
     func route(_ info: TVPlaybackInfo, itemID: String, isAudio: Bool = false, selection: TVSourceSelection? = nil,
                originalStream: Bool = false, allowDiscImage: Bool = false,
-               discImageHints: [TVDetailSource] = []) throws -> TVPlaybackRoute {
+               discImageHints: [TVDetailSource] = [], transcodeOnly: Bool = false) throws -> TVPlaybackRoute {
         for source in info.MediaSources {
             if let selection, source.Id != selection.sourceID { continue }
             let tracks = (source.MediaStreams ?? []).filter { $0.Index >= 0 && ["Audio", "Subtitle"].contains($0.kind) }
@@ -348,7 +359,7 @@ struct TVJellyfinClient {
             let canDirectPlay = isDiscImage ? allowDiscImage && originalStream && !isAudio
                 : (originalStream ? originalContainers.contains(container)
                     : source.SupportsDirectPlay == true && nativeContainers.contains(container))
-            if selection == nil, canDirectPlay {
+            if !transcodeOnly, selection == nil, canDirectPlay {
                 let streamExtension = isDiscImage ? "iso" : container
                 let url = endpoint([isAudio ? "Audio" : "Videos", itemID, "stream.\(streamExtension)"], query: [
                     .init(name: "Static", value: "true"), .init(name: "MediaSourceId", value: source.Id),
@@ -360,7 +371,7 @@ struct TVJellyfinClient {
                 return try completed(TVPlaybackRoute(url: try mediaURL(path), sourceID: source.Id,
                     playSessionID: info.PlaySessionId, playMethod: "Transcode"))
             }
-            if source.SupportsDirectStream == true, let path = source.DirectStreamUrl,
+            if !transcodeOnly, source.SupportsDirectStream == true, let path = source.DirectStreamUrl,
                nativeContainers.contains(URL(string: path)?.pathExtension.lowercased() ?? "") {
                 return try completed(TVPlaybackRoute(url: try mediaURL(path), sourceID: source.Id,
                     playSessionID: info.PlaySessionId, playMethod: "DirectStream"))
@@ -370,12 +381,14 @@ struct TVJellyfinClient {
     }
     func prepare(_ id: String, isAudio: Bool = false, selection: TVSourceSelection? = nil,
                  originalStream: Bool = false, allowDiscImage: Bool = false,
-                 discImageHints: [TVDetailSource] = []) async throws -> TVPlaybackRoute {
-        let data = try await send(playbackRequest(id, selection: selection))
+                 discImageHints: [TVDetailSource] = [], weakLinkBitrate: Int? = nil) async throws -> TVPlaybackRoute {
+        let data = try await send(playbackRequest(id, selection: selection,
+            weakLinkBitrate: weakLinkBitrate))
         let info = try JSONDecoder().decode(TVPlaybackInfo.self, from: data)
         do {
             return try route(info, itemID: id, isAudio: isAudio, selection: selection,
-                originalStream: originalStream, allowDiscImage: allowDiscImage, discImageHints: discImageHints)
+                originalStream: originalStream, allowDiscImage: allowDiscImage, discImageHints: discImageHints,
+                transcodeOnly: weakLinkBitrate != nil)
         }
         catch {
             if let session = info.PlaySessionId { try? await stopEncoding(session) }

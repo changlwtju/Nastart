@@ -301,6 +301,7 @@ struct VideoAirPlayPanel: View {
                             close()
                         }
                         .buttonStyle(.bordered)
+                        .accessibilityIdentifier("playback.airplay.done")
                     }
                 }
                 .multilineTextAlignment(.center)

@@ -4,10 +4,67 @@ import Combine
 import KSPlayer
 import NetworkMedia
 import CryptoKit
+import OSLog
+
+/// Numeric playback evidence from the paired console or the App data container.
+final class TVPlaybackEvidence: @unchecked Sendable {
+    static let shared = TVPlaybackEvidence()
+    static let filename = "NastartPlaybackEvidence.log"
+    private let queue = DispatchQueue(label: "nastart.tv.playback-evidence", qos: .utility)
+    private var lines: [(text: String, priority: Bool)] = []
+    private var lastWrite: TimeInterval = 0
+
+    func record(session: UUID, event: String, numbers: [String: Double] = [:], immediate: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let fields = numbers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        let line = (["session=\(session.uuidString.prefix(8))", "uptime=\(now)", event] + fields).joined(separator: " ")
+        if immediate { Logger(subsystem: "com.changliwen.nastart", category: "playback").notice("\(line, privacy: .public)") }
+        queue.async {
+            if self.lines.count >= 480 {
+                self.lines.remove(at: self.lines.firstIndex { !$0.priority } ?? 0)
+            }
+            self.lines.append((line, immediate))
+            guard immediate || now - self.lastWrite >= 2 else { return }
+            do {
+                let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+                try self.lines.map(\.text).joined(separator: "\n").write(
+                    to: cache.appendingPathComponent(Self.filename), atomically: true, encoding: .utf8)
+                self.lastWrite = now
+            } catch {
+                Logger(subsystem: "com.changliwen.nastart", category: "playback").error("playbackEvidenceWriteFailed")
+            }
+        }
+    }
+}
 
 struct TVExternalSubtitleTrack: Hashable {
     let title: String
     let url: URL
+}
+
+/// Start the deadline at route installation and renew it only on actual
+/// supply or while the viewer has paused. AV readiness itself can be stalled.
+struct TVTranscodeStartupDeadline {
+    static let noSupplySeconds: TimeInterval = 26
+    static let retryNegotiationSeconds: TimeInterval = 12
+    private var lastActivity: TimeInterval
+    private var startupBegan: TimeInterval
+
+    init(installedAt: TimeInterval) {
+        lastActivity = installedAt
+        startupBegan = installedAt
+    }
+
+    mutating func expired(now: TimeInterval, wantsPlayback: Bool, receivedSupply: Bool) -> Bool {
+        guard wantsPlayback else {
+            lastActivity = now
+            startupBegan = now
+            return false
+        }
+        if receivedSupply { lastActivity = now }
+        return now - lastActivity >= Self.noSupplySeconds || now - startupBegan >= 45
+    }
 }
 
 /// Source adapters provide locations and server hooks; they never choose a decoder.
@@ -26,8 +83,9 @@ struct TVExternalSubtitleTrack: Hashable {
         var serverRoute: TVPlaybackRoute? = nil
         var externalSubtitles: [TVExternalSubtitleTrack] = []
         var savedAudioTrackID: Int? = nil
-        var savedSubtitleTrackID: Int? = nil
-        var savedSubtitlesDisabled: Bool = false
+        var savedSubtitleChoice: Int? = nil
+        var serverSubtitleIndex: Int? = nil
+        var weakLinkRendition = false
         var contentDynamicRangeHint: String? = nil
         var chapters: [PlaybackChapter] = []
         var report: ((String, Double, Bool) async -> Void)? = nil
@@ -37,6 +95,7 @@ struct TVExternalSubtitleTrack: Hashable {
     let subtitle: String?
     let load: () async throws -> Resource
     var compatibility: ((Double) async throws -> Resource)? = nil
+    var weakLinkTranscode: ((Double, TVSourceSelection?) async throws -> Resource)? = nil
     var tracks: ((TVSourceSelection, Double) async throws -> Resource)? = nil
     var playbackFailureMessage: (() -> String?)? = nil
 
@@ -45,6 +104,7 @@ struct TVExternalSubtitleTrack: Hashable {
         subtitle: String? = nil,
         load: @escaping () async throws -> Resource,
         compatibility: ((Double) async throws -> Resource)? = nil,
+        weakLinkTranscode: ((Double, TVSourceSelection?) async throws -> Resource)? = nil,
         tracks: ((TVSourceSelection, Double) async throws -> Resource)? = nil,
         playbackFailureMessage: (() -> String?)? = nil
     ) {
@@ -52,6 +112,7 @@ struct TVExternalSubtitleTrack: Hashable {
         self.subtitle = subtitle
         self.load = load
         self.compatibility = compatibility
+        self.weakLinkTranscode = weakLinkTranscode
         self.tracks = tracks
         self.playbackFailureMessage = playbackFailureMessage
     }
@@ -83,8 +144,7 @@ struct TVExternalSubtitleTrack: Hashable {
                 duration: saved?.durationSeconds, bytes: iso?.byteCount ?? file.additional?.size, resumeKey: key,
                 externalSubtitles: external,
                 savedAudioTrackID: saved?.audioTrackID,
-                savedSubtitleTrackID: saved?.subtitleTrackID,
-                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false,
+                savedSubtitleChoice: saved?.tvSubtitleSelection,
                 release: iso.map { prepared in { ISOPlaybackAdapter.release(prepared.playbackURL) } })
         })
     }
@@ -103,8 +163,7 @@ struct TVExternalSubtitleTrack: Hashable {
                 duration: saved?.durationSeconds,
                 bytes: iso?.byteCount ?? source.byteCount, resumeKey: key,
                 savedAudioTrackID: saved?.audioTrackID,
-                savedSubtitleTrackID: saved?.subtitleTrackID,
-                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false,
+                savedSubtitleChoice: saved?.tvSubtitleSelection,
                 release: iso.map { prepared in { ISOPlaybackAdapter.release(prepared.playbackURL) } })
         }, playbackFailureMessage: { source.playbackFailureMessage })
     }
@@ -113,14 +172,21 @@ struct TVExternalSubtitleTrack: Hashable {
                          prepareISO: @escaping (URL) async throws -> ISOPlaybackPreparation = {
                              try await ISOPlaybackAdapter.prepare(sourceURL: $0, allowsSelfSignedCertificates: false)
                          }) -> Self {
-        func resource(_ route: TVPlaybackRoute, start: Double, iso: ISOPlaybackPreparation? = nil) -> Resource {
-            Resource(url: iso?.playbackURL ?? route.url, origin: client.server, kind: .jellyfin,
+        let key = "jellyfin:" + LocalPlaybackResumeStore.key(server: client.server,
+            account: client.userID ?? "", path: item.Id, byteLength: nil, modifiedAt: nil)
+        func resource(_ route: TVPlaybackRoute, start: Double, iso: ISOPlaybackPreparation? = nil,
+                      weakLinkRendition: Bool = false) -> Resource {
+            let saved = LocalPlaybackResumeStore.shared.entry(for: key)
+            return Resource(url: iso?.playbackURL ?? route.url, origin: client.server, kind: .jellyfin,
                 contentKind: iso == nil ? .video : .discImage,
                 fileExtensionOverride: iso?.fileExtension,
                 identity: item.Id,
                 start: start, duration: item.RunTimeTicks.map { Double($0) / 10_000_000 },
-                bytes: iso?.byteCount,
+                bytes: iso?.byteCount, resumeKey: key,
                 serverRoute: route,
+                savedSubtitleChoice: saved?.tvSubtitleSelection,
+                serverSubtitleIndex: route.playMethod == "DirectPlay" ? route.subtitleIndex : nil,
+                weakLinkRendition: weakLinkRendition,
                 contentDynamicRangeHint: item.videoDynamicRangeHint,
                 chapters: item.playbackChapters,
                 report: { event, seconds, paused in
@@ -130,20 +196,44 @@ struct TVExternalSubtitleTrack: Hashable {
                     if let id = route.playSessionID { try? await client.stopEncoding(id) }
                 })
         }
+        func restoreServerSubtitle(_ route: TVPlaybackRoute) async throws -> TVPlaybackRoute {
+            guard route.playMethod == "Transcode",
+                  let saved = LocalPlaybackResumeStore.shared.entry(for: key)?.tvSubtitleSelection,
+                  saved != route.subtitleIndex else { return route }
+            let selection = TVSourceSelection(sourceID: route.sourceID, audioIndex: route.audioIndex,
+                subtitleIndex: saved)
+            guard route.tracks.contains(where: { $0.kind == "Subtitle" }),
+                  selection.isValid(in: route) else { return route }
+            do {
+                let restored = try await client.prepare(item.Id, isAudio: item.isAudio, selection: selection)
+                if let id = route.playSessionID, id != restored.playSessionID { try? await client.stopEncoding(id) }
+                return restored
+            } catch is CancellationError {
+                if let id = route.playSessionID { try? await client.stopEncoding(id) }
+                throw CancellationError()
+            } catch TVClientError.http(let status) where status == 401 || status == 407 {
+                throw TVClientError.http(status)
+            } catch {
+                return route
+            }
+        }
         return Self(title: item.Name, load: {
             let start = resume ? item.resumeSeconds : 0
             let route: TVPlaybackRoute
             do {
                 route = try await client.prepare(item.Id, isAudio: item.isAudio, originalStream: true, allowDiscImage: true,
                     discImageHints: item.MediaSources ?? [])
+            } catch TVClientError.http(let status) where status == 401 || status == 407 {
+                throw TVClientError.http(status)
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
                 if item.isDiscImage { throw ISOPlaybackError.invalidResponse }
-                return resource(try await client.prepare(item.Id, isAudio: item.isAudio), start: start)
+                let compatible = try await client.prepare(item.Id, isAudio: item.isAudio)
+                return resource(try await restoreServerSubtitle(compatible), start: start)
             }
             guard route.playMethod == "DirectPlay", route.url.pathExtension.caseInsensitiveCompare("iso") == .orderedSame else {
-                return resource(route, start: start)
+                return resource(try await restoreServerSubtitle(route), start: start)
             }
             do {
                 let iso = try await prepareISO(route.url)
@@ -155,7 +245,12 @@ struct TVExternalSubtitleTrack: Hashable {
                 throw (error as? ISOPlaybackError) ?? .invalidResponse
             }
         }, compatibility: { seconds in
-            resource(try await client.prepare(item.Id, isAudio: item.isAudio), start: seconds)
+            let compatible = try await client.prepare(item.Id, isAudio: item.isAudio)
+            return resource(try await restoreServerSubtitle(compatible), start: seconds)
+        }, weakLinkTranscode: { seconds, selection in
+            let route = try await client.prepare(item.Id, isAudio: item.isAudio, selection: selection,
+                weakLinkBitrate: 12_000_000)
+            return resource(route, start: seconds, weakLinkRendition: true)
         }, tracks: { selection, seconds in
             resource(try await client.prepare(item.Id, isAudio: item.isAudio, selection: selection), start: seconds)
         })
@@ -191,8 +286,8 @@ struct TVExternalSubtitleTrack: Hashable {
                 duration: detail.duration,
                 resumeKey: resumeKey,
                 savedAudioTrackID: saved?.audioTrackID,
-                savedSubtitleTrackID: saved?.subtitleTrackID,
-                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false,
+                savedSubtitleChoice: saved?.tvSubtitleSelection,
+                serverSubtitleIndex: route.defaultSubtitleStreamIndex,
                 chapters: detail.playbackChapters,
                 report: { event, seconds, paused in
                     let ticks = Int(max(0, seconds.isFinite ? seconds : 0) * 10_000_000)
@@ -257,8 +352,8 @@ struct TVExternalSubtitleTrack: Hashable {
                 duration: detail.durationSeconds,
                 resumeKey: resumeKey,
                 savedAudioTrackID: saved?.audioTrackID,
-                savedSubtitleTrackID: saved?.subtitleTrackID,
-                savedSubtitlesDisabled: saved?.subtitlesDisabled ?? false,
+                savedSubtitleChoice: saved?.tvSubtitleSelection,
+                serverSubtitleIndex: route.method == .directPlay ? route.subtitleStreams.first(where: \.selected)?.index : nil,
                 chapters: detail.playbackChapters,
                 report: { event, seconds, paused in
                     let state: PlexTimelineState
@@ -380,6 +475,12 @@ struct TVVideoQueueRow: Identifiable, Equatable {
     private var lastResumeSave = -Double.infinity
     private var reportedStart = false
     private var status: NSKeyValueObservation?
+    private var startupDeadline: TVTranscodeStartupDeadline?
+    private var startupRetryUsed = false
+    private var startupSupplyBytes: Int64 = 0
+    private var startupReserveEnd: Double = 0
+    private var startupSeekCompleted = false
+    private var startupSeekGeneration = 0
     init(source: TVPlaybackSourceAdapter) {
         let initialItem = TVVideoPlaybackQueueItem(
             stableID: source.title,
@@ -500,31 +601,75 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         if let old {
             saveProgress(old, force: true)
         }
+        // The resource may have been prepared before the outgoing progress
+        // write. A same-item renderer replacement keeps the live user choice.
+        let subtitleChoice = old?.resumeKey == next.resumeKey && next.resumeKey != nil
+            ? controls.subtitleChoice ?? next.savedSubtitleChoice : next.savedSubtitleChoice
         let retiring = retireCurrent()
         controls.stop(); status = nil
         guard lifetime.commit(next, for: ticket, retiring: retiring) else {
             await lifetime.discard(next); throw CancellationError()
         }
         core = coordinator; plan = prepared.plan
+        if next.weakLinkRendition { usedCompatibility = true }
         loading = true; error = nil; reportedStart = false; lastReport = -Double.infinity
         reportTask = nil
-        controls.configure(prepared.plan, source: next, restoring: runtime)
+        controls.configure(prepared.plan, source: next, restoring: runtime, subtitleChoice: subtitleChoice)
+        startupDeadline = next.weakLinkRendition
+            ? TVTranscodeStartupDeadline(installedAt: ProcessInfo.processInfo.systemUptime) : nil
+        startupSupplyBytes = 0
+        startupReserveEnd = 0
+        startupSeekCompleted = false
+        startupSeekGeneration = controls.seekGeneration
+        if next.weakLinkRendition {
+            controls.record("weakLinkTranscodeInstalled", numbers: [
+                "startSeconds": next.start, "wantsPlayback": controls.av.wantsPlayback ? 1 : 0,
+                "subtitleSelected": subtitleChoice.map { $0 >= 0 ? 1 : 0 } ?? -1
+            ], immediate: true)
+        }
         controls.onFailure = { [weak self] in self?.fallback() }
         controls.onReady = { [weak self] in self?.loading = false }
         controls.av.onSelectSource = { [weak self] selection in self?.select(selection) }
         if let player = controls.player, let item = player.currentItem {
+            let initialSeekGeneration = controls.seekGeneration
             status = item.observe(\.status, options: [.initial, .new]) { [weak self, weak player] item, _ in
                 Task { @MainActor [weak self, weak player] in
                     guard let self, let player, !self.stopped, self.lifetime.isCurrent(ticket),
-                          self.controls.player === player else { return }
+                          self.controls.player === player, player.currentItem === item else { return }
                     if item.status == .failed { self.fallback() }
-                    else if item.status == .readyToPlay {
+                    else if item.status == .readyToPlay, next.weakLinkRendition {
+                        if self.startupSeekCompleted, !self.controls.av.wantsPlayback { self.loading = false }
+                    } else if item.status == .readyToPlay,
+                            self.controls.seekGeneration == initialSeekGeneration {
                         if next.start > 0 {
                             let done = await player.seek(to: CMTime(seconds: next.start, preferredTimescale: 600),
                                 toleranceBefore: .zero, toleranceAfter: .zero)
-                            guard done, !self.stopped, self.lifetime.isCurrent(ticket) else { return }
+                            guard done, !self.stopped, self.lifetime.isCurrent(ticket),
+                                  self.controls.seekGeneration == initialSeekGeneration else { return }
                         }
                         self.controls.av.restorePlaybackIntent(); self.loading = false
+                    }
+                }
+            }
+            if next.weakLinkRendition {
+                let target = CMTime(seconds: next.start, preferredTimescale: 600)
+                controls.record("weakLinkTranscodeInitialSeekQueued", immediate: true)
+                // Queue before readyToPlay. Waiting for readiness can leave AV
+                // preparing segment zero or awaiting the first seek indefinitely.
+                player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] done in
+                    Task { @MainActor [weak self, weak player] in
+                        guard let self, let player, !self.stopped, self.lifetime.isCurrent(ticket),
+                              self.controls.player === player, player.currentItem === item,
+                              self.controls.seekGeneration == initialSeekGeneration else { return }
+                        self.controls.record("weakLinkTranscodeInitialSeekCompleted",
+                            numbers: ["completed": done ? 1 : 0], immediate: true)
+                        if done {
+                            self.startupSeekCompleted = true
+                            self.controls.av.restorePlaybackIntent()
+                            if item.status == .readyToPlay, !self.controls.av.wantsPlayback { self.loading = false }
+                        } else if item.status == .failed {
+                            self.fallback()
+                        }
                     }
                 }
             }
@@ -536,15 +681,105 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         }
     }
 
+    private var attemptedWeakLinkTranscode = false
+
+    private func adjustForWeakLink() {
+        let weakEvidence = controls.sampleNetworkReserve()
+        guard let weakEvidence, let route = resource?.serverRoute, route.playMethod == "DirectPlay",
+              resource?.contentKind == .video, !attemptedWeakLinkTranscode, !switching,
+              !lifetime.hasPendingOperation, let load = source.weakLinkTranscode else { return }
+        attemptedWeakLinkTranscode = true
+        controls.record("weakLinkTranscodeRequested", numbers: weakEvidence, immediate: true)
+        let position = max(controls.seconds, plan?.timeline.startTime ?? 0)
+        let selection = controls.subtitleChoice.flatMap { choice -> TVSourceSelection? in
+            let candidate = TVSourceSelection(sourceID: route.sourceID, audioIndex: nil, subtitleIndex: choice)
+            return candidate.isValid(in: route) ? candidate : nil
+        }
+        replace(showsSwitchNotice: false, reportsFailure: false, trigger: .weakLink) {
+            try await load(position, selection)
+        }
+    }
+
     private func sample() {
-        guard !stopped, resource != nil else { return }
-        if controls.seconds > (plan?.timeline.startTime ?? 0) { loading = false }
-        guard !loading else { return }
+        guard !stopped, let active = resource else { return }
+        adjustForWeakLink()
+        guard monitorTranscodeStartup() else { return }
+        let passedStart = controls.seconds > (plan?.timeline.startTime ?? 0)
+        if passedStart && !active.weakLinkRendition { loading = false }
+        guard !loading, error == nil else { return }
         if !reportedStart { reportedStart = true; report("Playing") }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastReport >= 10 { lastReport = now; report("Playing/Progress") }
         if let resource { saveProgress(resource) }
     }
+    /// True while the current renderer can continue to publish progress.
+    private func monitorTranscodeStartup() -> Bool {
+        guard var deadline = startupDeadline, !lifetime.hasPendingOperation,
+              let player = controls.player, let item = player.currentItem else { return true }
+        let position = player.currentTime().seconds
+        let userMoved = controls.seekGeneration != startupSeekGeneration
+        let start = plan?.timeline.startTime ?? 0
+        let advancing = item.status == .readyToPlay && player.timeControlStatus == .playing
+            && (userMoved || position > start + 0.25)
+        if advancing {
+            startupDeadline = nil
+            loading = false
+            return true
+        }
+        let access = item.accessLog()?.events ?? []
+        let bytes = access.reduce(Int64(0)) { $0 + max($1.numberOfBytesTransferred, 0) }
+        let requests = access.reduce(0) { $0 + max($1.numberOfMediaRequests, 0) }
+        let reserveEnd = item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.filter(\.isFinite).max() ?? 0
+        let supplied = bytes > startupSupplyBytes || reserveEnd > startupReserveEnd + 0.25
+        if startupSupplyBytes == 0 && startupReserveEnd == 0 && supplied {
+            controls.record("weakLinkTranscodeFirstSupply", numbers: [
+                "bytes": Double(bytes), "mediaRequests": Double(requests), "loadedEndSeconds": reserveEnd
+            ], immediate: true)
+        }
+        startupSupplyBytes = max(startupSupplyBytes, bytes)
+        startupReserveEnd = max(startupReserveEnd, reserveEnd)
+        let expired = deadline.expired(now: ProcessInfo.processInfo.systemUptime,
+            wantsPlayback: controls.av.wantsPlayback, receivedSupply: supplied)
+        startupDeadline = deadline
+        guard expired else { return true }
+        recoverTranscodeStartup(player: player, item: item, reason: "weakLinkTranscodeStartupTimeout")
+        return false
+    }
+
+    private func recoverTranscodeStartup(player: AVPlayer, item: AVPlayerItem, reason: String) {
+        let access = item.accessLog()?.events ?? []
+        let requests = access.reduce(0) { $0 + max($1.numberOfMediaRequests, 0) }
+        let statuses = item.errorLog()?.events.map(\.errorStatusCode) ?? []
+        let response = statuses.last(where: { $0 == 401 || $0 == 407 }) ?? statuses.last ?? 0
+        controls.record(reason, numbers: [
+            "mediaRequests": Double(requests), "bytes": Double(startupSupplyBytes),
+            "loadedEndSeconds": startupReserveEnd, "itemStatus": Double(item.status.rawValue),
+            "timeControlStatus": Double(player.timeControlStatus.rawValue),
+            "initialSeekCompleted": startupSeekCompleted ? 1 : 0, "responseStatus": Double(response)
+        ], immediate: true)
+        startupDeadline = nil
+        let authorized = response != 401 && response != 407
+        let start = controls.seekGeneration == startupSeekGeneration
+            ? plan?.timeline.startTime ?? 0 : controls.av.runtimeSnapshot.seconds
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if authorized, controls.av.wantsPlayback, !startupRetryUsed, let load = source.weakLinkTranscode,
+           let route = resource?.serverRoute {
+            startupRetryUsed = true
+            let selection = TVSourceSelection(sourceID: route.sourceID, audioIndex: route.audioIndex,
+                subtitleIndex: controls.subtitleChoice ?? route.subtitleIndex)
+            loading = true
+            controls.record("weakLinkTranscodeStartupRetry", immediate: true)
+            replace(showsSwitchNotice: false, trigger: .startupTimeout) {
+                try await load(start, selection.isValid(in: route) ? selection : nil)
+            }
+        } else {
+            loading = false
+            error = source.playbackFailureMessage?() ?? "转码未能继续，请返回后重试。"
+            controls.record("weakLinkTranscodeStartupStopped", immediate: true)
+        }
+    }
+
     private func saveProgress(_ resource: TVPlaybackSourceAdapter.Resource, force: Bool = false) {
         guard let key = resource.resumeKey, !loading else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -552,8 +787,9 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         lastResumeSave = now
         _ = LocalPlaybackResumeStore.shared.save(key: key, position: controls.seconds,
             duration: controls.duration, audioTrackID: controls.selectedAudio >= 0 ? controls.selectedAudio : nil,
-            subtitleTrackID: controls.selectedSubtitle >= 0 ? controls.selectedSubtitle : nil,
-            subtitlesDisabled: controls.selectedSubtitle < 0)
+            subtitleTrackID: controls.subtitleChoice.flatMap { $0 >= 0 ? $0 : nil },
+            subtitlesDisabled: controls.subtitleChoice.map { $0 < 0 },
+            explicitTVSubtitleChoice: controls.subtitleChoice.map { _ in true })
     }
     private func report(_ event: String) {
         guard let resource else { return }
@@ -561,30 +797,57 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         reportTask = Task { await previous?.value; await resource.report?(event, seconds, paused) }
     }
     private func fallback() {
+        if startupDeadline != nil, let player = controls.player, let item = player.currentItem {
+            recoverTranscodeStartup(player: player, item: item, reason: "weakLinkTranscodeStartupFailed")
+            return
+        }
         if resource?.contentKind == .discImage {
             error = "ISO 原盘播放失败，请返回后重试。"; loading = false; return
         }
         guard !stopped, !usedCompatibility, let load = source.compatibility else {
+            if resource?.weakLinkRendition == true { controls.record("weakLinkTranscodePlaybackFailed", immediate: true) }
             error = source.playbackFailureMessage?() ?? "播放失败，请返回后重试。"; loading = false; return
         }
         usedCompatibility = true
         replace { [controls] in try await load(controls.seconds) }
     }
     private func select(_ selection: TVSourceSelection) {
+        if resource?.weakLinkRendition == true, let load = source.weakLinkTranscode, !stopped {
+            let waitingAtStart = startupDeadline != nil && controls.seekGeneration == startupSeekGeneration
+            let position = waitingAtStart ? plan?.timeline.startTime ?? controls.seconds : controls.seconds
+            replace(trigger: .trackSelection) { try await load(position, selection) }
+            return
+        }
         guard let load = source.tracks, !stopped else { return }
         replace { [controls] in try await load(selection, controls.seconds) }
     }
+    private enum ReplacementTrigger: Double {
+        case user = 0, weakLink = 1, trackSelection = 2, startupTimeout = 3
+    }
+
     private func replace(
         preservingPlaybackIntent: Bool = true,
         showsSwitchNotice: Bool = true,
+        reportsFailure: Bool = true,
+        trigger: ReplacementTrigger = .user,
         _ load: @escaping () async throws -> TVPlaybackSourceAdapter.Resource
     ) {
         guard let ticket = lifetime.beginReplacement() else { return }
         let handoff = PlaybackHandoffBoundary(seekGeneration: controls.seekGeneration)
         replacement?.cancel(); switching = showsSwitchNotice
+        let retryTimeout = trigger == .startupTimeout ? Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(TVTranscodeStartupDeadline.retryNegotiationSeconds)) }
+            catch { return }
+            guard let self, !self.stopped, self.lifetime.fail(ticket) else { return }
+            self.replacement?.cancel()
+            self.loading = false
+            self.error = "转码重试超时，请返回后重试。"
+            self.controls.record("weakLinkTranscodeRetryTimeout", immediate: true)
+        } : nil
         replacement = Task { [weak self] in
             guard let self else { return }
             defer {
+                retryTimeout?.cancel()
                 if self.lifetime.isCurrent(ticket) || !self.lifetime.hasPendingOperation {
                     self.switching = false
                 }
@@ -594,6 +857,11 @@ struct TVVideoQueueRow: Identifiable, Equatable {
                     self.lifetime.fail(ticket); return
                 }
                 let next = try await load()
+                if next.weakLinkRendition {
+                    self.controls.record("weakLinkTranscodeNegotiated", numbers: [
+                        "requestedCeilingBps": 12_000_000, "trigger": trigger.rawValue
+                    ], immediate: true)
+                }
                 try await self.install(
                     next,
                     ticket: ticket,
@@ -603,8 +871,12 @@ struct TVVideoQueueRow: Identifiable, Equatable {
             } catch {
                 guard self.lifetime.fail(ticket), !Task.isCancelled, !self.stopped else { return }
                 guard !(error is CancellationError) else { return }
-                self.loading = false
-                self.error = "切换未完成，请返回后重试。"
+                if reportsFailure {
+                    self.loading = false
+                    self.error = "切换未完成，请返回后重试。"
+                } else {
+                    self.controls.record("weakLinkTranscodeUnavailable", immediate: true)
+                }
             }
         }
     }
@@ -678,6 +950,9 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         loading = true
         lastResumeSave = -Double.infinity
         publishQueueState()
+        attemptedWeakLinkTranscode = false
+        startupRetryUsed = false
+        startupDeadline = nil
         replace(preservingPlaybackIntent: false, showsSwitchNotice: false) {
             try await target.adapter.load()
         }
@@ -698,18 +973,26 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         stopped = true
         replacement?.cancel(); replacement = nil
         timer?.cancel(); timer = nil; status = nil
-        if let resource { saveProgress(resource, force: true) }
-        let retiring = retireCurrent()
-        controls.stop()
-        lifetime.close(retiring: retiring)
-        reportTask = nil; core = nil; plan = nil; switching = false
+        // The state and ownership transition happens immediately. Schedule
+        // render detachment after SwiftUI can process the cover dismissal.
+        controls.record("stopScheduled", immediate: true)
+        DispatchQueue.main.async { [self] in
+            controls.record("stopBegin", immediate: true)
+            if let resource { saveProgress(resource, force: true) }
+            let retiring = retireCurrent()
+            controls.stop()
+            lifetime.close(retiring: retiring)
+            reportTask = nil; core = nil; plan = nil; switching = false
+            controls.record("stopUIComplete", immediate: true)
+        }
     }
 }
 
 @MainActor final class TVUnifiedPlaybackControls: ObservableObject, TVPlaybackControlling {
     let ks = TVKSPlaybackControls()
     let av = TVPlayerControlsModel()
-    let options = KSOptions()
+    private(set) var options = KSOptions()
+    private(set) var subtitleChoice: Int?
     private(set) var player: AVPlayer?
     private(set) var engine = PlaybackEngineCandidate.ksPlayer
     private var currentPlan: PlaybackPlan?
@@ -735,7 +1018,11 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         let rate: Float
         let pictureMode: VideoPictureMode
     }
-    var snapshot: Snapshot { Snapshot(playing: playing, muted: muted, rate: rate, pictureMode: pictureMode) }
+    var snapshot: Snapshot {
+        let wantsPlayback = engine == .ksPlayer ? ks.coordinator.playerLayer?.wantsPlayback ?? ks.playing
+            : av.wantsPlayback
+        return Snapshot(playing: wantsPlayback, muted: muted, rate: rate, pictureMode: pictureMode)
+    }
     private var subscriptions = Set<AnyCancellable>()
     init() {
         ks.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
@@ -751,6 +1038,7 @@ struct TVVideoQueueRow: Identifiable, Equatable {
     var subtitles: [TVPlayerControlsModel.Track] { active.subtitles }
     var selectedAudio: Int { active.selectedAudio }
     var selectedSubtitle: Int { active.selectedSubtitle }
+    var renditionChromeGeneration: Int { isTranscode ? evidenceRouteGeneration : 0 }
     var chapters: [PlaybackChapter] { active.chapters }
     var seekGeneration: Int { active.seekGeneration }
     var canDisableSubtitles: Bool { active.canDisableSubtitles }
@@ -766,14 +1054,156 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         get { pictureMode == .fill }
         set { pictureMode = newValue ? .fill : .fit }
     }
-    func configure(_ plan: PlaybackPlan, source: TVPlaybackSourceAdapter.Resource, restoring snapshot: Snapshot? = nil) {
+    private let evidenceID = UUID()
+    private var readAhead = KSReadAheadConfiguration()
+    private var weakLink = PlaybackTVWeakLink()
+    private var lastSupplySample: (uptime: Double, bytes: Int64, position: Double, seek: Int)?
+    private var lastBufferState: Bool?
+    private var adaptNetworkReserve = false
+    private var observesNetworkSupply = false
+    private var isTranscode = false
+    private var renditionReported = false
+    private var lastPeriodicSupply: TimeInterval = -.infinity
+    private var evidenceRouteGeneration = 0
+    private var baseBufferLimit: TimeInterval = 16
+    private var initialPosition: TimeInterval = 0
+
+    func record(_ event: String, numbers: [String: Double] = [:], immediate: Bool = false) {
+        var fields = numbers
+        fields["routeGeneration"] = Double(evidenceRouteGeneration)
+        TVPlaybackEvidence.shared.record(session: evidenceID, event: event, numbers: fields, immediate: immediate)
+    }
+
+    func sampleNetworkReserve() -> [String: Double]? {
+        guard observesNetworkSupply else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        if engine != .ksPlayer {
+            sampleAVNetwork(now: now)
+            return nil
+        }
+        guard let layer = ks.coordinator.playerLayer, let info = layer.player.dynamicInfo,
+              layer.wantsPlayback else {
+            lastSupplySample = nil
+            weakLink = PlaybackTVWeakLink()
+            return nil
+        }
+        let position = layer.player.currentPlaybackTime
+        let ahead = max(0, layer.player.playableTime - position)
+        let bytes = info.bytesRead
+        let buffering = layer.state == .buffering || ahead < 0.25
+        let previous = lastSupplySample
+        let demand = Double(info.videoBitrate) + Double(info.audioBitrate)
+        lastSupplySample = (now, bytes, position, ks.seekGeneration)
+        let comparable = previous.flatMap { sample in
+            sample.seek == ks.seekGeneration && bytes >= sample.bytes && (0.25...2).contains(now - sample.uptime)
+                ? sample : nil
+        }
+        let supply = comparable.map { Double(bytes - $0.bytes) * 8 / (now - $0.uptime) }
+        let trigger: PlaybackTVWeakLink.Trigger?
+        if adaptNetworkReserve {
+            if previous?.seek != ks.seekGeneration || position < initialPosition + 2 {
+                weakLink = PlaybackTVWeakLink()
+                trigger = nil
+            } else {
+                trigger = weakLink.sample(now: now, ahead: ahead, buffering: buffering, supply: supply, demand: demand)
+            }
+            readAhead.update(watermarks: nil,
+                bytesPerSecond: PlaybackNetworkReserve.readAheadRate(demand: demand * Double(layer.player.playbackRate), ahead: ahead))
+        } else { trigger = nil }
+        var fields: [String: Double] = [
+            "transcoded": isTranscode ? 1 : 0, "positionSeconds": position, "bufferedAheadSeconds": ahead,
+            "supplyBps": supply ?? -1, "demandBps": demand, "bytesRead": Double(bytes),
+            "bodyDeltaBytes": comparable.map { Double(bytes - $0.bytes) } ?? -1,
+            "reserveLimitSeconds": baseBufferLimit,
+            "gateSeconds": layer.options.preferredForwardBufferDuration,
+            "width": Double(layer.player.naturalSize.width), "height": Double(layer.player.naturalSize.height)
+        ]
+        recordSupply(now: now, buffering: buffering, fields: fields)
+        guard let trigger else { return nil }
+        fields["trigger"] = Double(trigger.rawValue)
+        fields["lowReserveSeconds"] = weakLink.lowSeconds
+        fields["bufferingSeconds"] = weakLink.bufferingSeconds
+        fields["transitionCount"] = Double(weakLink.transitions)
+        return fields
+    }
+
+    private func sampleAVNetwork(now: TimeInterval) {
+        guard let player, let item = player.currentItem, av.wantsPlayback else {
+            lastSupplySample = nil
+            return
+        }
+        let position = player.currentTime().seconds
+        guard position.isFinite else { return }
+        let ahead = PlaybackBufferedReservePolicy.seconds(at: position,
+            ranges: item.loadedTimeRanges.map { ($0.timeRangeValue.start.seconds, $0.timeRangeValue.end.seconds) }) ?? 0
+        let access = item.accessLog()?.events ?? []
+        let bytes = access.isEmpty ? nil : access.reduce(Int64(0)) { $0 + max($1.numberOfBytesTransferred, 0) }
+        let previous = lastSupplySample
+        let delta = bytes.flatMap { bytes -> Double? in
+            guard let previous, previous.seek == av.seekGeneration, bytes >= previous.bytes,
+                  (0.25...2).contains(now - previous.uptime) else { return nil }
+            return Double(bytes - previous.bytes)
+        }
+        lastSupplySample = bytes.map { (now, $0, position, av.seekGeneration) }
+        let bitrate = access.last?.indicatedBitrate ?? -1
+        let videoBitrate = access.last?.averageVideoBitrate ?? -1
+        let width = Double(item.presentationSize.width), height = Double(item.presentationSize.height)
+        let fields: [String: Double] = [
+            "transcoded": isTranscode ? 1 : 0, "positionSeconds": position, "bufferedAheadSeconds": ahead,
+            "bodyDeltaBytes": delta ?? -1, "bytesRead": bytes.map(Double.init) ?? -1,
+            "supplyBps": delta.flatMap { delta in previous.map { delta * 8 / (now - $0.uptime) } } ?? -1,
+            "demandBps": bitrate, "videoBitrateBps": videoBitrate,
+            "observedBps": access.last?.observedBitrate ?? -1,
+            "width": width, "height": height, "reserveTargetSeconds": item.preferredForwardBufferDuration
+        ]
+        let buffering = item.status != .readyToPlay || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        recordSupply(now: now, buffering: buffering, fields: fields)
+        if isTranscode, !renditionReported, bitrate > 0, width > 0, height > 0 {
+            renditionReported = true
+            record("transcodeRenditionObserved", numbers: fields, immediate: true)
+        }
+    }
+
+    private func recordSupply(now: TimeInterval, buffering: Bool, fields: [String: Double]) {
+        let transition = lastBufferState != buffering
+        lastBufferState = buffering
+        guard transition || now - lastPeriodicSupply >= 2 else { return }
+        lastPeriodicSupply = now
+        var sample = fields
+        sample["buffering"] = buffering ? 1 : 0
+        record(transition ? "bufferTransition" : "supplySample", numbers: sample, immediate: transition)
+    }
+
+    func configure(_ plan: PlaybackPlan, source: TVPlaybackSourceAdapter.Resource, restoring snapshot: Snapshot? = nil,
+                   subtitleChoice: Int? = nil) {
+        self.subtitleChoice = subtitleChoice ?? source.savedSubtitleChoice
+        let decoderChoice: Int? = self.subtitleChoice.flatMap { choice in
+            choice >= 10_000 && choice - 10_000 >= source.externalSubtitles.count ? nil : choice
+        }
+        options = TVPlaybackKSOptions(subtitleChoice: decoderChoice, serverSubtitleIndex: source.serverSubtitleIndex,
+            preferredLanguages: Locale.preferredLanguages)
         engine = plan.enginePolicy
+        evidenceRouteGeneration += 1
+        lastSupplySample = nil
+        lastBufferState = nil
+        lastPeriodicSupply = -.infinity
+        renditionReported = false
+        observesNetworkSupply = source.kind == .jellyfin && source.contentKind == .video
+        isTranscode = source.serverRoute?.playMethod == "Transcode"
         currentPlan = plan
         contentDynamicRangeHint = source.contentDynamicRangeHint
         hdrPreferences = TVHDRPreferences.load()
         applyHDRPolicy(to: options)
         if engine == .ksPlayer {
             PlaybackKSOptionsPolicy.apply(plan, to: options)
+            weakLink = PlaybackTVWeakLink()
+            adaptNetworkReserve = source.kind == .jellyfin && source.contentKind == .video
+                && source.serverRoute?.playMethod == "DirectPlay"
+            initialPosition = plan.timeline.startTime
+            baseBufferLimit = options.maxBufferDuration
+            readAhead = KSReadAheadConfiguration()
+            options.readAheadWatermarks = adaptNetworkReserve ? readAhead.watermarks : nil
+            options.readAheadBytesPerSecond = adaptNetworkReserve ? readAhead.bytesPerSecond : nil
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--tv-seek-trace") {
                 options.lastDiagnosticVideoPTS = nil
@@ -803,8 +1233,9 @@ struct TVVideoQueueRow: Identifiable, Equatable {
                 rate: snapshot?.rate ?? plan.intent.playbackRate,
                 pictureMode: snapshot?.pictureMode ?? .fit,
                 preferredAudioTrackID: source.savedAudioTrackID,
-                preferredSubtitleTrackID: source.savedSubtitleTrackID,
-                preferredSubtitlesDisabled: source.savedSubtitlesDisabled
+                preferredSubtitleTrackID: self.subtitleChoice.flatMap { $0 >= 0 ? $0 : nil },
+                preferredSubtitlesDisabled: self.subtitleChoice == -1,
+                usesInitialEmbeddedSelection: true
             )
             ks.onReady = { [weak self] in self?.onReady?() }
             ks.coordinator.onFinish = { [weak self] _, failure in
@@ -819,12 +1250,14 @@ struct TVVideoQueueRow: Identifiable, Equatable {
             ks.start()
         } else {
             let next = AVPlayer(playerItem: AVPlayerItem(url: plan.primaryRoute.url))
+            if isTranscode { next.currentItem?.preferredForwardBufferDuration = 5 }
             next.defaultRate = plan.intent.playbackRate
             player = next; av.sourceRoute = source.serverRoute
             av.serverChapters = source.chapters
+            av.appliesDefaultSubtitlePolicy = true
             av.preferredAudioTrackID = source.savedAudioTrackID
-            av.preferredSubtitleTrackID = source.savedSubtitleTrackID
-            av.preferredSubtitlesDisabled = source.savedSubtitlesDisabled
+            av.preferredSubtitleTrackID = self.subtitleChoice.flatMap { $0 >= 0 ? $0 : nil }
+            av.preferredSubtitlesDisabled = self.subtitleChoice == -1
             av.onPlaybackEnded = { [weak self] in
                 guard let self else { return PlaybackSleepTimer.shared.handleCurrentItemCompleted() }
                 if let onPlaybackCompleted = self.onPlaybackCompleted {
@@ -842,7 +1275,20 @@ struct TVVideoQueueRow: Identifiable, Equatable {
         objectWillChange.send()
     }
     func stop() {
+        let id = evidenceID
+        if engine == .ksPlayer, ks.coordinator.playerLayer != nil {
+            let timeout = DispatchWorkItem {
+                TVPlaybackEvidence.shared.record(session: id, event: "decoderCloseTimeout", immediate: true)
+            }
+            options.mediaItemDidClose = {
+                timeout.cancel()
+                TVPlaybackEvidence.shared.record(session: id, event: "decoderCloseComplete", immediate: true)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3, execute: timeout)
+        }
+        record("resetBegin", immediate: true)
         ks.stop(); player?.pause(); player?.replaceCurrentItem(with: nil)
+        record("resetUIComplete", immediate: true)
         options.playerLayerDeinit()
         av.onSelectSource = nil; av.onPlaybackEnded = nil; av.detach(); player = nil; onFailure = nil; onReady = nil
     }
@@ -880,7 +1326,11 @@ struct TVVideoQueueRow: Identifiable, Equatable {
     func restart() { active.restart() }
     func setRate(_ rate: Float) { active.setRate(rate) }
     func selectAudio(_ index: Int) { active.selectAudio(index) }
-    func selectSubtitle(_ index: Int) { active.selectSubtitle(index) }
+    func selectSubtitle(_ index: Int) {
+        guard index == -1 || subtitles.contains(where: { $0.id == index }) else { return }
+        subtitleChoice = index
+        active.selectSubtitle(index)
+    }
     func updateSubtitlePreferences(_ next: TVSubtitlePreferences) {
         ks.updateSubtitlePreferences(next)
         objectWillChange.send()
@@ -914,6 +1364,38 @@ struct TVVideoQueueRow: Identifiable, Equatable {
     }
 }
 
+final class TVPlaybackKSOptions: KSOptions {
+    private let subtitleChoice: Int?
+    private let serverSubtitleIndex: Int?
+    private let preferredLanguages: [String]
+
+    init(subtitleChoice: Int?, serverSubtitleIndex: Int?, preferredLanguages: [String]) {
+        self.subtitleChoice = subtitleChoice
+        self.serverSubtitleIndex = serverSubtitleIndex
+        self.preferredLanguages = preferredLanguages
+        super.init()
+        autoSelectEmbedSubtitle = false
+    }
+
+    static func initialSubtitle(tracks: [PlaybackDefaultSubtitlePolicy.Track], choice: Int?,
+                                serverDefault: Int?, preferredLanguages: [String]) -> Int? {
+        // A saved sidecar is resolved by the subtitle model, not FFmpeg.
+        if let choice, choice == -1 || choice >= 10_000 || tracks.contains(where: { $0.index == choice }) {
+            return choice >= 10_000 ? -1 : choice
+        }
+        return PlaybackDefaultSubtitlePolicy.select(tracks: tracks, serverDefault: serverDefault,
+                                                     preferredLanguages: preferredLanguages)
+    }
+
+    override func initialEmbeddedSubtitleID(tracks: [FFmpegAssetTrack]) -> Int32? {
+        Self.initialSubtitle(tracks: tracks.map {
+            .init(index: Int($0.trackID), language: $0.languageCode,
+                  isForced: $0.isForcedSubtitle, isDefault: $0.isDefaultSubtitle)
+        }, choice: subtitleChoice, serverDefault: serverSubtitleIndex,
+           preferredLanguages: preferredLanguages).flatMap(Int32.init(exactly:))
+    }
+}
+
 struct TVUnifiedPlaybackView: View {
     let close: () -> Void
     @StateObject private var session: TVUnifiedPlaybackSession
@@ -930,7 +1412,8 @@ struct TVUnifiedPlaybackView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let plan = session.plan {
-                TVPlaybackPresentation(title: session.title, info: "", controls: session.controls, finish: finish) { pictureMode in
+                TVPlaybackPresentation(title: session.title, info: "", controls: session.controls,
+                    renditionGeneration: session.controls.renditionChromeGeneration, finish: finish) { pictureMode in
                     Group {
                         if plan.enginePolicy == .ksPlayer {
                             KSVideoPlayerSurface(coordinator: session.controls.ks.coordinator,
@@ -954,12 +1437,19 @@ struct TVUnifiedPlaybackView: View {
                 VStack(spacing: 24) { Text(error); Button("返回", action: finish) }.padding(40).background(.black.opacity(0.9))
             }
         }.foregroundStyle(.white).environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("tv.player.presentation")
             .task { await session.prepare() }
             .onExitCommand(perform: finish)
             .onDisappear { session.stop() }
     }
     private func finish() {
-        guard !closing else { return }; closing = true; session.stop(); close()
+        guard !closing else { return }
+        closing = true
+        session.controls.record("finish", immediate: true)
+        session.stop()
+        close()
+        session.controls.record("closeRequested", immediate: true)
     }
 }
 

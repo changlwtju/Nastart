@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-18",
+  "timezone": "Asia/Shanghai",
+  "device": {
+    "model": "iPhone 13",
+    "hardware": "iPhone14,5",
+    "os": "16.3.1",
+    "transport": "USB",
+    "installedVersion": "0.1.0 (1)",
+    "installedBinarySHA256": null,
+    "installedBinaryHistoricalPrefix": "36a43d13",
+    "reinstalled": false
+  },
+  "sample": {
+    "id": "S19",
+    "sizeBytes": 128795641934,
+    "durationSeconds": 13698.368,
+    "container": "mkv",
+    "network": "home Wi-Fi",
+    "originalPositionSeconds": 8947.721,
+    "finalLocalPositionSeconds": 8945.353,
+    "finalServerAcceptedPositionSeconds": 8945.345
+  },
+  "observations": [
+    {
+      "trace": "01DD8E7D",
+      "result": "visible picture and buffering in first session",
+      "actualRoute": "public HTTPS h2 original Range",
+      "internalFirstFrameMs": 2002,
+      "visiblePictureSampleReturnedBySeconds": 9.15,
+      "initialRangeHeadersAfterRequestMs": 140,
+      "initialRangeFirstBodyAfterRequestMs": 142,
+      "measuredNetworkBodyMBps": [2.77, 5.15],
+      "reusedConnections": 5,
+      "networkTasks": 6
+    },
+    {
+      "trace": "B38F0324",
+      "result": "automatic rendition change",
+      "actualRoute": "verified LAN HTTP/1.1 HLS",
+      "renditionMbps": 12,
+      "candidateManifestPreparationMs": 13188,
+      "candidateDecodePreparationMs": 23439
+    },
+    {
+      "trace": "2029B962",
+      "result": "internal startup and normal return to detail",
+      "actualRoute": "verified LAN HTTP/1.1 original Range",
+      "internalFirstFrameMs": 1104,
+      "ttfbMs": [13, 49]
+    },
+    {
+      "trace": "94D968D7",
+      "result": "same process replay closed before response",
+      "actualRoute": "same verified LAN HTTP/1.1 original Range as 2029B962",
+      "upstreamWaitMs": 24819,
+      "mediaBodyBytes": 0,
+      "responseHeaders": false,
+      "visibleFirstFrame": false
+    },
+    {
+      "trace": "B550C4A4",
+      "result": "forward seek engine success, target presentation unverified",
+      "fromSeconds": 3.038,
+      "targetSeconds": 10601.571,
+      "engineCompletionMs": 177
+    },
+    {
+      "trace": "157A603C",
+      "result": "backward seek recovered with visible target",
+      "fromSeconds": 10601.571,
+      "targetSeconds": 8945.345,
+      "engineRecoveryMs": 3169,
+      "visiblePictureSampleReturnedBySeconds": 4.86
+    }
+  ],
+  "homeCellular": "not run",
+  "remoteIPhone18Cellular": "not run",
+  "mediaCacheState": "unknown outside recorded HLS playlist cache",
+  "playbackAndOwnedCaptureStopped": true,
+  "ownedWDASessionReleased": true
+}

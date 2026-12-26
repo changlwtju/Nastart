@@ -782,7 +782,7 @@ struct TVNavidromeEntry: View {
 
     private var connectPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
                 TVPageHeading(
                     title: "Navidrome / Subsonic",
                     subtitle: "接入你的音乐库，使用加盐令牌登录并支持大屏无损直连与断点队列续播"
@@ -855,8 +855,8 @@ struct TVNavidromeEntry: View {
     private func libraryPage(session: SubsonicSession) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: TVLayout.sectionGap) {
+                    HStack(alignment: .center, spacing: TVLayout.gap) {
                         TVPageHeading(title: session.displayServerType, subtitle: "")
                         Spacer()
                         if let audioHost {

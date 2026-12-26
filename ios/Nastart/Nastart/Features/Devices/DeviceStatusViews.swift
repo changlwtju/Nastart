@@ -3,11 +3,7 @@ import SwiftUI
 import UIKit
 
 enum DeviceInformationStyle {
-    static let note = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.80, green: 0.79, blue: 0.77, alpha: 1)
-            : UIColor(red: 0.34, green: 0.33, blue: 0.31, alpha: 1)
-    })
+    static let note = MediaReadableInk.secondary
 }
 
 struct DeviceStatusView: View {
@@ -46,14 +42,37 @@ struct DeviceStatusView: View {
             return "state.not_connected"
         }
         switch dataStore.agentHealth?.state {
-        case .connected:
-            return "devices.diagnosis.good"
-        case .stale:
-            return "devices.agent.state.stale"
-        case .failed:
-            return "devices.agent.state.failed"
-        case nil:
-            return "devices.diagnosis.watch"
+        case .connected: return "devices.diagnosis.good"
+        case .stale: return "devices.agent.state.stale"
+        case .failed: return "devices.agent.state.failed"
+        case nil: return "devices.diagnosis.watch"
+        }
+    }
+
+    private var reachabilityColor: Color {
+        if dataStore.isRestoringConnection { return AppTheme.secondaryInk }
+        let reachable = dataStore.isDSMReachable
+            || (device.mode == .agentOnly && dataStore.agentHealth?.state == .connected)
+        return reachable ? AppTheme.statusHealthy : AppTheme.statusDanger
+    }
+
+    private var certificateColor: Color {
+        guard let days = device.certificateDaysRemaining else {
+            return device.certificate == nil ? AppTheme.secondaryInk : AppTheme.statusHealthy
+        }
+        if days < 0 { return AppTheme.statusDanger }
+        return days <= 30 ? AppTheme.statusWarning : AppTheme.statusHealthy
+    }
+
+    private var agentColor: Color {
+        guard connectionStore.usesAgent || device.mode == .dsmWithAgent || device.mode == .agentOnly else {
+            return AppTheme.secondaryInk
+        }
+        switch dataStore.agentHealth?.state {
+        case .connected: return AppTheme.statusHealthy
+        case .stale: return AppTheme.statusWarning
+        case .failed: return AppTheme.statusDanger
+        case nil: return AppTheme.statusWarning
         }
     }
 
@@ -82,7 +101,7 @@ struct DeviceStatusView: View {
                 }
                 NastartIconValueRow("devices.security.ssh", symbol: "terminal", value: sshStatusText(device.sshStatus))
             } header: {
-                Text("devices.detail.status")
+                NastartSectionHeader40(title: "devices.detail.status", isFirstSection: !showsUtilization)
             }.nastartListSection()
 
             Section {
@@ -90,33 +109,33 @@ struct DeviceStatusView: View {
                 NastartIconValueRow("metric.storage_disk", symbol: "internaldrive", value: device.storageDisplayText)
                 NastartIconValueRow("devices.status.storage_free", symbol: "externaldrive", value: device.storageFreeText)
             } header: {
-                Text("devices.status.capacity")
+                NastartSectionHeader40(title: "devices.status.capacity")
             }.nastartListSection()
 
             Section {
                 DiagnosisRow(
                     titleKey: "devices.diagnosis.reachable",
                     valueKey: reachabilityValueKey,
-                    symbol: reachabilitySymbol
+                    symbol: reachabilitySymbol,
+                    statusColor: reachabilityColor
                 )
                 DiagnosisRow(
                     titleKey: "devices.diagnosis.certificate",
                     valueKey: certificateValueKey,
-                    symbol: "lock.shield"
+                    symbol: "lock.shield",
+                    statusColor: certificateColor
                 )
                 DiagnosisRow(
                     titleKey: "devices.diagnosis.agent",
                     valueKey: agentValueKey,
-                    symbol: "antenna.radiowaves.left.and.right"
+                    symbol: "antenna.radiowaves.left.and.right",
+                    statusColor: agentColor
                 )
             } header: {
-                Text("devices.status.diagnosis")
+                NastartSectionHeader40(title: "devices.status.diagnosis")
             }.nastartListSection()
         }
-        .nastartListTopMargin()
-        .nastartPageList()
-        .nastartStackedRoot()
-        .nastartPageTheme(continuousCanvas: true)
+        .nastartInlineStackedPageList()
         .navigationTitle(device.name)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -162,10 +181,11 @@ private struct DiagnosisRow: View {
     let titleKey: LocalizedStringKey
     let valueKey: LocalizedStringKey
     let symbol: String
+    var statusColor: Color = AppTheme.secondaryInk
 
     var body: some View {
         NastartIconValueRow(titleKey, symbol: symbol) {
-            Text(valueKey)
+            NastartStatusLabel(titleKey: valueKey, color: statusColor)
         }
     }
 }
@@ -347,7 +367,7 @@ struct ServiceResourcesView: View {
                     value: "\(runningContainers.count)"
                 )
             } header: {
-                Text("devices.resources.system")
+                NastartSectionHeader40(title: "devices.resources.system", isFirstSection: true)
             }.nastartListSection()
 
             Section {
@@ -372,7 +392,7 @@ struct ServiceResourcesView: View {
                     }
                 }
             } header: {
-                Text("devices.resources.services")
+                NastartSectionHeader40(title: "devices.resources.services")
             } footer: {
                 if !sortedContainers.isEmpty {
                     Text("devices.resources.footer")
@@ -719,7 +739,7 @@ private struct DockerContainerDetailView: View {
                 } else {
                     ForEach(container.ports, id: \.self) { port in
                         HStack(alignment: .top, spacing: AppTheme.informationRowGap) {
-                            NastartRowIcon(symbol: "network", color: DeviceInformationStyle.note)
+                            NastartRowIcon(symbol: "network")
                             Text(port).font(.subheadline.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -730,7 +750,7 @@ private struct DockerContainerDetailView: View {
 
             Section {
                 HStack(alignment: .top, spacing: AppTheme.informationRowGap) {
-                    NastartRowIcon(symbol: "info.circle", color: DeviceInformationStyle.note)
+                    NastartRowIcon(symbol: "info.circle")
                     Text("devices.container.agent_required")
                         .font(.subheadline)
                         .foregroundStyle(DeviceInformationStyle.note)
@@ -752,7 +772,7 @@ private struct DockerContainerDetailView: View {
 
     private func readOnlyField(_ title: LocalizedStringKey, symbol: String, value: String) -> some View {
         HStack(alignment: .top, spacing: AppTheme.informationRowGap) {
-            NastartRowIcon(symbol: symbol, color: DeviceInformationStyle.note)
+            NastartRowIcon(symbol: symbol)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body)
                 Text(value)
@@ -779,7 +799,7 @@ private struct DeviceDetailValue: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: AppTheme.informationRowGap) {
-            NastartRowIcon(symbol: symbol, color: DeviceInformationStyle.note)
+            NastartRowIcon(symbol: symbol)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title).fixedSize()

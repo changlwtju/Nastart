@@ -191,7 +191,6 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
     var startsPaused = false
     var traceID: String?
     var planID = "-"
-#if DEBUG
     /// The callback can be installed before configure assigns planID.
     /// Bind the requested plan, then validate live ownership on delivery.
     func seekCapacityObserver(for owner: UUID,
@@ -203,7 +202,6 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             report(fields)
         }
     }
-#endif
     private(set) var renderingPlanID: UUID?
     var routeID = "-"
     /// The diagnostic prefix is not an ownership identity. Reject a retiring
@@ -297,6 +295,9 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         !isPlaying && planID == callbackPlanID && selectedTrackID == decodedTrackID
     }
     var seekGeneration: Int { seekState.generation }
+    private var initialSeekGeneration = 0
+    var limitsReadAheadForReplacement = false
+    var hasUserSeekInSession: Bool { seekGeneration != initialSeekGeneration }
     func ownsPendingSeek(generation: Int) -> Bool { seekState.owns(generation: generation) }
     /// Engine polling also runs while the clock is stopped. Publishing the
     /// same metadata at 10 Hz needlessly invalidates the entire player view.
@@ -306,10 +307,64 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         }
         if let seekable, isSeekable != seekable { isSeekable = seekable }
     }
+
+    private var establishedKSTransportDuration: Double?
+
+    static func preservesByteAddressedTransportDuration(_ plan: PlaybackPlan) -> Bool {
+        let fileSource = plan.intent.sourceKind == .dsmFile || plan.intent.sourceKind == .smbFile
+            || (plan.intent.sourceKind == .webDAVFile && plan.primaryRoute.routeKind == .localRangeProxy)
+        return fileSource && plan.intent.contentKind == .video
+            && plan.primaryRoute.playMethod == .directPlay && (plan.primaryRoute.byteLength ?? 0) > 0
+            && ["ts", "m2ts", "mts"].contains(plan.primaryRoute.containerHint?.lowercased() ?? "")
+    }
+
+    func establishedKSTransportDuration(for plan: PlaybackPlan) -> Double? {
+        renderingPlanID == plan.id ? establishedKSTransportDuration : nil
+    }
+
+    func updateKSTimelineDuration(_ reportedDuration: Double, plan: PlaybackPlan) {
+        if let known = plan.timeline.duration, known.isFinite, known > 0 {
+            updateTimelineMetadata(duration: known)
+            return
+        }
+        guard reportedDuration.isFinite, reportedDuration > 0 else { return }
+        guard renderingPlanID == plan.id, Self.preservesByteAddressedTransportDuration(plan) else {
+            updateTimelineMetadata(duration: reportedDuration)
+            return
+        }
+        // A shorter demux estimate cannot shorten the same byte-addressed
+        // recording. A later full duration or an explicit plan duration can
+        // still extend or replace the estimated timeline.
+        let established = establishedKSTransportDuration ?? 0
+        if reportedDuration < established {
+            if durationSeconds != established {
+                updateTimelineMetadata(duration: established)
+            }
+            reportShortKSDuration(reportedDuration, established: established)
+            return
+        }
+        if reportedDuration != established {
+            event("transport_duration_established", metrics: ["timelineDurationSeconds": String(reportedDuration),
+                "routeKind": plan.primaryRoute.routeKind.rawValue])
+            establishedKSTransportDuration = reportedDuration
+        }
+        updateTimelineMetadata(duration: reportedDuration)
+    }
+
+    private var lastShortKSDuration: Double?
+
+    private func reportShortKSDuration(_ reported: Double, established: Double) {
+        guard reported != lastShortKSDuration else { return }
+        lastShortKSDuration = reported
+        event("transport_duration_retained", metrics: ["engineDurationSeconds": String(reported),
+              "timelineDurationSeconds": String(established), "currentSeconds": String(currentSeconds)])
+    }
     /// A control adapter may be reused after the other engine has played.
     /// Recovery timers and pending seek completions belong to one plan only.
     func beginSession(initialPosition: Double = 0, initialExternalSubtitleURL: URL? = nil,
                       renderingPlanID: UUID? = nil) {
+        establishedKSTransportDuration = nil
+        lastShortKSDuration = nil
         isVideoAirPlayHandoff = false
         ksEndGeneration = nil
         ksReplayGeneration = nil
@@ -325,6 +380,7 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         originalStreamIndexesKnown = false
         automaticallySelectsEmbeddedSubtitles = false
         seekState.invalidate()
+        initialSeekGeneration = seekGeneration
         seekAt = nil
         waitingForPausedSeekPreview = false
         expectsPausedSeekPreview = false
@@ -339,7 +395,11 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         var details = metrics
         details.merge(["engine": engineName, "playbackTraceID": traceID ?? "-", "planID": planID, "routeID": routeID]) { _, new in new }
         DiagnosticLogStore.shared.record(.info, categoryKey: "diagnostics.category.media",
-            messageKey: "diagnostics.playback.next." + name, details: details)
+            messageKey: "diagnostics.playback.next." + name, details: details,
+            retainForPlayback: ["engine_startup_timing", "seek_started", "seek_dispatched", "seek_engine_completed",
+                                "seek_buffer_gate", "seek_recovered", "transport_duration_retained", "transport_duration_established",
+                                "jellyfin_stall_reconnect_requested"].contains(name)
+                || (name == "seek_capacity_sample" && details["phase"] != "waiting"))
     }
     func didTogglePlayback() {
         let now = ProcessInfo.processInfo.systemUptime
@@ -350,9 +410,12 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             event("paused", metrics: ["currentSeconds": String(currentSeconds)])
         }
     }
+    private(set) var seekRecoversAudioTrack = false
+
     func seekDidComplete(_ completed: Bool, generation: Int? = nil) {
         guard seekState.complete(generation: generation ?? seekGeneration) else { return }
         seekCompleted = completed
+        let requestUptime = seekAt
         if !completed {
             waitingForPausedSeekPreview = false
             // A failed seek resumes at the engine's actual position, not the
@@ -365,7 +428,13 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             }
             seekAt = nil
         }
-        event("seek_engine_completed", metrics: ["completed": String(completed), "targetSeconds": String(seekTarget)])
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let clock = (readPlaybackClock?()).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        event("seek_engine_completed", metrics: ["completed": String(completed), "targetSeconds": String(seekTarget),
+            "seekGeneration": String(seekGeneration), "uptimeSeconds": String(uptime),
+            "engineClockSeconds": clock.map { String($0) } ?? "unknown",
+            "sinceRequestMs": requestUptime.map { String((uptime - $0) * 1_000) } ?? "unknown",
+            "evidence": "completionClockMayBeSeededBySeekTarget"])
         if let callback = seekCompletion, callback.generation == seekGeneration {
             seekCompletion = nil
             // Let the native seek callback restore the paused renderer before
@@ -386,9 +455,22 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
             "seekTargetSeconds": String(seekTarget), "evidence": "rendererOutputNotPresentation"])
     }
     func hasAdvancedForSteadyBuffer(_ seconds: Double, initialPosition: Double) -> Bool {
-        !hasPendingSeek && seconds.isFinite && seconds >= 0
-            && seconds > (bufferWarmupStartSeconds ?? initialPosition) + 0.05
+        guard !hasPendingSeek, seconds.isFinite, seconds >= 0,
+              seconds > (bufferWarmupStartSeconds ?? initialPosition) + 0.05 else { return false }
+        if seekAt != nil {
+            return seekCompleted && isPlaying && !isTransportBuffering && abs(seconds - seekTarget) < 2
+        }
+        return true
     }
+    func permitsReadAheadPacing(at seconds: TimeInterval, initialPosition: TimeInterval) -> Bool {
+        guard seconds.isFinite, !hasPendingSeek, !isTransportBuffering else { return false }
+        return seconds - refillAnchor(initialPosition: initialPosition) >= 2
+    }
+
+    func refillAnchor(initialPosition: Double) -> Double {
+        bufferWarmupStartSeconds ?? initialPosition
+    }
+
     /// Keep the requested position visible until the engine finishes seeking.
     /// Demux/network work can continue emitting the previous clock meanwhile.
     func updateClock(_ seconds: Double) {
@@ -424,8 +506,16 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         // recovery; this remains clock evidence, not a visible-frame metric.
         if let seekAt, seekCompleted, isPlaying, !isTransportBuffering,
            seconds > seekTarget + 0.05, abs(seconds - seekTarget) < 2 {
-            event("seek_recovered", metrics: ["seekRecoveryMs": String(Int((now - seekAt) * 1000)),
-                "currentSeconds": String(seconds), "seekTargetSeconds": String(seekTarget), "evidence": "engineCompletionAndAdvancingClock"])
+            let elapsed = String(Int((now - seekAt) * 1000))
+            event("seek_recovered", metrics: ["seekRecoveryMs": elapsed,
+                "currentSeconds": String(seconds), "seekTargetSeconds": String(seekTarget),
+                "seekGeneration": String(seekGeneration), "uptimeSeconds": String(now),
+                "recoveryKind": seekRecoversAudioTrack ? "audioTrack" : "seek",
+                "evidence": "engineCompletionAndAdvancingClock"])
+            if seekRecoversAudioTrack {
+                event("audio_track_recovered", metrics: ["audioTrackRecoveryMs": elapsed,
+                    "evidence": "selectedTrackSeekCompletedAndPlaybackClockAdvanced"])
+            }
             self.seekAt = nil
         }
     }
@@ -630,19 +720,22 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
         let engineTime = readPlaybackClock?() ?? .nan
         let target = pendingSeekPosition ?? (engineTime.isFinite ? engineTime : currentSeconds)
         guard target.isFinite, target >= 0, select() else { return false }
-        seekSeconds(target)
+        seekSeconds(target, recoveringAudioTrack: true)
         return true
     }
 
-    func seekSeconds(_ seconds: Double, completion: ((Bool) -> Void)? = nil) {
+    func seekSeconds(_ seconds: Double, recoveringAudioTrack: Bool = false, completion: ((Bool) -> Void)? = nil) {
         guard isReady, isSeekable, let seekPlayback,
               let request = seekState.begin(absolute: seconds, duration: durationSeconds) else { return }
         seekCompletion = completion.map { (seekGeneration, $0) }
+        seekRecoversAudioTrack = recoveringAudioTrack
         let target = request.target
         onTimelineDiscontinuity?()
         seekAt = ProcessInfo.processInfo.systemUptime; seekTarget = target; seekCompleted = false
         bufferWarmupStartSeconds = target
-        event("seek_started", metrics: ["seekTargetSeconds": String(target), "seekDeltaSeconds": String(target - currentSeconds)])
+        event("seek_started", metrics: ["seekTargetSeconds": String(target),
+            "seekDeltaSeconds": String(target - currentSeconds), "seekGeneration": String(request.generation),
+            "uptimeSeconds": String(seekAt ?? ProcessInfo.processInfo.systemUptime)])
         waitingForPausedSeekPreview = !isPlaying && expectsPausedSeekPreview
         currentSeconds = target
         let dispatchedAt = ProcessInfo.processInfo.systemUptime
@@ -704,7 +797,6 @@ final class GreenfieldPlaybackControls: PlaybackUIEngineSession {
 #if canImport(KSPlayer)
 import KSPlayer
 
-#if DEBUG
 /// A requested seek's sampling window, not proof of decoder-generation ownership.
 /// Callers serialize access; delayed UI delivery must check the current owner.
 struct PlaybackSeekCapacityObservation {
@@ -742,16 +834,41 @@ struct PlaybackSeekCapacityObservation {
         return "waiting"
     }
 }
-#endif
 
 private final class GreenfieldKSOptions: KSOptions {
     var sourceAudioID: Int32?
+    var containerHint: String = ""
+    private let capacityLock = NSLock()
+    private var lastLoadingState: LoadingState?
+    let networkReadAhead = KSReadAheadConfiguration()
+    var pacesPublicReadAhead = false
+
+
+    var loadingMetrics: [String: String] {
+        capacityLock.lock()
+        let state = lastLoadingState
+        capacityLock.unlock()
+        guard let state else { return [:] }
+        return ["minimumQueuedPackets": String(state.packetCount), "minimumDecodedFrames": String(state.frameCount),
+                "capacityPlayable": String(state.isPlayable), "capacityEndOfFile": String(state.isEndOfFile)]
+    }
     override func wantedAudio(tracks: [MediaPlayerTrack]) -> Int? {
         guard let sourceAudioID else { return nil }
         return tracks.firstIndex { $0.trackID == sourceAudioID }
     }
-#if DEBUG
-    private let capacityLock = NSLock()
+    override func process(assetTrack: some MediaPlayerTrack) {
+        if assetTrack.mediaType == .video,
+           PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(
+               container: containerHint,
+               fieldOrder: assetTrack.fieldOrder
+           ),
+           hardwareDecode {
+            // Blu-ray M2TS H.264 streams frequently flag interlaced field_order (MBAFF/PAFF).
+            // Skipping super.process avoids disabling hardwareDecode and injecting CPU yadif.
+            return
+        }
+        super.process(assetTrack: assetTrack)
+    }
     private var capacityObservation: PlaybackSeekCapacityObservation?
     var reportSeekCapacity: ((Int, [String: String]) -> Void)?
 
@@ -762,10 +879,19 @@ private final class GreenfieldKSOptions: KSOptions {
 
     override func playable(capacitys: [CapacityProtocol], isFirst: Bool, isSeek: Bool) -> LoadingState {
         let state = super.playable(capacitys: capacitys, isFirst: isFirst, isSeek: isSeek)
-        let now = ProcessInfo.processInfo.systemUptime
         capacityLock.lock()
+        lastLoadingState = state
+        if pacesPublicReadAhead && !state.isPlayable {
+            networkReadAhead.update(watermarks: nil, bytesPerSecond: nil)
+        }
+        guard capacityObservation != nil else {
+            capacityLock.unlock()
+            return state
+        }
+        let now = ProcessInfo.processInfo.systemUptime
         let phase = capacityObservation?.sample(now: now, isSeek: isSeek, playable: state.isPlayable)
         let observation = capacityObservation
+        if phase == "playable" || phase == "expired" { capacityObservation = nil }
         capacityLock.unlock()
         if let phase, let observation {
             var fields = ["phase": phase, "seekGeneration": String(observation.generation),
@@ -788,6 +914,7 @@ private final class GreenfieldKSOptions: KSOptions {
                 fields[name + "LoadedSeconds"] = track.fps.isFinite && track.fps > 0
                     ? String(Double(track.packetCount + track.frameCount) / Double(track.fps)) : "unknown"
                 fields[name + "EOF"] = String(track.isEndOfFile)
+#if DEBUG
                 if name == "video", let probe = track as? KSSeekFrameCapacity {
                     let snapshot = probe.seekFrameDiagnosticSnapshot(now: now)
                     if let target = observation.target, let probeTarget = snapshot["videoSeekTargetSeconds"].flatMap(Double.init) {
@@ -796,12 +923,12 @@ private final class GreenfieldKSOptions: KSOptions {
                         if matches { fields.merge(snapshot) { _, new in new } }
                     }
                 }
+#endif
             }
             reportSeekCapacity?(observation.generation, fields)
         }
         return state
     }
-#endif
 }
 
 struct GreenfieldSubtitleOverlay: View {
@@ -851,6 +978,7 @@ struct GreenfieldKSPlayerRenderer: View {
     @State private var appliedInitialTracks = false
     @State private var didConnectControls = false
     @State private var steadyStateBufferGeneration: Int?
+    @State private var earlyRefillGeneration: Int?
     @State private var reportedStartupTiming = false
 
     init(plan: PlaybackPlan, controls: GreenfieldPlaybackControls, isCurrent: @escaping () -> Bool,
@@ -880,25 +1008,53 @@ struct GreenfieldKSPlayerRenderer: View {
             )
             .onStateChanged { layer, state in
                 guard isCurrent() else { return }
-                controls.isReady = layer.player.isReadyToPlay
-                syncTracks(layer)
-                // The layer dispatches this callback from state.willSet;
-                // its state property still contains the previous transition.
-                controls.isPlaying = layer.player.isPlaying
-                controls.isTransportBuffering = state == .buffering
-                onStateChanged(state.description)
+                let description = state.description
+                let isBuffering = state == .buffering
+                DispatchQueue.main.async { [weak layer] in
+                    guard isCurrent(), let layer else { return }
+                    controls.isReady = layer.player.isReadyToPlay
+                    syncTracks(layer)
+                    // The layer dispatches this callback from state.willSet;
+                    // its state property still contains the previous transition.
+                    controls.isPlaying = layer.player.isPlaying
+                    controls.isTransportBuffering = isBuffering
+                    onStateChanged(description)
+                }
             }
             .onPlay { currentTime, totalTime in
                 guard isCurrent() else { return }
                 if currentTime.isFinite, currentTime >= 0 {
                     controls.updateClock(currentTime)
+                    if let layer = coordinator.playerLayer,
+                       let options = layer.options as? GreenfieldKSOptions, plan.isWiFiJellyfinOriginal,
+                       let info = layer.player.dynamicInfo {
+                        let measured = Double(info.videoBitrate) + Double(info.audioBitrate)
+                        let demand = measured * Double(layer.player.playbackRate)
+                        let advanced = controls.permitsReadAheadPacing(at: currentTime, initialPosition: plan.timeline.startTime)
+                        let ahead = layer.player.playableTime - currentTime
+                        let pacing = advanced && options.pacesPublicReadAhead
+                            ? PlaybackNetworkReserve.readAheadRate(demand: demand, ahead: ahead) : nil
+                        let needsShortReserve = controls.limitsReadAheadForReplacement
+                            || (options.pacesPublicReadAhead && PlaybackKSOptionsPolicy.usesResumeBufferRamp(plan)
+                                && !controls.hasUserSeekInSession && currentTime < plan.timeline.startTime + 2)
+                        let startupMarks = needsShortReserve ? PlaybackResumeBufferRamp.startupWatermarks : nil
+                        options.networkReadAhead.update(watermarks: startupMarks, bytesPerSecond: pacing)
+                    }
                     if !reportedStartupTiming, currentTime > plan.timeline.startTime + 0.05,
                        let layer = coordinator.playerLayer {
                         reportedStartupTiming = true
                         let options = layer.options
                         let startup = options.videoStartupTiming.snapshot
                         controls.event("engine_startup_timing", metrics: [
+                            "enginePrepareUptimeMs": String(options.prepareTime * 1_000),
+                            "openEndMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.openTime),
+                            "streamInfoEndMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.findTime),
+                            "initialSeekStartMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.initialSeekStartTime),
+                            "initialSeekEndMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.initialSeekEndTime),
                             "openMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.openTime),
+                            "probeSizeBytes": options.probesize.map(String.init) ?? "default",
+                            "nobuffer": String(options.nobuffer),
+                            "forwardBufferGateSeconds": String(options.initialForwardBufferDuration ?? options.preferredForwardBufferDuration),
                             "streamInfoMs": PlaybackStageTiming.milliseconds(start: options.openTime, end: options.findTime),
                             "readyMs": PlaybackStageTiming.milliseconds(start: options.findTime, end: options.readyTime),
                             "initialSeekMs": PlaybackStageTiming.milliseconds(start: options.initialSeekStartTime, end: options.initialSeekEndTime),
@@ -906,45 +1062,33 @@ struct GreenfieldKSPlayerRenderer: View {
                             "firstVideoPacketMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.readVideoTime),
                             "firstVideoDecodeMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.decodeVideoTime),
                             "decodeTimerMeaning": "invocationNotAcceptedFrame",
-                            "acceptedVideoFrameMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.videoStartupTiming.snapshot.samples[.acceptedFrame]?.time ?? 0),
-                            "outputAttemptMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.videoStartupTiming.snapshot.samples[.outputAttempt]?.time ?? 0),
-                            "outputSubmittedMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: options.videoStartupTiming.snapshot.samples[.outputSubmitted]?.time ?? 0),
-                            "discardedVideoFramesBeforeAccepted": String(options.videoStartupTiming.snapshot.discardedBeforeFirstAccepted),
+                            "acceptedVideoFrameMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: startup.samples[.acceptedFrame]?.time ?? 0),
+                            "acceptedVideoFramePTS": startup.samples[.acceptedFrame].map { String($0.pts) } ?? "missing",
+                            "outputAttemptMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: startup.samples[.outputAttempt]?.time ?? 0),
+                            "outputSubmittedMs": PlaybackStageTiming.milliseconds(start: options.prepareTime, end: startup.samples[.outputSubmitted]?.time ?? 0),
+                            "discardedVideoFramesBeforeAccepted": String(startup.discardedBeforeFirstAccepted),
                             "readyToClockMs": PlaybackStageTiming.milliseconds(start: options.readyTime, end: CACurrentMediaTime()),
                             "initialPositionSeconds": String(plan.timeline.startTime),
                             "evidence": "engineMonotonicStagesAndAdvancingClock"
                         ].merging(startup.fields(prepare: options.prepareTime)) { _, new in new })
                     }
                     if steadyStateBufferGeneration != controls.seekGeneration,
-                       controls.hasAdvancedForSteadyBuffer(currentTime, initialPosition: plan.timeline.startTime),
+                       (earlyRefillGeneration == controls.seekGeneration
+                            || controls.hasAdvancedForSteadyBuffer(currentTime, initialPosition: plan.timeline.startTime)),
                        let layer = coordinator.playerLayer {
-                        steadyStateBufferGeneration = controls.seekGeneration
-                        let seconds = PlaybackPlanningPolicy.steadyStateBufferSeconds(
-                            routeKind: plan.primaryRoute.routeKind,
-                            upstreamAddressKind: plan.intent.connectionContext.addressKind,
-                            startupSeconds: layer.options.preferredForwardBufferDuration
-                        )
-                        if seconds > layer.options.preferredForwardBufferDuration {
-                            layer.options.preferredForwardBufferDuration = seconds
-                            layer.options.maxBufferDuration = max(layer.options.maxBufferDuration, seconds * 4)
-                            controls.event("steady_state_buffer", metrics: [
-                                "seconds": String(seconds),
-                                "upstreamAddressKind": plan.intent.connectionContext.addressKind.rawValue
-                            ])
-                        }
+                        advanceSteadyBuffer(layer, currentTime: currentTime)
                     }
                 }
-                if let duration = plan.timeline.duration, duration.isFinite, duration > 0 {
-                    controls.updateTimelineMetadata(duration: duration)
-                } else if totalTime.isFinite, totalTime > 0 {
-                    controls.updateTimelineMetadata(duration: totalTime)
-                }
+                controls.updateKSTimelineDuration(totalTime, plan: plan)
                 if let layer = coordinator.playerLayer {
                     // System PiP controls act directly on the player.
                     if controls.isPlaying != layer.player.isPlaying {
                         controls.isPlaying = layer.player.isPlaying
                     }
-                    syncTracks(layer)
+                    DispatchQueue.main.async { [weak layer] in
+                        guard isCurrent(), let layer else { return }
+                        syncTracks(layer)
+                    }
                 }
                 onPlaybackTime(currentTime, totalTime)
             }
@@ -977,14 +1121,19 @@ struct GreenfieldKSPlayerRenderer: View {
                 }
                 if wasPrewarmed, let layer = coordinator.playerLayer {
                     let paused = controls.startsPaused
-                    controls.isReady = layer.player.isReadyToPlay
-                    syncTracks(layer)
                     coordinator.isMuted = controls.isMuted
                     layer.options.registerRemoteControll = true
                     layer.registerRemoteControllEvent()
                     if paused { layer.pause() } else { layer.play() }
-                    controls.isPlaying = !paused
-                    controls.updateClock(layer.player.currentPlaybackTime)
+                    let currentTime = layer.player.currentPlaybackTime
+                    let ready = layer.player.isReadyToPlay
+                    DispatchQueue.main.async { [weak layer] in
+                        guard isCurrent(), let layer else { return }
+                        controls.isReady = ready
+                        syncTracks(layer)
+                        controls.isPlaying = !paused
+                        controls.updateClock(currentTime)
+                    }
                 }
                 onStateChanged("rendererAppeared")
             }
@@ -993,7 +1142,6 @@ struct GreenfieldKSPlayerRenderer: View {
                 // has already connected. Only disconnect this surface's plan.
                 if !controls.isPictureInPictureActive,
                    controls.renderingPlanID == plan.id {
-#if DEBUG
                     if !reportedStartupTiming, let options = coordinator.playerLayer?.options {
                         let startup = options.videoStartupTiming.snapshot
                         let seekResult = options.initialSeekResult.map(String.init)
@@ -1009,7 +1157,6 @@ struct GreenfieldKSPlayerRenderer: View {
                             "evidence": "rendererRetiredBeforeAdvancingClock"
                         ].merging(startup.fields(prepare: options.prepareTime)) { _, new in new })
                     }
-#endif
                     controls.disconnect()
                     didConnectControls = false
                 }
@@ -1021,6 +1168,50 @@ struct GreenfieldKSPlayerRenderer: View {
                     if isCurrent() { onUnsupported() }
                 }
         }
+    }
+
+    private var steadyBufferTarget: TimeInterval {
+        PlaybackPlanningPolicy.steadyStateBufferSeconds(
+            routeKind: plan.primaryRoute.routeKind,
+            upstreamAddressKind: plan.intent.connectionContext.addressKind,
+            startupSeconds: PlaybackKSOptionsPolicy.bufferGate(plan, phase: .fromBeginning))
+    }
+
+    private func advanceSteadyBuffer(_ layer: KSPlayerLayer, currentTime: TimeInterval) {
+        let steady = steadyBufferTarget
+        let early = plan.isPublicWiFiJellyfinOriginal ? PlaybackResumeBufferRamp.earlyRefillGate
+            : PlaybackKSOptionsPolicy.bufferGate(plan, phase: .resume)
+        let recoveringSeek = controls.hasUserSeekInSession && plan.isWiFiJellyfinOriginal
+            && PlaybackKSOptionsPolicy.usesFastRecovery(plan)
+        guard (recoveringSeek || PlaybackKSOptionsPolicy.usesEarlyResumeRefill(plan)), early < steady else {
+            restoreSteadyBuffer(layer, target: steady, reason: "standard")
+            return
+        }
+        guard controls.isPlaying, !controls.isTransportBuffering, !controls.hasPendingSeek else { return }
+        let ahead = layer.player.playableTime - currentTime
+        let advanced = currentTime - controls.refillAnchor(initialPosition: plan.timeline.startTime)
+        if PlaybackResumeBufferRamp().canRestoreSteady(advanced: advanced, ahead: ahead, steadyTarget: steady) {
+            restoreSteadyBuffer(layer, target: steady, reason: "resumeRampComplete")
+        } else if earlyRefillGeneration != controls.seekGeneration {
+            earlyRefillGeneration = controls.seekGeneration
+            layer.options.preferredForwardBufferDuration = early
+            controls.event("resume_buffer_ramp", metrics: [
+                "earlyRefillSeconds": String(early), "steadyTargetSeconds": String(steady),
+                "bufferedAheadSeconds": String(ahead)
+            ])
+        }
+    }
+
+    private func restoreSteadyBuffer(_ layer: KSPlayerLayer, target: TimeInterval, reason: String) {
+        earlyRefillGeneration = nil
+        steadyStateBufferGeneration = controls.seekGeneration
+        guard target > layer.options.preferredForwardBufferDuration else { return }
+        layer.options.preferredForwardBufferDuration = target
+        layer.options.maxBufferDuration = max(layer.options.maxBufferDuration, target * 4)
+        controls.event("steady_state_buffer", metrics: [
+            "seconds": String(target), "reason": reason,
+            "upstreamAddressKind": plan.intent.connectionContext.addressKind.rawValue
+        ])
     }
 
     private func connectControls() {
@@ -1107,13 +1298,14 @@ struct GreenfieldKSPlayerRenderer: View {
         controls.readRuntimeTelemetry = { [weak coordinator, weak controls] in
             guard let layer = coordinator?.playerLayer,
                   let info = layer.player.dynamicInfo else { return [:] }
-            return [
+            let metrics = [
                 "enginePlaying": String(layer.player.isPlaying),
                 "enginePlaybackState": String(describing: layer.player.playbackState),
                 "layerPlaybackState": layer.state.description,
                 "controlsPlaying": String(controls?.isPlaying ?? false),
                 "bytesRead": String(info.bytesRead),
                 "displayFPS": String(format: "%.1f", info.displayFPS),
+                "audioVideoSyncDiff": String(info.audioVideoSyncDiff),
                 "droppedVideoFrames": String(info.droppedVideoFrameCount),
                 "droppedVideoPackets": String(info.droppedVideoPacketCount),
                 "videoBitrate": String(info.videoBitrate),
@@ -1122,10 +1314,12 @@ struct GreenfieldKSPlayerRenderer: View {
                 "bufferTargetSeconds": String(layer.options.preferredForwardBufferDuration),
                 "bufferLimitSeconds": String(layer.options.maxBufferDuration)
             ]
+            return metrics.merging((layer.options as? GreenfieldKSOptions)?.loadingMetrics ?? [:]) { current, _ in current }
         }
         controls.seekPlayback = { [weak coordinator, weak controls] seconds in
             guard let layer = coordinator?.playerLayer, let controls else { return }
             let native = layer.player, generation = controls.seekGeneration
+            (layer.options as? GreenfieldKSOptions)?.networkReadAhead.update(watermarks: nil, bytesPerSecond: nil)
             layer.options.onReplayVideoOutput = nil
             coordinator?.subtitleModel.beginSeek()
             for case let track as FFmpegAssetTrack in layer.player.tracks(mediaType: .subtitle) {
@@ -1133,12 +1327,19 @@ struct GreenfieldKSPlayerRenderer: View {
             }
             // A new position needs a fast first frame again. The larger
             // steady-state reserve is restored after its clock advances.
-            layer.options.preferredForwardBufferDuration = max(plan.startupPolicy.minimumPlayableBufferSeconds, 0.25)
-#if DEBUG
+            let phase: PlaybackKSOptionsPolicy.Phase = controls.seekRecoversAudioTrack ? .audioTrack : .seek
+            layer.options.preferredForwardBufferDuration = PlaybackKSOptionsPolicy.bufferGate(plan, phase: phase)
+            controls.event("seek_buffer_gate", metrics: [
+                "gateSeconds": String(layer.options.preferredForwardBufferDuration),
+                "kind": controls.seekRecoversAudioTrack ? "audioTrack" : "seek",
+                "playMethod": plan.primaryRoute.playMethod.rawValue,
+                "routeKind": plan.primaryRoute.routeKind.rawValue,
+                "seekGeneration": String(generation),
+                "probe": "reuseOpenDemuxer"
+            ])
             if let options = layer.options as? GreenfieldKSOptions {
                 options.beginSeekCapacity(generation: generation, target: seconds, now: ProcessInfo.processInfo.systemUptime)
             }
-#endif
             PlaybackSeekCommandExecutor.submit(target: seconds,
                 isCurrent: { [weak coordinator, weak controls, weak layer, weak native] in
                     guard let controls, let layer, let native else { return false }
@@ -1369,14 +1570,24 @@ struct GreenfieldKSPlayerRenderer: View {
     private static func makeOptions(plan: PlaybackPlan, controls: GreenfieldPlaybackControls,
                                     coordinator: KSVideoPlayer.Coordinator) -> KSOptions {
         let options = GreenfieldKSOptions()
-#if DEBUG
+        options.pacesPublicReadAhead = plan.isPublicWiFiJellyfinOriginal
+        if options.pacesPublicReadAhead {
+            if PlaybackKSOptionsPolicy.usesResumeBufferRamp(plan) {
+                options.networkReadAhead.update(watermarks: PlaybackResumeBufferRamp.startupWatermarks, bytesPerSecond: nil)
+            }
+            options.readAheadBytesPerSecond = options.networkReadAhead.bytesPerSecond
+        }
+        if plan.isWiFiJellyfinOriginal {
+            options.readAheadWatermarks = options.networkReadAhead.watermarks
+        }
+        options.containerHint = (plan.primaryRoute.containerHint ?? plan.primaryRoute.url.pathExtension)
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let observeCapacity = controls.seekCapacityObserver(for: plan.id) { [weak controls] fields in
             controls?.event("seek_capacity_sample", metrics: fields)
         }
         options.reportSeekCapacity = { generation, fields in
             Task { @MainActor in observeCapacity(generation, fields) }
         }
-#endif
         let observePlayback = controls.pictureInPicturePlaybackObserver(for: plan.id) { [weak controls] metrics in
             controls?.event("pip_system_playback_changed", metrics: metrics)
         }
@@ -1444,6 +1655,18 @@ struct GreenfieldKSPlayerRenderer: View {
             Task { @MainActor [weak controls] in
                 guard let controls, controls.planID == expectedPlanID else { return }
                 controls.event("video_decoder_selected", metrics: ["mode": mode])
+            }
+        }
+        options.videoHardwareDecodeStateObserved = { [weak controls] state in
+            Task { @MainActor [weak controls] in
+                guard let controls, controls.planID == expectedPlanID else { return }
+                controls.event("video_hardware_decode_state", metrics: [
+                    "hwDeviceActive": String(state.hwDeviceActive),
+                    "hwFramesActive": String(state.hwFramesActive),
+                    "framePixelFormat": String(state.framePixelFormat),
+                    "codecID": String(state.codecID),
+                    "evidence": "firstDecodedFrameAfterOpenOrFlush"
+                ])
             }
         }
         var recordedFirstSubmission = false

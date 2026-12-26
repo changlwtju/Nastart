@@ -85,7 +85,7 @@ struct NetworkMediaServicesSection: View {
     var body: some View {
         NetworkContentSection(title: "媒体服务") {
             #if os(tvOS)
-            HStack(alignment: .top, spacing: 24) {
+            VStack(alignment: .leading, spacing: 16) {
                 productRows(music: false).focusSection()
                 productRows(music: true).focusSection()
             }

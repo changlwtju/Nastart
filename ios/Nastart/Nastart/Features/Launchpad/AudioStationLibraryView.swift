@@ -1980,7 +1980,7 @@ struct AudioStationLibraryView: View {
                                 }
                             }
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle(AppTheme.accentText)
                         }
                     } else {
                         AudioHomeSearchRow(
@@ -2046,7 +2046,10 @@ struct AudioStationLibraryView: View {
                     Section("音频直通与转码") {
                         Picker("音频传输策略", selection: $store.passthrough.deliveryMode) {
                             ForEach(AudioStationDeliveryMode.allCases, id: \.self) { mode in
-                                Text(mode.title).tag(mode)
+                                Label(
+                                    mode.title,
+                                    systemImage: mode == .directPassthrough ? "hifispeaker" : (mode == .transcodeMP3 ? "waveform.badge.minus" : "waveform")
+                                ).tag(mode)
                             }
                         }
                         .accessibilityIdentifier("audiostation.passthrough.picker")
@@ -2235,7 +2238,7 @@ struct AudioStationLibraryView: View {
 
             HStack(spacing: 8) {
                 Image(systemName: store.effectiveDeliveryMode == .directPassthrough ? "hifispeaker.fill" : "waveform")
-                    .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? .green : AppTheme.accent)
+                    .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? MediaReadableInk.direct : AppTheme.accent)
                 Text(store.effectiveDeliveryMode.subtitle)
                     .font(.caption)
                     .foregroundStyle(DeviceInformationStyle.note)
@@ -2371,7 +2374,7 @@ struct AudioStationLibraryView: View {
                     }
                 } label: {
                     Label("播放全部 · \(store.effectiveDeliveryMode.badgeText)", systemImage: "play.fill")
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.accentText)
                 }
             }
             ForEach(list) { song in
@@ -2465,7 +2468,7 @@ struct AudioStationLibraryView: View {
                     VStack(alignment: .trailing, spacing: 3) {
                         Text(song.qualityBadge)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? .green : AppTheme.accent)
+                            .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? MediaReadableInk.direct : AppTheme.accentText)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.secondary.opacity(0.14), in: Capsule())
@@ -2779,7 +2782,7 @@ private struct AudioStationTrackCollectionView: View {
                                     Spacer()
                                     Text(song.qualityBadge)
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? .green : AppTheme.accent)
+                                        .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? MediaReadableInk.direct : AppTheme.accentText)
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -2865,7 +2868,7 @@ private struct AudioStationTrackCollectionView: View {
         } label: {
             Label("播放全部（\(songs.count) 首） · \(store.effectiveDeliveryMode.badgeText)", systemImage: "play.fill")
         }
-        .foregroundStyle(AppTheme.accent)
+        .foregroundStyle(AppTheme.accentText)
         .accessibilityIdentifier("audiostation.collection.play_all")
     }
 
@@ -3241,7 +3244,7 @@ private struct AudioStationCategoryBrowserView: View {
                     if let first = list.first { launchFromCatalog(first, list, true) }
                 } label: {
                     Label("播放全部 · \(store.effectiveDeliveryMode.badgeText)", systemImage: "play.fill")
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.accentText)
                 }
             }
             ForEach(list) { song in
@@ -3275,7 +3278,7 @@ private struct AudioStationCategoryBrowserView: View {
                     Spacer()
                     Text(song.qualityBadge)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? .green : AppTheme.accent)
+                        .foregroundStyle(store.effectiveDeliveryMode == .directPassthrough ? MediaReadableInk.direct : AppTheme.accentText)
                 }
                 .contentShape(Rectangle())
             }
@@ -3483,7 +3486,7 @@ private struct AudioStationPlaylistPickerSheet: View {
                                 } else {
                                     Text("创建并加入")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.accent)
+                                        .foregroundStyle(AppTheme.accentText)
                                 }
                             }
                             .disabled(isCreating || writingPlaylistID != nil
@@ -3624,7 +3627,7 @@ private struct AudioStationFavoritesCollectionView: View {
                             onLaunchPlayback(first, songs, true)
                         } label: {
                             Label("全部播放（\(songs.count) 首） · \(store.effectiveDeliveryMode.badgeText)", systemImage: "play.fill")
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.accentText)
                         }
                         .accessibilityIdentifier("audiostation.favorites.play_all")
                     }
@@ -3721,7 +3724,7 @@ private struct AudioStationRecentCollectionView: View {
                             onLaunchPlayback(first, songs)
                         } label: {
                             Label("全部从头播放（\(songs.count) 首）", systemImage: "play.fill")
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(AppTheme.accentText)
                         }
                         .accessibilityIdentifier("audiostation.recent.play_all")
                     }

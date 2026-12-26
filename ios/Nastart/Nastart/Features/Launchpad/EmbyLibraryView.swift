@@ -444,8 +444,9 @@ private struct EmbyDetailView: View {
     @State private var previewSource: MediaLivePreviewSource?
     @State private var logoImage: UIImage?
     @State private var ambientPalette: MediaAmbientPalette = .fallback
-    @AppStorage(AppearancePreferenceKeys.livePosterPreview) private var livePosterPreview = true
-    @AppStorage(AppearancePreferenceKeys.liveClipPreviewOnWiFi) private var liveClipPreviewOnWiFi = true
+    @ObservedObject private var mediaAppearance = MediaAppearancePreferences.shared
+    private var livePosterPreview: Bool { mediaAppearance.livePosterPreview }
+    private var liveClipPreviewOnWiFi: Bool { mediaAppearance.liveClipPreviewOnWiFi }
     @ObservedObject private var networkPolicy = MediaLiveNetworkPolicy.shared
     @State private var player: GreenfieldPlaybackLaunchRequest?
     @State private var errorKey: String?

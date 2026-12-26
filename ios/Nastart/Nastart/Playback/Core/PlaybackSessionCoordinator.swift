@@ -192,16 +192,18 @@ actor PlaybackSessionCoordinator {
                     length: plan.preloadPolicy.seekTargetBytes
                 )
                 let ioContext = ioContextFactory(plan.primaryRoute)
-                try await preloadCoordinator.schedule(
-                    PlaybackPreloadRequest(
-                        planID: plan.id,
-                        routeID: plan.primaryRoute.id,
-                        range: range,
-                        budgetBytes: plan.preloadPolicy.seekTargetBytes,
-                        reason: .seekTarget
-                    ),
-                    ioContext: ioContext
-                )
+                if ioContext.supportsMaterializedPreload {
+                    try await preloadCoordinator.schedule(
+                        PlaybackPreloadRequest(
+                            planID: plan.id,
+                            routeID: plan.primaryRoute.id,
+                            range: range,
+                            budgetBytes: plan.preloadPolicy.seekTargetBytes,
+                            reason: .seekTarget
+                        ),
+                        ioContext: ioContext
+                    )
+                }
             }
         }
         try await engine?.seek(to: safeSeconds, mode: mode)
@@ -429,7 +431,7 @@ actor PlaybackSessionCoordinator {
         }
         guard plan.startupPolicy.blocksFirstFrameUntilStartupPreload else {
             await diagnostics.record(
-                .preloadCancelled,
+                .preloadSkipped,
                 plan: plan,
                 route: plan.primaryRoute,
                 metrics: [
@@ -437,6 +439,11 @@ actor PlaybackSessionCoordinator {
                     PlaybackMetricKeys.preloadedBytes: "0"
                 ]
             )
+            return 0
+        }
+        guard ioContext.supportsMaterializedPreload else {
+            await diagnostics.record(.preloadSkipped, plan: plan, route: plan.primaryRoute,
+                metrics: ["reason": "readerDoesNotPreload", PlaybackMetricKeys.preloadedBytes: "0"])
             return 0
         }
         let startupBudget = min(
@@ -454,18 +461,26 @@ actor PlaybackSessionCoordinator {
             route: plan.primaryRoute,
             metrics: ["requestedBytes": metricString(requestedLength)]
         )
-        let completedBytes = try await preloadCoordinator.schedule(
-            PlaybackPreloadRequest(
-                planID: plan.id,
-                routeID: plan.primaryRoute.id,
-                range: range,
-                budgetBytes: requestedLength,
-                reason: .startup
-            ),
-            ioContext: ioContext
-        )
+        let completedBytes: Int64
+        do {
+            completedBytes = try await preloadCoordinator.schedule(
+                PlaybackPreloadRequest(
+                    planID: plan.id,
+                    routeID: plan.primaryRoute.id,
+                    range: range,
+                    budgetBytes: requestedLength,
+                    reason: .startup
+                ),
+                ioContext: ioContext
+            )
+        } catch {
+            let cancelled = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+            await diagnostics.record(cancelled ? .preloadCancelled : .preloadFailed, plan: plan, route: plan.primaryRoute,
+                metrics: ["reason": cancelled ? "taskCancelled" : "readFailed", "requestedBytes": metricString(requestedLength)])
+            throw error
+        }
         guard completedBytes > 0 else {
-            await diagnostics.record(.preloadCancelled, plan: plan, route: plan.primaryRoute,
+            await diagnostics.record(.preloadSkipped, plan: plan, route: plan.primaryRoute,
                 metrics: ["reason": "bytesNotMaterialized", "requestedBytes": metricString(requestedLength),
                           PlaybackMetricKeys.preloadedBytes: "0"])
             return 0

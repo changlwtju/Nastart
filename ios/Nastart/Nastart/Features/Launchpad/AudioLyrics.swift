@@ -40,13 +40,26 @@ enum AudioLyricsParser {
             .enumerated().map { AudioLyricLine(id: $0.offset, seconds: nil, text: $0.element) }
     }
 
+    private static let lrcTimestampPattern: NSRegularExpression = {
+        // Constant pattern verified by AudioLyricsTests.
+        try! NSRegularExpression(pattern: #"\[(\d+):(\d{2}(?:\.\d+)?)\]"#)
+    }()
+    private static let lrcOffsetPattern: NSRegularExpression = {
+        // Constant pattern verified by AudioLyricsTests.
+        try! NSRegularExpression(pattern: #"(?i)\[offset:([+-]?\d+)\]"#)
+    }()
+    private static let lrcTagPattern: NSRegularExpression = {
+        // Constant pattern verified by AudioLyricsTests.
+        try! NSRegularExpression(pattern: #"(?i)^\[(?:ar|al|ti|au|by|offset|length|re|ve|id|tool):[^\]]*\]$"#)
+    }()
+
     private static func parseLRC(_ text: String) -> [AudioLyricLine] {
-        let pattern = try! NSRegularExpression(pattern: #"\[(\d+):(\d{2}(?:\.\d+)?)\]"#)
-        let offsetPattern = try! NSRegularExpression(pattern: #"(?i)\[offset:([+-]?\d+)\]"#)
+        let pattern = lrcTimestampPattern
+        let offsetPattern = lrcOffsetPattern
+        let tagPattern = lrcTagPattern
         let ns = text as NSString
         let offsetMatch = offsetPattern.firstMatch(in: text, range: NSRange(location: 0, length: ns.length))
         let offset = offsetMatch.flatMap { Double(ns.substring(with: $0.range(at: 1))) }.map { $0 / 1000 } ?? 0
-        let tagPattern = try! NSRegularExpression(pattern: #"(?i)^\[(?:ar|al|ti|au|by|offset|length|re|ve|id|tool):[^\]]*\]$"#)
         var lines: [(Double, String)] = []
         for raw in text.components(separatedBy: .newlines) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)

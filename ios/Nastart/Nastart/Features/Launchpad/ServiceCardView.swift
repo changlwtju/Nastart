@@ -60,26 +60,19 @@ struct ServiceCardView: View {
 
 struct ServiceIconView: View {
     let service: LaunchpadService
-    var size: CGFloat = AppTheme.iconBadgeSize
+    var size: CGFloat = AppTheme.rowIconSize
 
     private var iconColor: Color { AppTheme.accent }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Image(systemName: service.symbolName)
-                .font(.system(size: size * 0.44, weight: .medium))
-                .foregroundStyle(iconColor)
-                .frame(width: size, height: size)
-                .background(iconColor.opacity(0.11))
-                .clipShape(RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: AppTheme.iconBadgeCornerRadius, style: .continuous)
-                        .stroke(AppTheme.hairline, lineWidth: 1)
-                }
-
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image(systemName: service.symbolName)
+            .font(.system(size: size * 0.44, weight: .medium))
+            .foregroundStyle(iconColor)
+            .frame(width: size, height: size)
+            .background(iconColor.opacity(0.11))
+            .clipShape(RoundedRectangle(cornerRadius: AppTheme.rowIconCornerRadius, style: .continuous))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
@@ -191,7 +184,7 @@ extension LaunchpadService {
     }
 
     var isJellyfin: Bool {
-        guard !isEmby else { return false }
+        guard !isDeveloperConsole, !isEmby else { return false }
         let fingerprint = [
             name,
             subtitle,

@@ -255,7 +255,7 @@ private struct TVExitProbeRoot: View {
     static var requestedMode: String? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--tv-exit-probe"), args.indices.contains(index + 1),
-              ["button", "slider", "player-av", "player-ks", "player-ks-nested", "button-nested", "player-ks-edge", "player-ks-edge-nested", "player-ks-delayed", "player-ks-delayed-nested", "player-ks-local", "player-ks-local-edge", "player-ks-local-edge-nested", "player-ks-local-lazy", "player-ks-local-lazy-edge", "player-ks-local-lazy-edge-nested", "player-ks-local-lazy-async-edge", "player-ks-local-lazy-async-edge-nested", "player-native-av", "player-native-tracks", "player-transport", "navigation", "detail-focus"].contains(args[index + 1]) else { return nil }
+              ["button", "slider", "player-av", "player-ks", "player-ks-nested", "button-nested", "player-ks-edge", "player-ks-edge-nested", "player-ks-delayed", "player-ks-delayed-nested", "player-ks-local", "player-ks-local-edge", "player-ks-local-edge-nested", "player-ks-local-lazy", "player-ks-local-lazy-edge", "player-ks-local-lazy-edge-nested", "player-ks-local-lazy-async-edge", "player-ks-local-lazy-async-edge-nested", "player-native-av", "player-native-tracks", "player-transport", "navigation", "detail-focus", "detail-playback-local", "detail-playback-transcode"].contains(args[index + 1]) else { return nil }
         return args[index + 1]
     }
     let mode: String
@@ -267,10 +267,19 @@ private struct TVExitProbeRoot: View {
     var body: some View {
         if mode.hasSuffix("-nested") {
             TVNestedExitProbeRoot(mode: String(mode.dropLast("-nested".count)))
-        } else if mode == "detail-focus" {
+        } else if mode == "detail-focus" || mode.hasPrefix("detail-playback-") {
             NavigationStack {
-                TVDetailView(client: TVDetailFocusFixture.client, initialItem: TVDetailFocusFixture.item)
-                    .onPreferenceChange(TVDetailFocusFrames.self) { detailEvents.frames = $0 }
+                if mode.hasPrefix("detail-playback-") {
+                    NavigationLink("打开影片详情") {
+                        TVDetailView(client: TVDetailFocusFixture.client, initialItem: TVDetailFocusFixture.item,
+                                     offlinePlaybackSource: mode == "detail-playback-transcode"
+                                        ? TVDetailFocusFixture.transcodePlaybackSource
+                                        : TVDetailFocusFixture.localPlaybackSource)
+                    }.accessibilityIdentifier("tv.exit.probe.openDetail")
+                } else {
+                    TVDetailView(client: TVDetailFocusFixture.client, initialItem: TVDetailFocusFixture.item)
+                        .onPreferenceChange(TVDetailFocusFrames.self) { detailEvents.frames = $0 }
+                }
             }
                 .overlay(alignment: .topLeading) {
                     Text(detailEvents.trace).font(.system(size: 1)).allowsHitTesting(false)
@@ -378,6 +387,39 @@ private enum TVDetailFocusFixture {
         "People": (0..<12).map { ["Id": "cast-\($0)", "Name": "演员 \($0)", "Role": "角色 \($0)", "Type": "Actor"] }
     ]
     static let item = try! JSONDecoder().decode(TVMediaItem.self, from: JSONSerialization.data(withJSONObject: payload))
+    @MainActor static var localPlaybackSource: TVPlaybackSourceAdapter {
+        TVPlaybackSourceAdapter(title: item.Name, load: {
+            let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                     appropriateFor: nil, create: true)
+            return .init(url: cache.appendingPathComponent("tv-network-exit-owned-fixture.mp4"),
+                origin: nil, kind: .webDAVFile, identity: "offline-playback", duration: 30)
+        })
+    }
+
+    @MainActor static var transcodePlaybackSource: TVPlaybackSourceAdapter {
+        let environment = ProcessInfo.processInfo.environment
+        let address = environment["NASTART_TV_HLS_EVIDENCE_FIXTURE"].flatMap(URL.init(string:))
+        let trackless = environment["NASTART_TV_HLS_TRACKLESS"] == "1"
+        let itemKey = "offline-hls-" + (environment["NASTART_TV_HLS_ITEM"] ?? "sample")
+        func resource(position: Double, selected: Int? = nil) throws -> TVPlaybackSourceAdapter.Resource {
+            guard let url = address, url.host == "127.0.0.1", url.pathExtension == "m3u8" else {
+                throw TVClientError.noPlayableSource
+            }
+            let data = Data(#"[{"Index":16,"Type":"Subtitle","DisplayTitle":"测试字幕"}]"#.utf8)
+            let tracks = trackless ? [] : try JSONDecoder().decode([TVSourceTrack].self, from: data)
+            let saved = LocalPlaybackResumeStore.shared.entry(for: itemKey)?.tvSubtitleSelection
+            return .init(url: url, origin: url, kind: .jellyfin, identity: itemKey,
+                start: position, duration: 20, resumeKey: itemKey,
+                serverRoute: .init(url: url, sourceID: "offline-hls", playSessionID: nil,
+                    playMethod: "Transcode", tracks: tracks, subtitleIndex: trackless ? -1 : selected ?? saved ?? 16),
+                savedSubtitleChoice: saved, weakLinkRendition: true)
+        }
+        return TVPlaybackSourceAdapter(title: item.Name, load: { try resource(position: 0) },
+            weakLinkTranscode: { position, selection in
+                try resource(position: position, selected: selection?.subtitleIndex)
+            })
+    }
+
     static let client: TVJellyfinClient = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [TVDetailFocusProtocol.self]

@@ -6,6 +6,7 @@ import CoreVideo
 import Network
 import Darwin
 import Combine
+import os
 import JellyfinAPI
 import NetworkMedia
 #if canImport(KSPlayer)
@@ -18,6 +19,74 @@ import UIKit
 @testable import Nastart
 
 final class JellyfinResumeAndRecoveryTests: XCTestCase {
+    func testPublicWiFiEmptySupplyNeedsEvidenceAndRequestsOncePerRoute() {
+        var policy = PlaybackEmptySupplyRecovery()
+        func sample(_ seconds: Double, _ bytes: Int64?, ahead: Double = 0, generation: Int = 0) -> Bool {
+            policy.sample(now: seconds, eligible: true, position: 7_517, ahead: ahead,
+                          bodyBytes: bytes, seekGeneration: generation)
+        }
+        XCTAssertFalse(sample(0, nil))
+        XCTAssertFalse(sample(1, 3_800_000))
+        XCTAssertFalse(sample(2, 3_800_000))
+        XCTAssertFalse(sample(3, 3_800_100))
+        XCTAssertFalse(sample(4, 3_800_100))
+        XCTAssertFalse(sample(5, 3_800_100))
+        XCTAssertFalse(sample(6, 3_800_100))
+        XCTAssertTrue(sample(7, 3_800_100))
+        XCTAssertFalse(sample(8, 3_800_100))
+        XCTAssertFalse(sample(9, 3_800_100, generation: 1))
+        XCTAssertFalse(sample(10, 3_800_100, ahead: 2, generation: 1))
+    }
+
+    func testWeakRouteHoldBlocksUpgradeAndReopenAfterCommit() {
+        var hold = PlaybackWeakRouteHold()
+        XCTAssertTrue(hold.allowsUpgradeOrReconnect(now: 9))
+        hold.begin(now: 10)
+        XCTAssertFalse(hold.allowsDownshift(now: 54.9))
+        XCTAssertFalse(hold.allowsUpgradeOrReconnect(now: 54.9))
+        XCTAssertTrue(hold.allowsUpgradeOrReconnect(now: 55))
+        hold.commit()
+        XCTAssertTrue(hold.allowsDownshift(now: 60))
+        XCTAssertFalse(hold.allowsUpgradeOrReconnect(now: 120))
+        hold = PlaybackWeakRouteHold()
+        XCTAssertTrue(hold.allowsUpgradeOrReconnect(now: 120))
+        XCTAssertTrue(hold.beginReopen(now: 120))
+        XCTAssertFalse(hold.allowsDownshift(now: 130))
+        XCTAssertFalse(hold.beginReopen(now: 150))
+        XCTAssertTrue(hold.beginReopen(now: 165))
+    }
+
+    func testColdResumeUsesQualifiedBodyWithMetadataDemandAndResetsOnSeek() {
+        var policy = PlaybackEmptySupplyRecovery()
+        func sample(_ time: Int, generation: Int = 0, capacity: Int = 30_000_000, ahead: Double? = nil) -> Bool {
+            policy.sample(now: Double(time), eligible: true, position: 36, ahead: ahead,
+                          bodyBytes: 3_750_000 * Int64(time + 1), seekGeneration: generation,
+                          demandBitrate: 66_000_000, startup: true, qualifiedBodyBitrate: capacity)
+        }
+        XCTAssertFalse(sample(0, capacity: 70_000_000))
+        XCTAssertFalse(sample(1, capacity: 70_000_000))
+        XCTAssertFalse(sample(2))
+        XCTAssertFalse(sample(3, generation: 1))
+        XCTAssertFalse(sample(4, generation: 1, ahead: 0.8))
+        XCTAssertFalse(sample(5, generation: 1))
+        XCTAssertFalse(sample(6, generation: 1))
+        XCTAssertTrue(sample(7, generation: 1))
+        XCTAssertEqual(policy.trigger, .bodyBelowDemand)
+        XCTAssertEqual(policy.constrainedSeconds, 3)
+        XCTAssertFalse(sample(8, generation: 1))
+        XCTAssertEqual(PlaybackRouteDecisionPolicy.conservativeWiFiRendition(target: 20_000_000, capacity: nil), 8_000_000)
+        XCTAssertLessThanOrEqual(
+            PlaybackRouteDecisionPolicy.conservativeWiFiRendition(target: 20_000_000, capacity: 17_000_000),
+            7_650_000)
+    }
+
+    func testReadAheadPacingPreservesLowWaterAndSeparatesRefillFromPrefetch() {
+        XCTAssertNil(PlaybackNetworkReserve.readAheadRate(demand: nil, ahead: 50))
+        XCTAssertNil(PlaybackNetworkReserve.readAheadRate(demand: 40_000_000, ahead: 3.9))
+        XCTAssertEqual(PlaybackNetworkReserve.readAheadRate(demand: 40_000_000, ahead: 4), 10_000_000)
+        XCTAssertEqual(PlaybackNetworkReserve.readAheadRate(demand: 40_000_000, ahead: 10), 6_750_000)
+    }
+
     func testServerTicksOwnResumeAndExplicitRestartWinsOverPercentage() {
         XCTAssertEqual(JellyfinResumePosition.serverTicks(position: 60, duration: 100, playedFraction: 0.9), 60)
         XCTAssertEqual(JellyfinResumePosition.serverTicks(position: 0, duration: 100, playedFraction: 0.9), 0)
@@ -64,6 +133,51 @@ final class JellyfinResumeAndRecoveryTests: XCTestCase {
 }
 
 final class PlaybackNextCoreTests: XCTestCase {
+    @MainActor
+    func testKSOptionsPolicyKeepsNoBufferOffAndSixteenSecondFloorForCellularVOD() throws {
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:9/movie.mkv"))
+        let intent = PlaybackIntent(
+            sourceKind: .jellyfin, itemIdentity: PlaybackItemIdentity(sourceKind: .jellyfin),
+            displayTitle: "Cellular VOD", directURL: url,
+            networkContext: PlaybackNetworkContext(networkClass: .cellular, isExpensive: true, isConstrained: true))
+        let plan = PlaybackPlan(intent: intent, timeline: PlaybackTimeline(duration: 600),
+            primaryRoute: PlaybackRoute(routeKind: .localRangeProxy, playMethod: .directPlay, url: url),
+            startupPolicy: PlaybackStartupPolicy(minimumPlayableBufferSeconds: 1))
+        let options = KSOptions()
+        PlaybackKSOptionsPolicy.apply(plan, to: options)
+        XCTAssertFalse(options.nobuffer)
+        XCTAssertGreaterThanOrEqual(options.maxBufferDuration, 16)
+        // The fast-start threshold is unchanged.
+        XCTAssertEqual(options.preferredForwardBufferDuration, 1, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testJellyfinResumeUsesBoundedProbeWithoutChangingFromHeadOrDisc() throws {
+        let url = try XCTUnwrap(URL(string: "https://media.example.test/movie.mkv"))
+        func options(at seconds: Double, content: PlaybackContentKind = .video) -> KSOptions {
+            let intent = PlaybackIntent(sourceKind: .jellyfin, contentKind: content,
+                itemIdentity: PlaybackItemIdentity(sourceKind: .jellyfin), displayTitle: "Fixture", directURL: url)
+            let plan = PlaybackPlan(intent: intent, timeline: PlaybackTimeline(startTime: seconds, duration: 600),
+                primaryRoute: PlaybackRoute(routeKind: .localRangeProxy, playMethod: .directPlay, url: url),
+                startupPolicy: PlaybackStartupPolicy(minimumPlayableBufferSeconds: 1))
+            XCTAssertEqual(PlaybackKSOptionsPolicy.bufferGate(plan, phase: .seek), content == .discImage ? 1 : 0.5)
+            XCTAssertEqual(PlaybackKSOptionsPolicy.bufferGate(plan, phase: .audioTrack), content == .discImage ? 1 : 0.65)
+            XCTAssertEqual(PlaybackKSOptionsPolicy.bufferGate(plan, phase: .fromBeginning), 1)
+            let options = KSOptions()
+            PlaybackKSOptionsPolicy.apply(plan, to: options)
+            return options
+        }
+        let start = options(at: 0)
+        let resume = options(at: 120)
+        XCTAssertEqual(start.probesize, 5 * 1024 * 1024)
+        XCTAssertEqual(resume.probesize, 2 * 1024 * 1024)
+        XCTAssertEqual(resume.preferredForwardBufferDuration, 0.5)
+        XCTAssertEqual(resume.startPlayTime, 120)
+        XCTAssertTrue(resume.isAccurateSeek)
+        XCTAssertFalse(resume.nobuffer)
+        XCTAssertEqual(options(at: 120, content: .discImage).probesize, start.probesize)
+    }
+
     @MainActor
     func testCreditsMarkersAreEpisodeSpecificAndAutoSkipPersistsOffByDefault() throws {
         let suite = "test.credits." + UUID().uuidString
@@ -542,6 +656,141 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertFalse(floors.boundsBothSides)
         XCTAssertEqual(floors.renditionLowerBound, 22_800_000)
         XCTAssertEqual(floors.probe, 7_774_017)
+    }
+
+    func testCellularExplorationIsStableAcrossMissingLowAndExpiredEvidence() {
+        typealias Capacity = PlaybackRouteCapacityPolicy
+        let lowProbe = Capacity.Probe(bitrate: 2_000_000, age: 1, boundsBothSides: false)
+        let cases = [Capacity.Assessment.empty,
+            Capacity.assess(sustained: [], rendition: [], probe: lowProbe),
+            Capacity.assess(sustained: [.init(bitrate: 4_000_000, age: 601)], rendition: [], probe: nil),
+            Capacity.assess(sustained: [], rendition: [.init(bitrate: 12_000_000, age: 1)], probe: lowProbe)]
+        for assessment in cases {
+            XCTAssertEqual(PlaybackRouteDecisionPolicy.originalVerdict(sourceBitrate: 75_220_000,
+                assessment: assessment, exploresCellular: true), .explore)
+        }
+        let actualWeakRoute = Capacity.assess(sustained: [.init(bitrate: 9_000_000, age: 599)],
+            rendition: [], probe: nil)
+        XCTAssertEqual(PlaybackRouteDecisionPolicy.originalVerdict(sourceBitrate: 75_220_000,
+            assessment: actualWeakRoute, exploresCellular: true), .measuredInsufficient)
+        XCTAssertEqual(PlaybackOriginalExploration.result(elapsed: 9, bytes: 0, advanced: 0,
+            started: false, buffering: true), .timeLimit)
+        XCTAssertEqual(PlaybackOriginalExploration.result(elapsed: 5, bytes: 64 * 1_024 * 1_024, advanced: 1,
+            started: true, buffering: true), .byteLimit)
+        XCTAssertEqual(PlaybackOriginalExploration.result(elapsed: 5, bytes: 0, advanced: 2,
+            started: true, buffering: false), .advancing)
+        let store = PlaybackRecentThroughputStore()
+        store.bindRoute(traceID: "trial", routeKey: "fixture", awaitingOriginalValidation: true)
+        store.recordQualifiedBodyWindow(traceID: "trial", bitrate: 3_000_000, now: 1)
+        XCTAssertTrue(store.routeEvidence(routeKey: "fixture", now: 1).sustained.isEmpty)
+        store.validateOriginalRoute(traceID: "trial")
+        store.recordQualifiedBodyWindow(traceID: "trial", bitrate: 108_000_000, now: 2)
+        XCTAssertEqual(store.routeEvidence(routeKey: "fixture", now: 2).sustained.map(\.bitrate), [108_000_000])
+    }
+
+    func testRecoveredStartupSpeculationRearmsOnlyOneSteadyAttempt() {
+        var budget = PlaybackSpeculativeDownshiftBudget()
+        XCTAssertTrue(budget.begin(phase: .startup, now: 0))
+        XCTAssertFalse(budget.begin(phase: .steady, now: 4))
+        budget.supplyRecovered(now: 6)
+        XCTAssertFalse(budget.begin(phase: .startup, now: 35))
+        XCTAssertFalse(budget.begin(phase: .steady, now: 25.9))
+        XCTAssertTrue(budget.begin(phase: .steady, now: 120))
+        budget.supplyRecovered(now: 125)
+        XCTAssertFalse(budget.begin(phase: .steady, now: 200))
+    }
+
+    func testShadowProbeClassifiesUnusableResponsesAndPreservesMeasuredOrigin() throws {
+        let route = try XCTUnwrap(URL(string: "https://media.example.test"))
+        let size = PlaybackShadowCapacityPolicy.probeBytes
+        func measure(status: Int = 200, bytes: Int? = nil,
+                     fetch: URLSessionTaskMetrics.ResourceFetchType? = .networkLoad,
+                     originMatches: Bool = true, elapsed: Double = 0.5) -> PlaybackShadowCapacityResult {
+            .response(status: status, bytes: bytes ?? size, fetch: fetch, originMatches: originMatches,
+                elapsed: elapsed, origin: route)
+        }
+        XCTAssertEqual(measure(status: 401).reason, .authenticationRejected)
+        XCTAssertEqual(measure(status: 407).reason, .authenticationRejected)
+        XCTAssertEqual(measure(status: 206).reason, .status)
+        XCTAssertEqual(measure(bytes: size - 1).reason, .shortBody)
+        XCTAssertEqual(measure(fetch: nil).reason, .missingMetrics)
+        XCTAssertEqual(measure(fetch: .localCache).reason, .nonNetworkResponse)
+        XCTAssertEqual(measure(originMatches: false).reason, .responseOriginMismatch)
+        XCTAssertEqual(measure(elapsed: 5.1).reason, .invalidTiming)
+        XCTAssertEqual(measure().origin, route)
+        XCTAssertEqual(measure().bitrate, 134_217_728)
+    }
+
+    func testSpeculativePreparationPrecedesConfirmedDownshiftWithDepletingWiFiReserve() {
+        var policy = PlaybackSpeculativeDownshiftPolicy()
+        func sample(_ time: Double, _ ahead: Double, buffering: Bool = false,
+                    fresh: Bool = true, eligible: Bool = true) -> Bool {
+            policy.sample(now: time, eligible: eligible, ahead: ahead, buffering: buffering,
+                demand: 76_000_000, capacity: 42_000_000, evidenceUptime: time - (fresh ? 1 : 6))
+        }
+        XCTAssertFalse(sample(20, 6.5))
+        XCTAssertFalse(sample(21, 4.9))
+        XCTAssertTrue(sample(22, 4.1)) // prepare before the 2.96 s decision sample
+        XCTAssertTrue(sample(23, 2.96))
+        XCTAssertTrue(sample(24, 3.4, fresh: false)) // short recovery between transfers
+        XCTAssertFalse(sample(25, 3.1, eligible: false)) // seek or ownership change
+        XCTAssertFalse(sample(26, 4.2, fresh: false))
+        XCTAssertFalse(sample(27, 3.2, fresh: false))
+        XCTAssertTrue(sample(28, 2.6, buffering: true, fresh: false))
+        XCTAssertFalse(sample(29, 7)) // reserve recovered
+        XCTAssertFalse(sample(30, 5))
+    }
+
+    func testShadowProbeToleratesRenditionReserveSawtoothButRequiresAdvance() {
+        var policy = PlaybackShadowCapacityPolicy()
+        for now in 0...31 {
+            let reserve = now.isMultiple(of: 2) ? 3.7 : 5.3
+            let healthy = PlaybackShadowCapacityPolicy.hasReserve(reserve, bufferTarget: 5, advancing: true)
+            XCTAssertEqual(policy.shouldProbe(now: Double(now), healthy: healthy, currentCeiling: 10_000_000,
+                networkCap: 20_000_000, renditionCapacity: 12_000_000, canStart: reserve >= 5), now == 31)
+        }
+        let bytes = PlaybackShadowCapacityPolicy.probeBytes
+        XCTAssertNil(PlaybackShadowCapacityPolicy.capacityBitrate(bytes: bytes - 1, elapsed: 0.5))
+        XCTAssertNil(PlaybackShadowCapacityPolicy.capacityBitrate(bytes: bytes, elapsed: 5.1))
+        XCTAssertEqual(PlaybackShadowCapacityPolicy.capacityBitrate(bytes: bytes, elapsed: 0.5), 134_217_728)
+        XCTAssertEqual(PlaybackShadowCapacityPolicy.capacityBitrate(bytes: bytes, elapsed: 0.1),
+                       PlaybackShadowCapacityPolicy.capacityBitrate(bytes: bytes, elapsed: 0.15))
+        XCTAssertFalse(PlaybackShadowCapacityPolicy.hasReserve(52, bufferTarget: 5, advancing: false))
+        XCTAssertFalse(PlaybackShadowCapacityPolicy.hasReserve(2, bufferTarget: 5, advancing: true))
+        XCTAssertFalse(PlaybackShadowCapacityPolicy.supportsOriginal(capacity: 102_599_999, source: 76_000_000))
+        XCTAssertTrue(PlaybackShadowCapacityPolicy.supportsOriginal(capacity: 102_600_001, source: 76_000_000))
+    }
+
+    func testWeakLinkHandoffRequiresEightTenthsOfContiguousReserve() {
+        for (end, expected) in [(9.1, false), (10.67, false), (10.81, true)] {
+            XCTAssertEqual(PlaybackHandoffReadinessPolicy.isReady(candidate: 10, live: 10.04, frame: 9.99,
+                ranges: [(start: 9, end: end), (start: 12, end: 20)],
+                recoveringEmptyOriginal: true, minimumReserve: 0.8), expected)
+        }
+    }
+
+    func testTranscodeShadowHeadroomAndSegmentSupplyAreIndependent() {
+        var shadow = PlaybackShadowCapacityPolicy()
+        for now in [0.0, 11] {
+            XCTAssertFalse(shadow.shouldProbe(now: now, healthy: true, currentCeiling: 12_000_000,
+                networkCap: 16_000_000, renditionCapacity: 15_000_000))
+        }
+        for (now, expected) in [(12.0, true), (30, false), (57, true), (102, true), (147, false)] {
+            XCTAssertEqual(shadow.shouldProbe(now: now, healthy: true, currentCeiling: 12_000_000,
+                networkCap: 16_000_000, renditionCapacity: 15_000_000), expected)
+        }
+        XCTAssertFalse(PlaybackShadowCapacityPolicy.supportsOriginal(capacity: 16_000_000, source: 75_220_000))
+        XCTAssertTrue(PlaybackShadowCapacityPolicy.supportsOriginal(capacity: 110_000_000, source: 75_220_000))
+        XCTAssertEqual(PlaybackTranscodeSupplyPolicy.reserveRendition(12_000_000), 10_000_000)
+        XCTAssertEqual(PlaybackTranscodeSupplyPolicy.reserveRendition(250_000), 250_000)
+        var supply = PlaybackHLSSupplyObservation()
+        XCTAssertEqual(supply.observe(ordinal: 98, requestedAt: 100, firstByteAt: 106,
+            completedAt: 107)["hlsFirstSegmentWaitMs"], "6000")
+        let following = supply.observe(ordinal: 99, requestedAt: 107, firstByteAt: 111, completedAt: 112)
+        XCTAssertEqual(following["hlsSegmentArrivalIntervalMs"], "5000")
+        XCTAssertEqual(following["hlsAvailabilityToRealtimeRatio"], "0.80")
+        XCTAssertNil(supply.observe(ordinal: 100, requestedAt: 124, firstByteAt: 125,
+            completedAt: 126)["hlsAvailabilityToRealtimeRatio"])
     }
 
     func testOriginalVerdictGivesStartResumeAndRestartTheSameAnswer() {
@@ -1041,7 +1290,18 @@ final class PlaybackNextCoreTests: XCTestCase {
         controls.isPlaying = true
         model.handleKSPlayerPlaybackTime(3, 120)
         model.handleKSPlayerPlaybackTime(3.1, 120)
-        try await Task.sleep(nanoseconds: 20_000_000)
+        func recordedEvents(until ready: ([PlaybackDiagnosticsEvent]) -> Bool) async throws -> [PlaybackDiagnosticsEvent] {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while true {
+                let events = await prepared.recorder.events
+                if ready(events) || ContinuousClock.now >= deadline { return events }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let originalEvents = try await recordedEvents { events in
+            events.contains { $0.name == .firstFrame && $0.planID == initialPlanID }
+        }
+        XCTAssertTrue(originalEvents.contains { $0.name == .firstFrame && $0.planID == initialPlanID })
         model.handleKSPlayerFinished("fixture engine failure", snapshot: nil)
         XCTAssertEqual(model.renderingPlan?.primaryRoute.url, fallback.url)
         XCTAssertEqual(prepared.finishingPlan.id, model.renderingPlan?.id)
@@ -1049,8 +1309,11 @@ final class PlaybackNextCoreTests: XCTestCase {
         let fallbackPlan = try XCTUnwrap(model.renderingPlan)
         model.handleKSPlayerPlaybackTime(1, 120)
         model.handleKSPlayerPlaybackTime(1.1, 120)
-        try await Task.sleep(nanoseconds: 20_000_000)
-        let events = await prepared.recorder.events
+        let events = try await recordedEvents { events in
+            let fallbackEvents = events.filter { $0.planID == fallbackPlan.id }
+            return fallbackEvents.contains { $0.name == .routeSelected }
+                && fallbackEvents.contains { $0.name == .firstFrame }
+        }
         let firstFrames = events.filter { $0.name == .firstFrame }
         XCTAssertEqual(firstFrames.map(\.planID), [initialPlanID, fallbackPlan.id])
         let fallbackSelection = events.first { $0.name == .routeSelected && $0.planID == fallbackPlan.id }
@@ -2645,6 +2908,31 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertGreaterThan(Double(sample.bitrate), Double(bytes.count) * 8 / elapsed * 1.5)
     }
 
+    @MainActor
+    func testShadowProbeAcceptsAnEightMiBSDKNetworkResponse() async throws {
+        let size = PlaybackShadowCapacityPolicy.probeBytes
+        let server = try PlaybackRangeTestServer(payload: Data(repeating: 0x61, count: size),
+            payloadIsPlaylist: true)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let route = try XCTUnwrap(server.url)
+        let client = JellyfinClient(configuration: .init(url: route,
+            accessToken: nil, client: "shadow-fixture", deviceName: "fixture",
+            deviceID: "fixture", version: "1"))
+        let started = ProcessInfo.processInfo.systemUptime
+        let response = try await client.send(Paths.getBitrateTestBytes(size: size)) { request in
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        }
+        let sample = PlaybackShadowCapacityResult.response(status: response.statusCode ?? 0,
+            bytes: response.value.count, fetch: response.metrics?.transactionMetrics.last?.resourceFetchType,
+            originMatches: response.response.url?.host == route.host && response.response.url?.port == route.port,
+            elapsed: ProcessInfo.processInfo.systemUptime - started, origin: route)
+        XCTAssertEqual(sample.reason, .measured)
+        XCTAssertTrue(PlaybackShadowCapacityPolicy.supportsOriginal(capacity: sample.bitrate, source: 8_000_000))
+        XCTAssertEqual(server.requestCount, 1)
+    }
+
     func testPublicCellularPreparedResponseRetainsOnlySameTrustedLibraryEndpoint() {
         let original = PlaybackNetworkSnapshot(cacheKey: "cellular", bitrateCap: nil,
             fallbackBitrate: 2_000_000, pathGeneration: 3)
@@ -3290,6 +3578,699 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(PlaybackDownloadRateSampler.text(bytesPerSecond: 120_000), "120 KB/s")
         XCTAssertEqual(PlaybackDownloadRateSampler.text(bytesPerSecond: 0), "0 KB/s")
         XCTAssertEqual(PlaybackDownloadRateSampler.text(bytesPerSecond: .infinity), "— KB/s")
+    }
+
+    func testPlaybackDownloadStatusShowsPreparingTextOnlyBeforeTranscodeThroughputOrStart() {
+        let preparing = "正在准备转码流…"
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: nil,
+                isPreparingTranscodeStream: true,
+                preparingText: preparing
+            ),
+            preparing
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 0,
+                isPreparingTranscodeStream: true,
+                preparingText: preparing
+            ),
+            preparing
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 4_500_000,
+                isPreparingTranscodeStream: true,
+                preparingText: preparing
+            ),
+            "4.5 MB/s"
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 0,
+                isPreparingTranscodeStream: false,
+                preparingText: preparing
+            ),
+            "0 KB/s"
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: nil,
+                isPreparingTranscodeStream: false,
+                preparingText: preparing
+            ),
+            "— KB/s"
+        )
+    }
+
+    func testPlaybackDownloadStatusKeepsPreparingTextWhileBufferingAfterManifestReady() {
+        let preparing = "正在准备转码流…"
+        let stillPreparing = PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+            isServerTranscodeStream: true,
+            hasStartedPlayback: true,
+            isBuffering: true,
+            hasObservedActivePlayback: false
+        )
+        XCTAssertTrue(stillPreparing)
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: nil,
+                isPreparingTranscodeStream: stillPreparing,
+                preparingText: preparing
+            ),
+            preparing
+        )
+        XCTAssertFalse(
+            PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+                isServerTranscodeStream: true,
+                hasStartedPlayback: true,
+                isBuffering: false,
+                hasObservedActivePlayback: true
+            )
+        )
+        XCTAssertFalse(
+            PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+                isServerTranscodeStream: true,
+                hasStartedPlayback: true,
+                isBuffering: true,
+                hasObservedActivePlayback: true
+            )
+        )
+        XCTAssertFalse(
+            PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+                isServerTranscodeStream: false,
+                hasStartedPlayback: false,
+                isBuffering: true,
+                hasObservedActivePlayback: false
+            )
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 0,
+                isPreparingTranscodeStream: false,
+                preparingText: preparing,
+                isBufferedIdle: true,
+                bufferedText: "已缓冲"
+            ),
+            "已缓冲"
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 250_000,
+                isPreparingTranscodeStream: false,
+                preparingText: preparing,
+                isBufferedIdle: true,
+                bufferedText: "已缓冲"
+            ),
+            "250 KB/s"
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 0,
+                isPreparingTranscodeStream: false,
+                preparingText: preparing,
+                isBufferedIdle: false,
+                bufferedText: "已缓冲"
+            ),
+            "0 KB/s"
+        )
+    }
+
+    func testPlaybackDownloadStatusShowsPreparingTextDuringSeekRebuffer() {
+        let preparing = "正在准备转码流…"
+        let seeking = PlaybackDownloadRateSampler.isPreparingTranscodeStream(
+            isServerTranscodeStream: true,
+            hasStartedPlayback: true,
+            isBuffering: true,
+            hasObservedActivePlayback: true,
+            hasPendingSeek: true
+        )
+        XCTAssertTrue(seeking)
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 0,
+                isPreparingTranscodeStream: seeking,
+                preparingText: preparing
+            ),
+            preparing
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: nil,
+                isPreparingTranscodeStream: seeking,
+                preparingText: preparing
+            ),
+            preparing
+        )
+        XCTAssertEqual(
+            PlaybackDownloadRateSampler.displayText(
+                bytesPerSecond: 2_400_000,
+                isPreparingTranscodeStream: seeking,
+                preparingText: preparing
+            ),
+            "2.4 MB/s"
+        )
+    }
+
+    func testLocalPlaybackResumeStoreCachesAndUpdatesEntries() {
+        let suiteName = "nastart.tests.resume-cache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = LocalPlaybackResumeStore(defaults: defaults)
+        let key = "test-video-key"
+        XCTAssertNil(store.entry(for: key))
+
+        let first = store.save(
+            key: key,
+            position: 120,
+            duration: 600,
+            audioTrackID: 1,
+            subtitleTrackID: 2,
+            subtitlesDisabled: false,
+            observeMemory: true
+        )
+        XCTAssertEqual(first.status, .submitted)
+        XCTAssertEqual(first.memoryReadbackMatches, true)
+        XCTAssertEqual(store.entry(for: key)?.positionSeconds, 120)
+
+        let second = store.save(
+            key: key,
+            position: 240,
+            duration: 600,
+            audioTrackID: 1,
+            subtitleTrackID: nil,
+            subtitlesDisabled: true,
+            observeMemory: true
+        )
+        XCTAssertEqual(second.status, .submitted)
+        XCTAssertEqual(second.memoryReadbackMatches, true)
+        XCTAssertEqual(store.entry(for: key)?.positionSeconds, 240)
+        XCTAssertEqual(store.entry(for: key)?.subtitlesDisabled, true)
+    }
+
+    func testTimelineUsesTheSameWholeWidthForTapAndDrag() throws {
+        let width = (645.9 - 410.0) / 0.35
+        let duration = 6_643.0
+        for fraction in [0, 0.5, 0.85, 1] {
+            let left = try XCTUnwrap(VideoPlayerGesturePolicy.timelineFraction(
+                at: width * fraction, width: width, rightToLeft: false))
+            let right = try XCTUnwrap(VideoPlayerGesturePolicy.timelineFraction(
+                at: width * (1 - fraction), width: width, rightToLeft: true))
+            XCTAssertEqual(left * duration, fraction * duration, accuracy: 0.01)
+            XCTAssertEqual(right * duration, fraction * duration, accuracy: 0.01)
+        }
+        XCTAssertEqual(VideoPlayerGesturePolicy.timelineFraction(at: -4, width: width, rightToLeft: false), 0)
+        XCTAssertEqual(VideoPlayerGesturePolicy.timelineFraction(at: width + 4, width: width, rightToLeft: false), 1)
+        XCTAssertNil(VideoPlayerGesturePolicy.timelineFraction(at: 0, width: 0, rightToLeft: false))
+    }
+
+    func testLongTransportTimelineDistinguishesReportedCoordinateFromIntegerTouch() throws {
+        let leading = 73.0
+        let width = 674.0
+        let duration = 6_643.0
+        func target(_ screenX: Double) throws -> Double {
+            let fraction = try XCTUnwrap(VideoPlayerGesturePolicy.timelineFraction(
+                at: screenX - leading, width: width, rightToLeft: false))
+            return fraction * duration
+        }
+        XCTAssertEqual(try target(410), 3_321.5, accuracy: 0.001)
+        let intended = try target(645.9)
+        XCTAssertEqual(intended, 5_646.55, accuracy: 0.001)
+        XCTAssertEqual(try target(645) - intended, -8.870, accuracy: 0.001)
+        XCTAssertEqual(try target(646) - intended, 0.986, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testFileBrowserPreferencesCachesAndPersists() {
+        let suiteName = "nastart.tests.browser-prefs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let prefs = FileBrowserPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.sort, .name)
+        XCTAssertTrue(prefs.sortAscending)
+        XCTAssertFalse(prefs.showsSystemItems)
+        XCTAssertEqual(prefs.viewMode, .list)
+
+        prefs.sortAscending = false
+        prefs.showsSystemItems = true
+        prefs.viewMode = .grid
+
+        let reloaded = FileBrowserPreferences(defaults: defaults)
+        XCTAssertFalse(reloaded.sortAscending)
+        XCTAssertTrue(reloaded.showsSystemItems)
+        XCTAssertEqual(reloaded.viewMode, .grid)
+    }
+
+    func testPlaybackColdStartTracerDirectRange206Flow() {
+        var events: [(stage: String, details: [String: String])] = []
+        let lock = NSLock()
+        let tracer = PlaybackColdStartTracer { stage, details in
+            lock.lock()
+            events.append((stage, details))
+            lock.unlock()
+        }
+
+        tracer.recordPlayTap(
+            traceID: "A1B2C3D4",
+            entrySource: "jellyfin.detail.continue",
+            isResume: true,
+            plannedStartSeconds: 125.5,
+            container: "mkv",
+            bitrate: 48_000_000,
+            networkType: "wifi",
+            now: 100.000
+        )
+        // Duplicate t0 for same traceID must be ignored.
+        tracer.recordPlayTap(
+            traceID: "A1B2C3D4",
+            entrySource: "player.start",
+            isResume: false,
+            plannedStartSeconds: 0,
+            container: "mp4",
+            bitrate: 1_000_000,
+            networkType: "cellular",
+            now: 100.050
+        )
+        tracer.recordMediaURLReady(
+            traceID: "A1B2C3D4",
+            playbackInfoMs: 82,
+            route: .direct,
+            viaLocalProxy: true,
+            now: 100.120
+        )
+        tracer.recordFirstByte(
+            traceID: "A1B2C3D4",
+            responseKind: .directRange206,
+            httpStatus: 206,
+            now: 100.370
+        )
+        // Duplicate directRange206 must be ignored.
+        tracer.recordFirstByte(
+            traceID: "A1B2C3D4",
+            responseKind: .directRange206,
+            httpStatus: 206,
+            now: 100.500
+        )
+        tracer.recordFirstFrame(
+            traceID: "A1B2C3D4",
+            engine: "KSPlayer",
+            positionSeconds: 125.54,
+            now: 100.920
+        )
+        // Duplicate t3 must be ignored.
+        tracer.recordFirstFrame(
+            traceID: "A1B2C3D4",
+            engine: "KSPlayer",
+            positionSeconds: 126.0,
+            now: 101.400
+        )
+
+        XCTAssertEqual(events.map(\.stage), [
+            "t0_play_tap",
+            "t1_media_url_ready",
+            "t2_first_byte",
+            "t3_first_frame"
+        ])
+        XCTAssertEqual(events[0].details["traceID"], "A1B2C3D4")
+        XCTAssertEqual(events[0].details["entrySource"], "jellyfin.detail.continue")
+        XCTAssertEqual(events[0].details["isResume"], "yes")
+        XCTAssertEqual(events[0].details["plannedStartSeconds"], "125.500")
+        XCTAssertEqual(events[0].details["container"], "mkv")
+        XCTAssertEqual(events[0].details["bitrate"], "48000000")
+        XCTAssertEqual(events[0].details["networkType"], "wifi")
+
+        XCTAssertEqual(events[1].details["playbackInfoMs"], "82")
+        XCTAssertEqual(events[1].details["route"], "direct")
+        XCTAssertEqual(events[1].details["viaLocalProxy"], "yes")
+        XCTAssertEqual(events[1].details["t1MinusT0Ms"], "120")
+
+        XCTAssertEqual(events[2].details["responseKind"], "direct_range_206")
+        XCTAssertEqual(events[2].details["httpStatus"], "206")
+        XCTAssertEqual(events[2].details["t2MinusT1Ms"], "250")
+
+        XCTAssertEqual(events[3].details["engine"], "KSPlayer")
+        XCTAssertEqual(events[3].details["t3MinusT0Ms"], "920")
+        XCTAssertEqual(events[3].details["t3MinusT2Ms"], "550")
+        XCTAssertEqual(events[3].details["t2ReferenceKind"], "direct_range_206")
+    }
+
+    @MainActor
+    func testOriginalResumeBufferRampUsesNamedWiFiRangeAndKeepsPrivateIPSeparate() throws {
+        let url = try XCTUnwrap(URL(string: "https://media.example.test/movie.mkv"))
+        func plan(start: Double = 120, source: PlaybackSourceKind = .jellyfin,
+                  network: PlaybackNetworkClass = .wifi, method: PlaybackMethod = .directPlay,
+                  route: PlaybackRouteKind = .localRangeProxy,
+                  address: PlaybackConnectionAddressKind = .publicDomain) -> PlaybackPlan {
+            let intent = PlaybackIntent(sourceKind: source, contentKind: .video,
+                itemIdentity: PlaybackItemIdentity(sourceKind: source), displayTitle: "Fixture", directURL: url,
+                connectionContext: PlaybackConnectionContext(addressKind: address),
+                networkContext: PlaybackNetworkContext(networkClass: network))
+            return PlaybackPlan(intent: intent, timeline: PlaybackTimeline(startTime: start, duration: 600),
+                                primaryRoute: PlaybackRoute(routeKind: route, playMethod: method, url: url))
+        }
+        XCTAssertTrue(PlaybackKSOptionsPolicy.usesResumeBufferRamp(plan()))
+        XCTAssertTrue(PlaybackKSOptionsPolicy.usesResumeBufferRamp(plan(address: .localDomain)))
+        let local = plan(address: .privateIP)
+        XCTAssertTrue(PlaybackKSOptionsPolicy.usesLANResumeGate(local))
+        XCTAssertTrue(PlaybackKSOptionsPolicy.usesEarlyResumeRefill(local))
+        XCTAssertTrue(local.isWiFiJellyfinOriginal)
+        XCTAssertFalse(local.isPublicWiFiJellyfinOriginal)
+        XCTAssertFalse(plan(source: .webDAVFile, address: .privateIP).isWiFiJellyfinOriginal)
+        XCTAssertFalse(plan(network: .cellular, address: .privateIP).isWiFiJellyfinOriginal)
+        XCTAssertFalse(PlaybackKSOptionsPolicy.usesLANResumeGate(plan()))
+        let lan = KSOptions()
+        PlaybackKSOptionsPolicy.apply(local, to: lan)
+        XCTAssertEqual(lan.initialForwardBufferDuration, 0.25)
+        XCTAssertEqual(lan.preferredForwardBufferDuration, 0.5)
+        XCTAssertEqual(lan.forcedInputFormatName, "matroska")
+        let named = KSOptions()
+        PlaybackKSOptionsPolicy.apply(plan(), to: named)
+        XCTAssertEqual(named.initialForwardBufferDuration, 0.25)
+        XCTAssertEqual(named.formatContextOptions["short_seek_size"] as? Int, 128 * 1024)
+        XCTAssertTrue(lan.isAccurateSeek)
+        for excluded in [plan(start: 0), plan(source: .webDAVFile), plan(network: .cellular),
+                         plan(method: .serverTranscode), plan(route: .directHTTP), plan(address: .privateIP)] {
+            XCTAssertFalse(PlaybackKSOptionsPolicy.usesResumeBufferRamp(excluded))
+        }
+    }
+
+    func testOriginalResumeBufferRampWaitsForBothAdvanceAndReserve() {
+        let ramp = PlaybackResumeBufferRamp()
+        XCTAssertFalse(ramp.canRestoreSteady(advanced: 0.2, ahead: 0.17, steadyTarget: 4))
+        XCTAssertFalse(ramp.canRestoreSteady(advanced: 1.9, ahead: 4.2, steadyTarget: 4))
+        XCTAssertFalse(ramp.canRestoreSteady(advanced: 3, ahead: 3.99, steadyTarget: 4))
+        XCTAssertTrue(ramp.canRestoreSteady(advanced: 3, ahead: 4, steadyTarget: 4))
+        XCTAssertFalse(ramp.canRestoreSteady(advanced: 8, ahead: 1.2, steadyTarget: 4))
+    }
+
+    func testPlaybackColdStartTracerResumeProgressRequiresAdvanceAndNoUserSeek() {
+        let events = OSAllocatedUnfairLock(initialState: [(stage: String, details: [String: String])]())
+        let tracer = PlaybackColdStartTracer { stage, details in
+            events.withLock { $0.append((stage, details)) }
+        }
+        let trace = "A1B2C3D4"
+        tracer.recordPlayTap(traceID: trace, entrySource: "jellyfin.detail.continue", isResume: true,
+                            plannedStartSeconds: 7515, container: "mkv", bitrate: nil, networkType: "wifi", now: 100)
+        tracer.recordResumeProgress(traceID: trace, initialSeconds: 7515.25, positionSeconds: 7518,
+                                    isPlaying: true, hasUserSeek: false, now: 101)
+        tracer.recordFirstFrame(traceID: trace, engine: "KSPlayer", positionSeconds: 7515.5, resumed: true, now: 104)
+        tracer.recordResumeProgress(traceID: trace, initialSeconds: 7515.25, positionSeconds: 7515.25,
+                                    isPlaying: true, hasUserSeek: false, now: 105)
+        tracer.recordResumeProgress(traceID: trace, initialSeconds: 7515.25, positionSeconds: 7517.5,
+                                    isPlaying: false, hasUserSeek: false, now: 106)
+        tracer.recordResumeProgress(traceID: trace, initialSeconds: 7515.25, positionSeconds: 7517.5,
+                                    isPlaying: true, hasUserSeek: true, now: 107)
+        tracer.recordResumeProgress(traceID: trace, initialSeconds: 7515.25, positionSeconds: 7517.5,
+                                    isPlaying: true, hasUserSeek: false, now: 113.5)
+        tracer.recordResumeProgress(traceID: trace, initialSeconds: 7515.25, positionSeconds: 7518,
+                                    isPlaying: true, hasUserSeek: false, now: 114)
+        let progress = events.withLock { $0.filter { $0.stage == "t4_resume_plus_two" } }
+        XCTAssertEqual(progress.count, 1)
+        XCTAssertEqual(progress.first?.details["t4MinusT0Ms"], "13500")
+        XCTAssertEqual(progress.first?.details["t4MinusT3Ms"], "9500")
+        XCTAssertEqual(progress.first?.details["initialSeconds"], "7515.250")
+    }
+
+    func testPlaybackColdStartTracerHLSTranscodeAnchorsDecodeToSegment() {
+        var events: [(stage: String, details: [String: String])] = []
+        let lock = NSLock()
+        let tracer = PlaybackColdStartTracer { stage, details in
+            lock.lock()
+            events.append((stage, details))
+            lock.unlock()
+        }
+
+        tracer.recordPlayTap(
+            traceID: "7179E59A",
+            entrySource: "jellyfin.detail.restart",
+            isResume: false,
+            plannedStartSeconds: 0,
+            container: "mkv",
+            bitrate: 75_000_000,
+            networkType: "cellular",
+            now: 200.000
+        )
+        tracer.recordMediaURLReady(
+            traceID: "7179E59A",
+            playbackInfoMs: 145,
+            route: .transcode,
+            viaLocalProxy: true,
+            now: 200.210
+        )
+        tracer.recordFirstByte(
+            traceID: "7179E59A",
+            responseKind: .hlsMaster,
+            httpStatus: 200,
+            now: 200.310
+        )
+        tracer.recordFirstByte(
+            traceID: "7179E59A",
+            responseKind: .hlsPlaylist,
+            httpStatus: 200,
+            now: 200.410
+        )
+        tracer.recordFirstByte(
+            traceID: "7179E59A",
+            responseKind: .hlsSegment,
+            httpStatus: 200,
+            now: 202.210
+        )
+        tracer.recordFirstFrame(
+            traceID: "7179E59A",
+            engine: "AVPlayer",
+            positionSeconds: 0.04,
+            now: 202.610
+        )
+
+        XCTAssertEqual(events.map(\.stage), [
+            "t0_play_tap",
+            "t1_media_url_ready",
+            "t2_first_byte",
+            "t2_first_byte",
+            "t2_first_byte",
+            "t3_first_frame"
+        ])
+        XCTAssertEqual(events[1].details["route"], "transcode")
+        XCTAssertEqual(events[1].details["playbackInfoMs"], "145")
+        XCTAssertEqual(events[2].details["responseKind"], "hls_master")
+        XCTAssertEqual(events[2].details["t2MinusT1Ms"], "100")
+        XCTAssertEqual(events[3].details["responseKind"], "hls_playlist")
+        XCTAssertEqual(events[3].details["t2MinusT1Ms"], "200")
+        XCTAssertEqual(events[4].details["responseKind"], "hls_segment")
+        XCTAssertEqual(events[4].details["t2MinusT1Ms"], "2000")
+        XCTAssertEqual(events[5].details["t3MinusT0Ms"], "2610")
+        XCTAssertEqual(events[5].details["t3MinusT2Ms"], "400")
+        XCTAssertEqual(events[5].details["t2ReferenceKind"], "hls_segment")
+    }
+
+    func testPlaybackColdStartTracerPrewarmedHLSManifestsResolveT2MinusT1OnMediaReady() {
+        var events: [(stage: String, details: [String: String])] = []
+        let lock = NSLock()
+        let tracer = PlaybackColdStartTracer { stage, details in
+            lock.lock()
+            events.append((stage, details))
+            lock.unlock()
+        }
+
+        tracer.recordPlayTap(
+            traceID: "5463EFBF",
+            entrySource: "jellyfin.detail.play",
+            isResume: false,
+            plannedStartSeconds: 0,
+            container: "mkv",
+            bitrate: 55_000_000,
+            networkType: "cellular",
+            now: 500.000
+        )
+        // Cellular VOD prewarm fetches master and media playlists before t1_media_url_ready.
+        tracer.recordFirstByte(
+            traceID: "5463EFBF",
+            responseKind: .hlsMaster,
+            httpStatus: 200,
+            now: 501.200
+        )
+        tracer.recordFirstByte(
+            traceID: "5463EFBF",
+            responseKind: .hlsPlaylist,
+            httpStatus: 200,
+            now: 502.500
+        )
+        XCTAssertEqual(events.map(\.stage), ["t0_play_tap"], "Pre-t1 HLS manifests should wait for t1 before emitting")
+
+        tracer.recordMediaURLReady(
+            traceID: "5463EFBF",
+            playbackInfoMs: 419,
+            route: .transcode,
+            viaLocalProxy: true,
+            now: 503.150
+        )
+        tracer.recordFirstByte(
+            traceID: "5463EFBF",
+            responseKind: .hlsSegment,
+            httpStatus: 200,
+            now: 506.150
+        )
+        tracer.recordFirstFrame(
+            traceID: "5463EFBF",
+            engine: "AVPlayer",
+            positionSeconds: 0.04,
+            now: 508.350
+        )
+
+        XCTAssertEqual(events.map(\.stage), [
+            "t0_play_tap",
+            "t1_media_url_ready",
+            "t2_first_byte",
+            "t2_first_byte",
+            "t2_first_byte",
+            "t3_first_frame"
+        ])
+        XCTAssertEqual(events[2].details["responseKind"], "hls_master")
+        XCTAssertEqual(events[2].details["t2MinusT1Ms"], "-1950")
+        XCTAssertEqual(events[2].details["t2MinusT0Ms"], "1200")
+        XCTAssertEqual(events[2].details["prewarmedBeforeT1"], "yes")
+        XCTAssertEqual(events[3].details["responseKind"], "hls_playlist")
+        XCTAssertEqual(events[3].details["t2MinusT1Ms"], "-650")
+        XCTAssertEqual(events[3].details["t2MinusT0Ms"], "2500")
+        XCTAssertEqual(events[3].details["prewarmedBeforeT1"], "yes")
+        XCTAssertEqual(events[4].details["responseKind"], "hls_segment")
+        XCTAssertEqual(events[4].details["t2MinusT1Ms"], "3000")
+        XCTAssertNil(events[4].details["prewarmedBeforeT1"])
+        XCTAssertEqual(events[5].details["t3MinusT0Ms"], "8350")
+        XCTAssertEqual(events[5].details["t3MinusT2Ms"], "2200")
+        XCTAssertEqual(events[5].details["t2ReferenceKind"], "hls_segment")
+    }
+
+    func testISOIndexCachePersistsInvalidatesAndBoundsEntries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storageURL = root.appendingPathComponent("iso-index-cache.json")
+
+        let key1 = ISOIndexCacheKey(
+            sourceIdentity: "jellyfin|nas.example|item-tf2|src-1|/video/Transformers2.iso",
+            fileSize: 27_809_914_880,
+            modifiedAt: "1766000000"
+        )
+        let key1ChangedSize = ISOIndexCacheKey(
+            sourceIdentity: key1.sourceIdentity,
+            fileSize: 27_809_914_881,
+            modifiedAt: key1.modifiedAt
+        )
+        let key1ChangedMtime = ISOIndexCacheKey(
+            sourceIdentity: key1.sourceIdentity,
+            fileSize: key1.fileSize,
+            modifiedAt: "1766000099"
+        )
+        let selections1 = [
+            ISOPlaybackSelection(
+                segments: [ISOSegment(sourceOffset: 2_048 * 512, length: 25_000_000_000)],
+                fileExtension: "m2ts",
+                displayPath: "/BDMV/STREAM/00001.m2ts"
+            )
+        ]
+
+        let t0 = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = ISOIndexCache(storageURL: storageURL, maxEntries: 2, ttlSeconds: 3600)
+        XCTAssertNil(cache.load(for: key1, now: t0))
+        cache.store(selections: selections1, indexFormat: "udf", for: key1, now: t0)
+
+        // Persists across cache instances and invalidates on file size or modifiedAt change.
+        let reopened = ISOIndexCache(storageURL: storageURL, maxEntries: 2, ttlSeconds: 3600)
+        let hit = try XCTUnwrap(reopened.load(for: key1, now: t0.addingTimeInterval(10)))
+        XCTAssertEqual(hit.indexFormat, "udf")
+        XCTAssertEqual(hit.selections, selections1)
+        XCTAssertNil(reopened.load(for: key1ChangedSize, now: t0.addingTimeInterval(10)))
+        XCTAssertNil(reopened.load(for: key1ChangedMtime, now: t0.addingTimeInterval(10)))
+
+        // Bounded LRU eviction: inserting key2 and key3 evicts least-recently-used entry.
+        let key2 = ISOIndexCacheKey(sourceIdentity: "dsm|nas|/video/b.iso", fileSize: 1000, modifiedAt: "1")
+        let key3 = ISOIndexCacheKey(sourceIdentity: "dsm|nas|/video/c.iso", fileSize: 2000, modifiedAt: "2")
+        reopened.store(selections: selections1, indexFormat: "udf", for: key2, now: t0.addingTimeInterval(20))
+        _ = reopened.load(for: key1, now: t0.addingTimeInterval(30))
+        reopened.store(selections: selections1, indexFormat: "iso9660", for: key3, now: t0.addingTimeInterval(40))
+
+        XCTAssertNotNil(reopened.load(for: key1, now: t0.addingTimeInterval(45)))
+        XCTAssertNil(reopened.load(for: key2, now: t0.addingTimeInterval(45)))
+        XCTAssertNotNil(reopened.load(for: key3, now: t0.addingTimeInterval(45)))
+    }
+
+    @MainActor
+    func testPreparedUDFCacheHitIsExportedWithItsPlaybackTrace() async throws {
+        let source = try XCTUnwrap(URL(string: "http://127.0.0.1:1/fixture.iso"))
+        let cache = ISOIndexCache(storageURL: nil)
+        let key = ISOIndexCacheKey(sourceIdentity: "fixture-disc", fileSize: 8_192, modifiedAt: nil)
+        cache.store(selections: [.init(segments: [.init(sourceOffset: 2_048, length: 4_096)],
+                                      fileExtension: "m2ts", displayPath: "/fixture-title.m2ts")],
+                    indexFormat: "udf", for: key)
+        let trace = String(UUID().uuidString.prefix(8))
+        let playback = try await ISOPlaybackAdapter.prepare(sourceURL: source,
+            allowsSelfSignedCertificates: false, playbackTraceID: trace, cacheKey: key, indexCache: cache)
+        defer { ISOPlaybackAdapter.release(playback.playbackURL) }
+        XCTAssertEqual(playback.byteCount, 4_096)
+        let store = DiagnosticLogStore.shared
+        try await awaitProxyFixture { store.entries.contains {
+            $0.messageKey == "diagnostics.media.iso_prepared" && $0.detail.contains("playbackTraceID=" + trace)
+        } }
+        let line = try XCTUnwrap(store.exportText(currentLaunchOnly: true).split(separator: "\n").first {
+            $0.contains("playbackTraceID=" + trace) && $0.contains("indexCacheHit=yes")
+        })
+        XCTAssertTrue(line.contains("indexFormat=udf"))
+        XCTAssertFalse(line.contains("fixture-title"))
+        XCTAssertFalse(line.contains("fixture.iso"))
+    }
+
+    func testMediaPlaybackRequestIdentifiesServerTranscodeStreams() throws {
+        func makeLoopbackURL(path: String) throws -> URL {
+            var components = URLComponents()
+            components.scheme = "http"
+            components.host = "127.0.0.1"
+            components.port = 8080
+            components.path = path
+            return try XCTUnwrap(components.url)
+        }
+
+        let hlsByOverride = MediaPlaybackRequest(
+            url: try makeLoopbackURL(path: "/stream/1"),
+            title: "LOTR",
+            fileExtensionOverride: "m3u8"
+        )
+        XCTAssertTrue(hlsByOverride.isServerTranscodeStream)
+
+        let hlsByPath = MediaPlaybackRequest(
+            url: try makeLoopbackURL(path: "/videos/main.m3u8"),
+            title: "LOTR"
+        )
+        XCTAssertTrue(hlsByPath.isServerTranscodeStream)
+
+        let directHTTP = MediaPlaybackRequest(
+            url: try makeLoopbackURL(path: "/videos/stream.mkv"),
+            title: "LOTR",
+            fileExtensionOverride: "mkv"
+        )
+        XCTAssertFalse(directHTTP.isServerTranscodeStream)
+
+        let localFile = MediaPlaybackRequest(
+            url: URL(fileURLWithPath: "/tmp/offline.m3u8"),
+            title: "Offline",
+            fileExtensionOverride: "m3u8"
+        )
+        XCTAssertFalse(localFile.isServerTranscodeStream)
+    }
+
+    func testCellularVODPrewarmPolicyPrimesOnlyFromHeadStarts() {
+        XCTAssertEqual(PlaybackCellularVODPrewarmPolicy.startSeconds(for: nil), 0)
+        XCTAssertEqual(PlaybackCellularVODPrewarmPolicy.startSeconds(for: 0), 0)
+        XCTAssertEqual(PlaybackCellularVODPrewarmPolicy.startSeconds(for: -100), 0)
+        XCTAssertTrue(PlaybackCellularVODPrewarmPolicy.shouldPrimeFirstSegment(startTimeTicks: nil))
+        XCTAssertTrue(PlaybackCellularVODPrewarmPolicy.shouldPrimeFirstSegment(startTimeTicks: 0))
+
+        // 08:03 = 483s = 4_830_000_000 Jellyfin ticks
+        XCTAssertEqual(PlaybackCellularVODPrewarmPolicy.startSeconds(for: 4_830_000_000), 483, accuracy: 0.001)
+        XCTAssertFalse(PlaybackCellularVODPrewarmPolicy.shouldPrimeFirstSegment(startTimeTicks: 4_830_000_000))
     }
 
     func testPlaybackDownloadMeterCountsConcurrentReceiversAndKeepsTraceIsolation() {
@@ -5046,6 +6027,80 @@ final class PlaybackNextCoreTests: XCTestCase {
         }
     }
 
+    func testISOProxyRecordsColdStartFirstByteOnceOnRangeDelivery() async throws {
+        let payload = Data((0..<128).map(UInt8.init))
+        let server = try PlaybackRangeTestServer(payload: payload)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let upstream = try XCTUnwrap(server.url)
+
+        var events: [(stage: String, details: [String: String])] = []
+        let lock = NSLock()
+        let tracer = PlaybackColdStartTracer { stage, details in
+            lock.withLock { events.append((stage, details)) }
+        }
+        let traceID = "ISO12345"
+        tracer.recordPlayTap(
+            traceID: traceID,
+            entrySource: "jellyfin.play",
+            isResume: false,
+            plannedStartSeconds: 0,
+            container: "m2ts",
+            bitrate: 26_250_000,
+            networkType: "wifi"
+        )
+        let proxy = ISOPlaybackProxy(coldStartTracer: tracer)
+        let url = try await proxy.register(
+            sourceURL: upstream,
+            allowsSelfSignedCertificates: false,
+            segments: [ISOSegment(sourceOffset: 16, length: 64)],
+            fileExtension: "m2ts",
+            playbackTraceID: traceID
+        )
+        defer { proxy.unregister(url) }
+        tracer.recordMediaURLReady(
+            traceID: traceID,
+            playbackInfoMs: 120,
+            route: .direct,
+            viaLocalProxy: true
+        )
+
+        // HEAD must not emit t2_first_byte.
+        var headRequest = URLRequest(url: url)
+        headRequest.httpMethod = "HEAD"
+        headRequest.timeoutInterval = 3
+        _ = try await URLSession.shared.data(for: headRequest)
+        let afterHead = lock.withLock { events.filter { $0.stage == "t2_first_byte" } }
+        XCTAssertTrue(afterHead.isEmpty)
+
+        // First GET Range emits t2_first_byte with direct_range_206.
+        var firstGet = URLRequest(url: url)
+        firstGet.timeoutInterval = 3
+        firstGet.setValue("bytes=0-15", forHTTPHeaderField: "Range")
+        let (firstData, firstResponse) = try await URLSession.shared.data(for: firstGet)
+        XCTAssertEqual((firstResponse as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(firstData, payload.subdata(in: 16..<32))
+
+        // Second GET Range must be deduplicated by the tracer.
+        var secondGet = URLRequest(url: url)
+        secondGet.timeoutInterval = 3
+        secondGet.setValue("bytes=16-31", forHTTPHeaderField: "Range")
+        let (secondData, secondResponse) = try await URLSession.shared.data(for: secondGet)
+        XCTAssertEqual((secondResponse as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(secondData, payload.subdata(in: 32..<48))
+
+        tracer.recordFirstFrame(traceID: traceID, engine: "KSPlayer", positionSeconds: 0.25)
+
+        let recorded = lock.withLock { events }
+        let firstByteEvents = recorded.filter { $0.stage == "t2_first_byte" }
+        XCTAssertEqual(firstByteEvents.count, 1)
+        XCTAssertEqual(firstByteEvents.first?.details["playbackTraceID"], traceID)
+        XCTAssertEqual(firstByteEvents.first?.details["responseKind"], "direct_range_206")
+        XCTAssertEqual(firstByteEvents.first?.details["httpStatus"], "206")
+        let firstFrameEvent = try XCTUnwrap(recorded.first { $0.stage == "t3_first_frame" })
+        XCTAssertEqual(firstFrameEvent.details["t2ReferenceKind"], "direct_range_206")
+    }
+
     @MainActor
     func testPreparedResultHoldCancelsPromptlyAndReleasesWithoutPresenting() async {
         let preparation = PlaybackPreparation()
@@ -5398,6 +6453,10 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertFalse(ready(6.28, 6.0, [(5, 10)]))
         XCTAssertFalse(ready(.nan, 6.28, [(5, 10)]))
         XCTAssertFalse(ready(6.28, .infinity, [(5, 10)]))
+        XCTAssertTrue(PlaybackHandoffReadinessPolicy.isReady(candidate: 6.28, live: 6.28,
+            frame: 6.27, ranges: [(start: 6, end: 6.51)], recoveringEmptyOriginal: true))
+        XCTAssertFalse(PlaybackHandoffReadinessPolicy.isReady(candidate: 6.28, live: 6.28,
+            frame: 6.27, ranges: [(start: 6.50, end: 10)], recoveringEmptyOriginal: true))
     }
 
     func testHandoffRevalidatesClockAfterAsyncSessionPreparation() {
@@ -6040,16 +7099,59 @@ final class PlaybackNextCoreTests: XCTestCase {
             totalBackpressure: 0, queuedBytes: 0, eligible: true)).capacity, 780_000)
     }
 
-    func testOnlyQualifiedInitialBodyEstimateCanShortenPredictionGrace() {
+    func testPredictionGraceDoesNotAllowEarlyBodyWindowBypass() {
         var initial = PlaybackPredictiveGracePolicy()
         XCTAssertFalse(initial.allows(now: 10, seekGeneration: 0, qualifiedBodyWindow: true))
-        XCTAssertFalse(initial.allows(now: 12.99, seekGeneration: 0, qualifiedBodyWindow: true))
-        XCTAssertFalse(initial.allows(now: 13, seekGeneration: 0, qualifiedBodyWindow: false))
-        XCTAssertTrue(initial.allows(now: 13, seekGeneration: 0, qualifiedBodyWindow: true))
-        XCTAssertFalse(initial.allows(now: 14, seekGeneration: 1, qualifiedBodyWindow: true))
-        XCTAssertFalse(initial.allows(now: 23.99, seekGeneration: 1, qualifiedBodyWindow: true))
-        XCTAssertTrue(initial.allows(now: 24, seekGeneration: 1, qualifiedBodyWindow: false))
+        XCTAssertFalse(initial.allows(now: 13.5, seekGeneration: 0, qualifiedBodyWindow: true))
+        XCTAssertFalse(initial.allows(now: 14.1, seekGeneration: 0, qualifiedBodyWindow: true))
+        XCTAssertFalse(initial.allows(now: 19.99, seekGeneration: 0, qualifiedBodyWindow: true))
+        XCTAssertTrue(initial.allows(now: 20, seekGeneration: 0, qualifiedBodyWindow: true))
+        XCTAssertFalse(initial.allows(now: 21, seekGeneration: 1, qualifiedBodyWindow: true))
+        XCTAssertFalse(initial.allows(now: 30.99, seekGeneration: 1, qualifiedBodyWindow: true))
+        XCTAssertTrue(initial.allows(now: 31, seekGeneration: 1, qualifiedBodyWindow: false))
         XCTAssertFalse(initial.allows(now: .nan, seekGeneration: 1, qualifiedBodyWindow: true))
+    }
+
+    func testStaticDownshiftConfirmationRequiresSustainedDeficitAndRespectsPrivateRoute() {
+        // Wi-Fi/private IP 4K MKV baseline (75.22 Mbps source, 37.24 Mbps bodyWindow)
+        // must never be classified as statically unsustainable on a private route.
+        XCTAssertFalse(PlaybackAdaptiveBitratePolicy.isOriginalClearlyUnsustainable(
+            sourceBitrate: 75_220_000,
+            measuredCapacity: 37_239_054,
+            isPrivateRoute: true,
+            forcesOriginal: false
+        ))
+        XCTAssertTrue(PlaybackAdaptiveBitratePolicy.isOriginalClearlyUnsustainable(
+            sourceBitrate: 75_220_000,
+            measuredCapacity: 37_239_054,
+            isPrivateRoute: false,
+            forcesOriginal: false
+        ))
+
+        // Single or two-tick bodyWindow dips must not trigger static downshift.
+        var confirmation = PlaybackStaticDownshiftConfirmationPolicy()
+        XCTAssertFalse(confirmation.sample(now: 20, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 0.7, targetSeconds: 4.0))
+        XCTAssertFalse(confirmation.sample(now: 21, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 0.7, targetSeconds: 4.0))
+        // A healthy reserve resets the streak.
+        XCTAssertFalse(confirmation.sample(now: 22, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 4.2, targetSeconds: 4.0))
+        // Three consecutive low-reserve unsustainable ticks spanning >= 2s confirm.
+        XCTAssertFalse(confirmation.sample(now: 23, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 1.5, targetSeconds: 4.0))
+        XCTAssertFalse(confirmation.sample(now: 24, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 1.1, targetSeconds: 4.0))
+        XCTAssertTrue(confirmation.sample(now: 25, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 0.8, targetSeconds: 4.0))
+        // Resets after firing; a single follow-up sample must not immediately refire.
+        XCTAssertFalse(confirmation.sample(now: 26, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 0.8, targetSeconds: 4.0))
+        // Seek generation change resets an in-progress streak.
+        XCTAssertFalse(confirmation.sample(now: 27, eligible: true, seekGeneration: 0,
+            unsustainable: true, aheadSeconds: 0.8, targetSeconds: 4.0))
+        XCTAssertFalse(confirmation.sample(now: 28, eligible: true, seekGeneration: 1,
+            unsustainable: true, aheadSeconds: 0.8, targetSeconds: 4.0))
     }
 
     func testPredictiveCooldownSurvivesAutomaticHandoffAndFreshGrace() {
@@ -7886,6 +8988,12 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(stages, ["candidate_manifest_preparing", "candidate_manifest_prepared"])
         XCTAssertEqual(cached, "true")
         XCTAssertEqual(server.requestCount, 2)
+        XCTAssertTrue(proxy.hasReusableVODPlaylist(url))
+        var reused: String?
+        try await GreenfieldAVPlayerWarmup.prepareManifest(request, deadline: ProcessInfo.processInfo.systemUptime + 2,
+            report: { _, fields in reused = fields["reusedWithoutPrewarmGET"] ?? reused })
+        XCTAssertEqual(reused, "true", "Adoption should avoid a second loopback preflight")
+        XCTAssertEqual(server.requestCount, 2)
         let child = try await firstRewrittenHLSChild(url)
         let (body, response) = try await URLSession.shared.data(from: child)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -8133,6 +9241,25 @@ final class PlaybackNextCoreTests: XCTestCase {
                                        (206, "bytes 0-0/*", "1"), (206, "bytes 0-0/0", "1"), (206, "bytes 0-0/123", "123")] {
             XCTAssertFalse(PlaybackHLSStartupPrimerPolicy.accepts(status: status, contentRange: range, contentLength: length))
         }
+    }
+
+    @MainActor
+    func testResumePrimerFetchesOnlyTheTargetSegmentWithoutWaitingForItsBody() async throws {
+        let playlist = "#EXTM3U\n#EXTINF:4,\n0.ts\n#EXTINF:4,\n1.ts\n#EXTINF:4,\n2.ts\n#EXT-X-ENDLIST\n"
+        let server = try PlaybackRangeTestServer(playlist: playlist, holdsSegmentResponses: true)
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let proxy = AuthenticatedMediaStreamProxy.shared
+        let local = try await proxy.register(upstreamURL: XCTUnwrap(server.url), filename: "resume.m3u8",
+            allowsSelfSignedCertificates: false, jellyfinMediaPath: "/fixture/test.mkv")
+        defer { proxy.unregister(local) }
+        proxy.setPlaylistStart(local, seconds: 5.25, primesResume: true)
+        let (data, _) = try await URLSession.shared.data(from: local)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("TIME-OFFSET=5.250"))
+        try await awaitProxyFixture { server.requestCount >= 2 }
+        XCTAssertEqual(server.requestCount, 2)
+        XCTAssertTrue(server.receivedRequests[1].contains("/1.ts"))
+        XCTAssertTrue(server.receivedRequests[1].lowercased().contains("range: bytes=0-0"))
     }
 
     @MainActor
@@ -8412,7 +9539,7 @@ final class PlaybackNextCoreTests: XCTestCase {
             try await awaitProxyFixture {
                 let details = self.proxyFixtureDetails(trace)
                 return details.contains { $0.contains("stage=upstreamCancellationRequested") }
-                    && details.contains { $0.contains("stage=upstreamTaskCompleted") && $0.contains("errorCode=-999") }
+                    && details.contains { $0.contains("stage=upstreamTaskCompleted") && $0.contains("terminalKind=cancelled") }
             }
             server.releaseResponses()
             let client = URLSession(configuration: .ephemeral)
@@ -9036,6 +10163,344 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(failed["result"], "readerError")
         XCTAssertEqual(failed["errorKind"], "networkMedia.staleFile")
         XCTAssertEqual(failed["status"], "502")
+    }
+
+    func testProxyBodyCoalescerMergesSmallChunksUpToLimit() {
+        var chunks = [Data(repeating: 1, count: 4), Data(repeating: 2, count: 5), Data(repeating: 3, count: 6)]
+        var pending = 15
+        let first = AuthenticatedMediaProxyBodyCoalescer.dequeue(from: &chunks, pendingBytes: &pending, maxBytes: 12)
+        XCTAssertEqual(first?.count, 12)
+        XCTAssertEqual(first, Data(repeating: 1, count: 4) + Data(repeating: 2, count: 5) + Data(repeating: 3, count: 3))
+        XCTAssertEqual(pending, 3)
+        XCTAssertEqual(chunks, [Data(repeating: 3, count: 3)])
+
+        let second = AuthenticatedMediaProxyBodyCoalescer.dequeue(from: &chunks, pendingBytes: &pending, maxBytes: 12)
+        XCTAssertEqual(second, Data(repeating: 3, count: 3))
+        XCTAssertEqual(pending, 0)
+        XCTAssertTrue(chunks.isEmpty)
+        XCTAssertNil(AuthenticatedMediaProxyBodyCoalescer.dequeue(from: &chunks, pendingBytes: &pending, maxBytes: 12))
+
+        // First chunk and EOF flush immediately; small mid-stream chunks coalesce.
+        XCTAssertFalse(AuthenticatedMediaProxyBodyCoalescer.shouldWaitForMore(
+            pendingBytes: 8_192, hasSentFirstChunk: false, upstreamCompleted: false))
+        XCTAssertFalse(AuthenticatedMediaProxyBodyCoalescer.shouldWaitForMore(
+            pendingBytes: 8_192, hasSentFirstChunk: true, upstreamCompleted: true))
+        XCTAssertTrue(AuthenticatedMediaProxyBodyCoalescer.shouldWaitForMore(
+            pendingBytes: 8_192, hasSentFirstChunk: true, upstreamCompleted: false))
+        XCTAssertFalse(AuthenticatedMediaProxyBodyCoalescer.shouldWaitForMore(
+            pendingBytes: 256 * 1024, hasSentFirstChunk: true, upstreamCompleted: false))
+        XCTAssertFalse(AuthenticatedMediaProxyBodyCoalescer.shouldWaitForMore(
+            pendingBytes: 0, hasSentFirstChunk: true, upstreamCompleted: false))
+    }
+
+    @MainActor
+    func testDiagnosticsFileExportsCurrentLaunchAndCorrelatedPlaybackFields() async throws {
+        let suite = "DiagnosticFileFixture-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ring = "fixture.ring"
+        let prior = DiagnosticLogEntry(date: .distantPast, level: .warning,
+            categoryKey: "fixture", messageKey: "prior-launch-only", detail: "")
+        defaults.set(try JSONEncoder().encode([prior]), forKey: ring)
+        let budget = AuthenticationRequestBudget(defaults: nil)
+        let store = DiagnosticLogStore(defaults: defaults, persistenceKey: ring, authenticationBudget: budget)
+        let ticket = try await budget.acquire(.preload)
+        budget.complete(ticket, rejection: .webDAVUnauthorized)
+        let trace = "FD001122"
+        store.record(.info, categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.proxy_transfer_progress", details: [
+                "playbackTraceID": trace, "stage": "readerTimingWindow", "windowBytes": "4096", "w0": "0"
+            ])
+        store.record(.warning, categoryKey: "diagnostics.category.connection",
+                     messageKey: "diagnostics.certificate.pin_mismatch")
+        store.record(.info, categoryKey: "diagnostics.category.media", messageKey: "fixture.playback", details: [
+            "playbackTraceID": trace, "resumeFirstFrameMs": "2414", "seekRecoveryMs": "730",
+            "videoMaximumFrames": "24", "videoFrames": "12", "upstreamEstimatedBitrate": "8000000",
+            "windowBytes": "4096", "range": "bytes=1024-5119", "indexCacheHit": "yes",
+            "routeKind": "directHTTP", "playMethod": "directPlay", "offset": "500", "reportedTotal": "601",
+            "entryCount": "101", "terminalKind": "clientCancellation",
+            "endpoint": "private.example.invalid:5555", "sid": "fixture-secret",
+            "folderPath": "/private/folder", "error": "https://private.example.invalid/private 192.0.2.50"
+        ], retainForPlayback: true)
+        try await awaitProxyFixture { store.entries.last?.messageKey == "fixture.playback" }
+        let file = DiagnosticTextFile(text: store.exportText(currentLaunchOnly: true)).makeFileWrapper()
+        let bytes = try XCTUnwrap(file.regularFileContents)
+        let text = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        for value in ["playbackTraceID=FD001122", "resumeFirstFrameMs=2414", "seekRecoveryMs=730",
+                      "videoMaximumFrames=24", "videoFrames=12", "upstreamEstimatedBitrate=8000000",
+                      "windowBytes=4096", "range=bytes=1024-5119", "indexCacheHit=yes",
+                      "playMethod=directPlay", "offset=500", "reportedTotal=601", "entryCount=101",
+                      "terminalKind=clientCancellation", "w0=0", "launchCertificateWarnings=1",
+                      "authenticationPath=preload", "failuresInEpisode=1", "failureLimitPerFiveMinutes=2"] {
+            XCTAssertTrue(text.contains(value), value)
+        }
+        for privateValue in ["prior-launch-only", "private.example.invalid", "192.0.2.50", "/private", "fixture-secret"] {
+            XCTAssertFalse(text.contains(privateValue), privateValue)
+        }
+        XCTAssertTrue(store.exportText().contains("prior-launch-only"))
+    }
+
+    @MainActor
+    func testPlaybackExportPreservesReaderWindowsAndTraceAnchorsDuringOtherPlayback() async throws {
+        let name = "diagnostic-trace-rotation-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = DiagnosticLogStore(defaults: defaults, persistenceKey: "entries")
+        let trace = "ABCDEF10"
+        store.record(.info, categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.playback.next.route_selected",
+            details: ["playbackTraceID": trace, "routeKind": "localRangeProxy", "playMethod": "directPlay"],
+            retainForPlayback: true)
+        store.record(.info, categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.proxy_transfer_progress", details: [
+                "playbackTraceID": trace, "stage": "readerTimingWindow", "windowBytes": "4096",
+                "w0": "0", "range": "bytes=512-4607"
+            ])
+        store.record(.info, categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.iso_prepared",
+            details: ["playbackTraceID": trace, "indexCacheHit": "yes"], retainForPlayback: true)
+        for index in 0...1_000 {
+            store.record(.info, categoryKey: "test", messageKey: "other_trace_flood",
+                         details: ["playbackTraceID": "ABCDEF20", "index": String(index)], retainForPlayback: true)
+        }
+        try await awaitProxyFixture { store.entries.last?.detail.contains("index=1000") == true }
+        let exported = store.exportText(currentLaunchOnly: true)
+        for field in ["routeKind=localRangeProxy", "playMethod=directPlay", "windowBytes=4096",
+                      "range=bytes=512-4607", "w0=0", "indexCacheHit=yes"] {
+            XCTAssertTrue(exported.contains(field), field)
+        }
+        store.clear()
+        let empty = store.exportText(currentLaunchOnly: true)
+        XCTAssertTrue(empty.contains("readerWindowStatus=notObserved"))
+        XCTAssertTrue(empty.contains("isoIndexStatus=notObserved"))
+        XCTAssertFalse(empty.contains(trace))
+    }
+
+    @MainActor
+    func testFirstHLSSegmentWaitSurvivesSubsequentSegmentsAndLogRotation() async throws {
+        let suite = "fixture.hls-first." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DiagnosticLogStore(defaults: defaults)
+        let trace = "ABCDEF30"
+        for details in [
+            ["hlsFirstSegmentWaitMs": "6700", "hlsSegmentRequestToFirstByteMs": "6700"],
+            ["hlsSegmentRequestToFirstByteMs": "125", "hlsSegmentArrivalIntervalMs": "4000"]
+        ] {
+            store.record(.info, categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.media.proxy_transfer_finished",
+                details: details.merging(["playbackTraceID": trace]) { _, new in new })
+        }
+        for index in 0...1_001 {
+            store.record(.info, categoryKey: "test", messageKey: "rotation_fixture",
+                         details: ["index": String(index)])
+        }
+        try await awaitProxyFixture { store.entries.last?.detail.contains("index=1001") == true }
+        let text = store.exportText(currentLaunchOnly: true)
+        XCTAssertTrue(text.contains("hlsFirstSegmentWaitMs=6700"))
+        XCTAssertTrue(text.contains("hlsSegmentArrivalIntervalMs=4000"))
+        XCTAssertFalse(store.entries.contains { $0.detail.contains("hlsFirstSegmentWaitMs") })
+    }
+
+    @MainActor
+    func testProcessLaunchAnchorsSurviveRelaunchAndRespectExportScope() throws {
+        let suite = "fixture.launch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = DiagnosticLogStore(defaults: defaults)
+        first.recordProcessPhase("launched")
+        first.recordProcessPhase("background")
+        let second = DiagnosticLogStore(defaults: defaults)
+        second.recordProcessPhase("launched")
+        second.recordProcessPhase("active")
+        let all = second.exportText().split(separator: "\n").filter { $0.hasPrefix("processLaunchID=") }
+        XCTAssertEqual(all.count, 2)
+        XCTAssertTrue(all.first?.contains("lastScenePhase=background") == true)
+        XCTAssertTrue(all.last?.contains("lastScenePhase=active") == true)
+        let current = second.exportText(currentLaunchOnly: true).split(separator: "\n")
+            .filter { $0.hasPrefix("processLaunchID=") }
+        XCTAssertEqual(current, Array(all.suffix(1)))
+        second.clear()
+        XCTAssertFalse(second.exportText().contains("processLaunchID="))
+    }
+
+    @MainActor
+    func testWiFiOriginalResumeKeepsStartupRangesAndLateTerminalEvidenceAfterLogRotation() async throws {
+        let suite = "resume-range-evidence-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DiagnosticLogStore(defaults: defaults)
+        func record(_ key: String, trace: String, _ fields: [String: String] = [:]) {
+            store.record(.info, categoryKey: "fixture", messageKey: key,
+                         details: fields.merging(["playbackTraceID": trace]) { value, _ in value })
+        }
+        func start(_ trace: String, entry: String = "jellyfin.detail.continue",
+                   resume: String = "yes", network: String = "wifi", route: String = "direct") {
+            record("diagnostics.playback.cold_start.t0_play_tap", trace: trace,
+                   ["entrySource": entry, "isResume": resume, "networkType": network])
+            record("diagnostics.playback.cold_start.t1_media_url_ready", trace: trace,
+                   ["route": route, "viaLocalProxy": "yes"])
+        }
+        func range(_ trace: String, _ stage: String, index: String, token: String) {
+            let key = stage == "upstreamRequestIssued" ? "proxy_transfer_started" : "proxy_transfer_finished"
+            record("diagnostics.media.\(key)", trace: trace,
+                   ["stage": stage, "proxyKind": "mediaRange", "startupPrimer": "false",
+                    "transferID": "range-fixture", "upstreamTaskIndex": index, "fixtureToken": token])
+        }
+        start("ABCDEF11")
+        range("ABCDEF11", "upstreamRequestIssued", index: "1", token: "opening-range")
+        range("ABCDEF11", "upstreamBodyProgress", index: "1", token: "startup-body")
+        record("diagnostics.playback.cold_start.t4_resume_plus_two", trace: "ABCDEF11")
+        range("ABCDEF11", "upstreamTaskCompleted", index: "1", token: "late-startup-terminal")
+        range("ABCDEF11", "upstreamRequestIssued", index: "2", token: "after-t4")
+        range("ABCDEF11", "upstreamTaskCompleted", index: "2", token: "after-t4-terminal")
+        start("ABCDEF12", resume: "no")
+        start("ABCDEF13", network: "cellular")
+        start("ABCDEF14", entry: "player.dsmFile")
+        start("ABCDEF15", entry: "player.smb")
+        start("ABCDEF16", route: "hls")
+        for trace in ["ABCDEF12", "ABCDEF13", "ABCDEF14", "ABCDEF15", "ABCDEF16"] {
+            range(trace, "upstreamRequestIssued", index: "1", token: "unrelated-range")
+        }
+        start("ABCDEF17")
+        range("ABCDEF17", "upstreamRequestIssued", index: "1", token: "before-user-seek")
+        record("diagnostics.playback.next.seek_started", trace: "ABCDEF17")
+        range("ABCDEF17", "upstreamRequestIssued", index: "2", token: "user-seek-range")
+        for index in 0...1_000 { record("flood-\(index)", trace: "ABCDEF21") }
+        try await awaitProxyFixture { store.entries.last?.messageKey == "flood-1000" }
+        XCTAssertFalse(store.entries.contains { $0.detail.contains("opening-range") })
+        let export = store.exportText(currentLaunchOnly: true)
+        for token in ["opening-range", "startup-body", "late-startup-terminal", "before-user-seek"] {
+            XCTAssertTrue(export.contains("fixtureToken=\(token)"), token)
+        }
+        XCTAssertTrue(export.contains("resumeRangeEvidenceRows=3"))
+        XCTAssertTrue(export.contains("resumeRangeStop=t4_resume_plus_two"))
+        XCTAssertTrue(export.contains("resumeRangeStop=seek_started"))
+        XCTAssertTrue(export.contains("rangeObservedUptimeMs="))
+        XCTAssertFalse(export.contains("fixtureToken=after-t4,"))
+        XCTAssertFalse(export.contains("fixtureToken=unrelated-range"))
+        XCTAssertFalse(export.contains("fixtureToken=user-seek-range"))
+    }
+
+    @MainActor
+    func testSameLaunchResumeSurvivesRouteChurnAndIdentifiesExportSchema() async throws {
+        let suite = "trace-churn-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DiagnosticLogStore(defaults: defaults)
+        for trace in ["ABCDEF21", "ABCDEF22", "ABCDEF23"] {
+            store.record(.info, categoryKey: "fixture", messageKey: "diagnostics.playback.cold_start.t0_play_tap",
+                         details: ["playbackTraceID": trace, "entrySource": "jellyfin.detail.continue",
+                                   "isResume": "yes", "networkType": "wifi"])
+            store.record(.info, categoryKey: "fixture", messageKey: "diagnostics.playback.cold_start.t1_media_url_ready",
+                         details: ["playbackTraceID": trace, "route": "direct", "viaLocalProxy": "yes"])
+        }
+        for index in 1...1_001 {
+            store.record(.info, categoryKey: "fixture", messageKey: "churn-\(index)",
+                         details: ["playbackTraceID": String(format: "%08X", 100 + index % 30)])
+        }
+        try await awaitProxyFixture { store.entries.last?.messageKey == "churn-1001" }
+        let export = store.exportText(currentLaunchOnly: true)
+        XCTAssertTrue(export.contains("diagnosticExportSchema=2"))
+        XCTAssertTrue(export.contains("diagnosticExportComplete=yes"))
+        for trace in ["ABCDEF21", "ABCDEF22", "ABCDEF23"] {
+            XCTAssertTrue(export.contains("playbackTraceID=\(trace), resumeRangeEvidenceStatus=notObserved"), trace)
+        }
+    }
+
+    @MainActor
+    func testReaderExportSeparatesCancelledZeroFromReaderFailureAfterLogRotation() async throws {
+        let name = "diagnostic-reader-zero-(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = DiagnosticLogStore(defaults: defaults, persistenceKey: "entries")
+        for (id, terminal, w0) in [("first", "idleTimeout", "1"), ("second", "playerClosedRequest", "0"),
+                                   ("third", "readerFailure", "1")] {
+            store.record(.info, categoryKey: "diagnostics.category.media",
+                messageKey: "diagnostics.media.proxy_transfer_progress", details: [
+                    "playbackTraceID": "ABCDEF10", "stage": "readerTimingWindow", "windowBytes": "0",
+                    "w0": w0, "pendingWait": "reader", "readerTerminalKind": terminal, "transferID": id,
+                    "readerZeroWindowKind": w0 == "1" ? "readerWait" : "cancelled"
+                ])
+        }
+        // Push all the exceptional windows out of the normal ring; first/last
+        // positive-byte anchors must not be the only surviving window evidence.
+        for index in 0...1_000 {
+            store.record(.info, categoryKey: "test", messageKey: "fixture.reader_flood",
+                         details: ["index": String(index)])
+        }
+        try await awaitProxyFixture { store.entries.last?.detail.contains("index=1000") == true }
+        let exported = store.exportText(currentLaunchOnly: true)
+        XCTAssertTrue(exported.contains("windows=3, w0=2, cancelledEmptyReaderWindows=1"))
+        for outcome in ["idleTimeout", "playerClosedRequest", "readerFailure"] {
+            XCTAssertTrue(exported.contains("readerTerminalKind=\(outcome)"), outcome)
+        }
+    }
+
+    @MainActor
+    func testDiagnosticExportRetainsLatest407AfterTelemetryRollsOver() async throws {
+        let suite = "Diagnostic407Fixture-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ringKey = "fixture.ring"
+        let now = Date()
+        let telemetry = DiagnosticLogEntry(date: now, level: .info,
+            categoryKey: "diagnostics.category.media", messageKey: "fixture.telemetry", detail: "")
+        let old = Array(repeating: telemetry, count: 999)
+        defaults.set(try JSONEncoder().encode(old), forKey: ringKey)
+        let store = DiagnosticLogStore(defaults: defaults, persistenceKey: ringKey)
+        store.record(.warning, categoryKey: "diagnostics.category.connection",
+            messageKey: "diagnostics.login.source_blocked", details: ["apiCode": "407", "reason": "fixture407"])
+        try await awaitProxyFixture { store.entries.last?.messageKey == "diagnostics.login.source_blocked" }
+        // Flood asynchronously through the real export ring without printing
+        // a full ring of data in the fixture's test output.
+        let telemetryAfter = Array(repeating: telemetry, count: 1000)
+        defaults.set(try JSONEncoder().encode(telemetryAfter), forKey: ringKey)
+        let reopened = DiagnosticLogStore(defaults: defaults, persistenceKey: ringKey)
+        XCTAssertTrue(reopened.exportText().contains("reason=fixture407"))
+    }
+
+    func testProxyCancellationSeparatesPlayerDisconnectFromTransportFailure() {
+        XCTAssertEqual(PlaybackProxyTermination.cancellationReason(
+            source: "clientFailed", error: NWError.posix(.ECONNRESET)), "playerClosedRequest")
+        XCTAssertEqual(PlaybackProxyTermination.cancellationReason(
+            source: "routeRevoked", error: URLError(.cancelled)), "routeRevoked")
+        XCTAssertNil(PlaybackProxyTermination.cancellationReason(
+            source: "clientFailed", error: NWError.posix(.ETIMEDOUT)))
+        XCTAssertNil(PlaybackProxyTermination.cancellationReason(
+            source: "upstreamFinished", error: URLError(.networkConnectionLost)))
+    }
+
+    func testNetworkReaderTimelineSuppressesOnlyEmptyConsumerDisconnectWindow() {
+        var consumer = NetworkMediaProxyTransferTimeline.Summary(startedAt: 10, endedAt: 12.9)
+        consumer.pending = .consumer
+        consumer.consumerWait = 2.9
+        consumer.maxConsumerWait = 2.9
+        XCTAssertTrue(consumer.isEmptyConsumerDisconnect)
+
+        var reader = NetworkMediaProxyTransferTimeline.Summary(startedAt: 10, endedAt: 12.9)
+        reader.pending = .reader
+        reader.readerWait = 2.9
+        reader.maxReaderWait = 2.9
+        XCTAssertFalse(reader.isEmptyConsumerDisconnect)
+        XCTAssertEqual(reader.fields()["w0"], "1")
+        XCTAssertEqual(consumer.fields()["w0"], "0")
+        for terminal in ["playerClosedRequest", "cancelled", "cancelled:routeRevoked"] {
+            XCTAssertEqual(reader.fields(terminalKind: terminal)["w0"], "0")
+            XCTAssertEqual(reader.fields(terminalKind: terminal)["readerZeroWindowKind"], "cancelled")
+            XCTAssertEqual(reader.fields(terminalKind: terminal)["readerTerminalKind"], terminal)
+        }
+        for terminal in ["idleTimeout", "readerFailure"] {
+            XCTAssertEqual(reader.fields(terminalKind: terminal)["w0"], "1")
+            XCTAssertEqual(reader.fields(terminalKind: terminal)["readerZeroWindowKind"], "readerWait")
+            XCTAssertEqual(reader.fields(terminalKind: terminal)["readerTerminalKind"], terminal)
+        }
+
+        var delivered = consumer
+        delivered.chunks = 1
+        delivered.bytes = 1024
+        XCTAssertFalse(delivered.isEmptyConsumerDisconnect)
+        XCTAssertEqual(delivered.fields()["w0"], "0")
     }
 
     private static func parseDiagnosticDetail(_ detail: String) -> [String: String] {
@@ -9673,6 +11138,66 @@ final class PlaybackNextCoreTests: XCTestCase {
             "Cancelling one route must not invalidate the shared upstream session")
         let (_, missing) = try await URLSession.shared.data(from: first)
         XCTAssertEqual((missing as? HTTPURLResponse)?.statusCode, 404)
+    }
+
+    @MainActor
+    func testOriginalRangeReopenAfterCancellingARequestWithoutHeaders() async throws {
+        let server = try PlaybackRangeTestServer(payload: Data("0123456789abcdef".utf8))
+        defer { server.stop() }
+        await fulfillment(of: [server.ready], timeout: 3)
+        let upstream = try XCTUnwrap(server.url)
+        let proxy = AuthenticatedMediaStreamProxy.shared
+        let completed = try await proxy.registerOriginalStream(upstreamURL: upstream,
+            filename: "fixture.mkv", allowsSelfSignedCertificates: false)
+        defer { proxy.unregister(completed) }
+        let original = try PlaybackRawHTTPClient(url: completed, range: "bytes=0-3")
+        defer { original.close() }
+        let initialResponse = try await original.response()
+        XCTAssertTrue(initialResponse.contains("206 Partial Content"))
+        XCTAssertTrue(initialResponse.hasSuffix("\r\n\r\n0123"))
+        proxy.unregister(completed)
+
+        server.holdResponses()
+        let waitingTrace = String(UUID().uuidString.prefix(8))
+        let waiting = try await proxy.registerOriginalStream(upstreamURL: upstream,
+            filename: "fixture.mkv", allowsSelfSignedCertificates: false, playbackTraceID: waitingTrace)
+        defer { proxy.unregister(waiting) }
+        let waitingClient = try PlaybackRawHTTPClient(url: waiting, range: "bytes=0-3")
+        defer { waitingClient.close() }
+        try await awaitProxyFixture { server.requestCount == 2 }
+        proxy.unregister(waiting)
+
+        let reopenedTrace = String(UUID().uuidString.prefix(8))
+        let reopened = try await proxy.registerOriginalStream(upstreamURL: upstream,
+            filename: "fixture.mkv", allowsSelfSignedCertificates: false, playbackTraceID: reopenedTrace)
+        defer { proxy.unregister(reopened) }
+        XCTAssertNotEqual(waiting, reopened)
+        let replay = try PlaybackRawHTTPClient(url: reopened, range: "bytes=0-3")
+        defer { replay.close() }
+        try await awaitProxyFixture { server.requestCount == 3 }
+        proxy.unregister(waiting)
+        try await awaitProxyFixture {
+            self.proxyFixtureDetails(waitingTrace).contains {
+                $0.contains("stage=upstreamTaskCompleted") && $0.contains("upstreamHeadersObserved=false")
+                    && $0.contains("taskReceivedBytes=0") && $0.contains("terminalKind=cancelled")
+            }
+        }
+        let closedResponse = try await waitingClient.response()
+        XCTAssertTrue(closedResponse.isEmpty)
+
+        server.releaseResponses()
+        let replayResponse = try await replay.response()
+        XCTAssertTrue(replayResponse.contains("206 Partial Content"))
+        XCTAssertTrue(replayResponse.hasSuffix("\r\n\r\n0123"))
+        let offset = try PlaybackRawHTTPClient(url: reopened, range: "bytes=12-15")
+        defer { offset.close() }
+        let offsetResponse = try await offset.response()
+        XCTAssertTrue(offsetResponse.lowercased().contains("content-range: bytes 12-15/16"))
+        XCTAssertTrue(offsetResponse.hasSuffix("\r\n\r\ncdef"))
+        XCTAssertEqual(server.requestCount, 4)
+        XCTAssertFalse(proxyFixtureDetails(reopenedTrace).contains {
+            $0.contains("stage=upstreamCancellationRequested")
+        })
     }
 
     @MainActor
@@ -10418,6 +11943,7 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertTrue(controls.selectAudioWithSharedSeek { selections += 1; return true })
         XCTAssertEqual(selections, 1)
         XCTAssertEqual(targets, [91.125])
+        XCTAssertTrue(controls.seekRecoversAudioTrack)
         XCTAssertFalse(controls.isPlaying)
         XCTAssertTrue(controls.hasPendingSeek)
         controls.seekDidComplete(true)
@@ -10426,6 +11952,9 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertFalse(controls.hasPendingSeek)
         XCTAssertFalse(controls.isPlaying)
         XCTAssertFalse(controls.hasAdvancedForSteadyBuffer(91.125, initialPosition: 0))
+        XCTAssertFalse(controls.hasAdvancedForSteadyBuffer(91.2, initialPosition: 0),
+                       "A paused preview must not restore the steady-state buffer")
+        controls.isPlaying = true
         XCTAssertTrue(controls.hasAdvancedForSteadyBuffer(91.2, initialPosition: 0))
     }
 
@@ -10531,6 +12060,64 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(targets, [115.25, 130.25, 115.25])
         XCTAssertEqual(controls.currentSeconds, 115.25)
         XCTAssertTrue(controls.hasPendingSeek)
+    }
+
+    @MainActor
+    func testDSMTransportStreamKeepsEstablishedDurationForDeepSeek() {
+        let url = URL(string: "http://127.0.0.1:8080/fixture.m2ts")!
+        let intent = PlaybackIntent(sourceKind: .dsmFile, contentKind: .video,
+            itemIdentity: PlaybackItemIdentity(sourceKind: .dsmFile, itemID: "fixture-m2ts"),
+            displayTitle: "Fixture", directURL: url)
+        let plan = PlaybackPlanningPolicy.makePlan(intent: intent, url: url, byteLength: 31_610_000_000)
+        let controls = GreenfieldPlaybackControls()
+        controls.beginSession(renderingPlanID: plan.id)
+        controls.isReady = true
+        controls.isSeekable = true
+        var target: Double?
+        controls.seekPlayback = { target = $0 }
+
+        controls.updateKSTimelineDuration(6_643, plan: plan)
+        controls.updateKSTimelineDuration(2_651, plan: plan)
+        XCTAssertEqual(controls.durationSeconds, 6_643)
+        controls.seek(to: 0.5)
+        XCTAssertEqual(target, 3_321.5)
+        controls.seekDidComplete(true)
+        controls.seek(to: 0.85)
+        XCTAssertEqual(target ?? -1, 5_646.55, accuracy: 0.001)
+
+        let next = PlaybackPlanningPolicy.makePlan(intent: intent, url: url, byteLength: 31_610_000_000)
+        controls.beginSession(renderingPlanID: next.id)
+        controls.updateKSTimelineDuration(2_651, plan: next)
+        XCTAssertEqual(controls.durationSeconds, 2_651)
+    }
+
+    @MainActor
+    func testSMBTransportTimelineUsesEstablishedDurationForTapAndDrag() throws {
+        let url = URL(string: "http://127.0.0.1:8080/fixture.m2ts")!
+        let intent = PlaybackIntent(sourceKind: .webDAVFile, contentKind: .video,
+            itemIdentity: PlaybackItemIdentity(sourceKind: .webDAVFile, itemID: "smb-m2ts-fixture"),
+            displayTitle: "Fixture", directURL: url)
+        // NetworkMedia playback (including SMB) uses the shared byte-addressed file route.
+        let origin = URL(string: "smb://fixture.invalid/share")!
+        let plan = PlaybackPlanningPolicy.makePlan(intent: intent, url: url, originURL: origin, byteLength: 31_610_000_000)
+        XCTAssertEqual(plan.primaryRoute.routeKind, .localRangeProxy)
+        let controls = GreenfieldPlaybackControls()
+        controls.beginSession(renderingPlanID: plan.id)
+        controls.isReady = true
+        controls.isSeekable = true
+        var target: Double?
+        controls.seekPlayback = { target = $0 }
+        controls.updateKSTimelineDuration(6_643, plan: plan)
+        controls.updateKSTimelineDuration(1_050, plan: plan)
+
+        let trackWidth = 674.0
+        for (endX, expected) in [(337.0, 3_321.5), (572.9, 5_646.55)] {
+            let fraction = try XCTUnwrap(VideoPlayerGesturePolicy.timelineFraction(
+                at: endX, width: trackWidth, rightToLeft: false))
+            controls.seek(to: fraction)
+            XCTAssertEqual(try XCTUnwrap(target), expected, accuracy: 0.001)
+            controls.seekDidComplete(true)
+        }
     }
 
     @MainActor
@@ -10699,6 +12286,7 @@ final class PlaybackNextCoreTests: XCTestCase {
         controls.durationSeconds = 7_535
         controls.isReady = true
         controls.isSeekable = true
+        controls.isPlaying = true
         controls.currentSeconds = 6_232
         controls.seekPlayback = { _ in }
         XCTAssertFalse(controls.hasAdvancedForSteadyBuffer(6_232, initialPosition: 6_232))
@@ -10708,6 +12296,10 @@ final class PlaybackNextCoreTests: XCTestCase {
                        "Old callbacks while seeking cannot restore the steady buffer")
         controls.seekDidComplete(true)
         XCTAssertFalse(controls.hasAdvancedForSteadyBuffer(6_144, initialPosition: 6_232))
+        XCTAssertFalse(controls.hasAdvancedForSteadyBuffer(6_233, initialPosition: 6_232))
+        controls.isTransportBuffering = true
+        XCTAssertFalse(controls.hasAdvancedForSteadyBuffer(6_144.1, initialPosition: 6_232))
+        controls.isTransportBuffering = false
         XCTAssertTrue(controls.hasAdvancedForSteadyBuffer(6_144.1, initialPosition: 6_232),
                       "Backward seek must not wait until playback passes 6,232 again")
         controls.seekSeconds(6_400)
@@ -12170,8 +13762,8 @@ final class PlaybackNextCoreTests: XCTestCase {
         let result = try await coordinator.prepare(intent)
         let events = await recorder.events
         XCTAssertEqual(result.completedPreloadBytes, 0)
-        XCTAssertFalse(events.contains { $0.name == .preloadCompleted })
-        XCTAssertEqual(events.first { $0.name == .preloadCancelled }?.metrics["reason"], "bytesNotMaterialized")
+        XCTAssertFalse(events.contains { $0.name == .preloadStarted || $0.name == .preloadCompleted })
+        XCTAssertEqual(events.first { $0.name == .preloadSkipped }?.metrics["reason"], "readerDoesNotPreload")
     }
 
     func testFailedPreloadDoesNotRemainActiveOrCompleted() async throws {
@@ -12340,7 +13932,7 @@ final class PlaybackNextCoreTests: XCTestCase {
 
         let result = try await coordinator.prepare(intent)
         let routeEvents = await recorder.events.filter { $0.name == .routeSelected }
-        let preloadEvents = await recorder.events.filter { $0.name == .preloadCancelled }
+        let preloadEvents = await recorder.events.filter { $0.name == .preloadSkipped }
 
         XCTAssertEqual(result.plan.enginePolicy, .ksPlayer)
         XCTAssertEqual(result.plan.preloadPolicy.startupBytes, 512 * 1024)
@@ -12394,6 +13986,13 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertEqual(PlaybackPlanningPolicy.steadyStateBufferSeconds(
             routeKind: .localRangeProxy, upstreamAddressKind: .privateIP, startupSeconds: 6
         ), 6)
+        // Direct HTTP playback over public/private networks also lifts steady-state reserve after startup.
+        XCTAssertEqual(PlaybackPlanningPolicy.steadyStateBufferSeconds(
+            routeKind: .directHTTP, upstreamAddressKind: .publicDomain, startupSeconds: 1.5
+        ), 4)
+        XCTAssertEqual(PlaybackPlanningPolicy.steadyStateBufferSeconds(
+            routeKind: .directHTTP, upstreamAddressKind: .loopback, startupSeconds: 1.5
+        ), 1.5)
     }
 
     func testSessionCoordinatorRecordsColdStartAndRuntimeEvents() async throws {
@@ -12467,7 +14066,7 @@ final class PlaybackNextCoreTests: XCTestCase {
         XCTAssertTrue(allNames.contains(.qualityChanged))
         XCTAssertTrue(allNames.contains(.routeSelected))
         XCTAssertTrue(names.contains(.ioOpened))
-        XCTAssertTrue(names.contains(.preloadCancelled))
+        XCTAssertTrue(names.contains(.preloadSkipped))
         XCTAssertFalse(names.contains(.preloadCompleted))
         XCTAssertTrue(names.contains(.seekRecovered))
         XCTAssertTrue(names.contains(.audioTrackChanged))

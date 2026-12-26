@@ -22,25 +22,57 @@ struct FolderTransportControls {
     let openQueue: () -> Void
 }
 
-struct FolderTransportRow<PlayButton: View>: View {
+struct FolderTransportRow<PlaybackButtons: View>: View {
+    enum Layout { case inline, stacked }
+
     let controls: FolderTransportControls
     var didInteract: () -> Void = {}
-    @ViewBuilder let playButton: () -> PlayButton
+    let layout: Layout
+    @ViewBuilder let playbackButtons: () -> PlaybackButtons
 
     var body: some View {
-        HStack(spacing: AppTheme.controlSpacing) {
-            button(controls.repeatMode.symbol, label: "player.queue.repeat", id: "playback.queue.repeat",
-                   action: controls.cycleRepeat)
-                .foregroundStyle(controls.repeatMode == .off ? .white.opacity(0.45) : AppTheme.accent)
-                .accessibilityValue(Text(controls.repeatMode.label))
-            button("backward.end.fill", label: "player.queue.previous", id: "playback.queue.previous",
-                   action: controls.previous)
-            playButton()
-            button("forward.end.fill", label: "player.queue.next", id: "playback.queue.next",
-                   action: controls.next)
-            button("list.bullet", label: "player.queue.title", id: "playback.queue.open", action: controls.openQueue)
+        Group {
+            switch layout {
+            case .inline:
+                HStack(spacing: 6) {
+                    repeatButton
+                    previousButton
+                    playbackButtons()
+                    nextButton
+                    queueButton
+                }
+            case .stacked:
+                VStack(spacing: 4) {
+                    playbackButtons()
+                    HStack(spacing: AppTheme.controlSpacing) {
+                        repeatButton
+                        previousButton
+                        nextButton
+                        queueButton
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var repeatButton: some View {
+        button(controls.repeatMode.symbol, label: "player.queue.repeat", id: "playback.queue.repeat",
+               action: controls.cycleRepeat)
+            .foregroundStyle(controls.repeatMode == .off ? .white.opacity(0.45) : AppTheme.accent)
+            .accessibilityValue(Text(controls.repeatMode.label))
+    }
+
+    private var previousButton: some View {
+        button("backward.end.fill", label: "player.queue.previous", id: "playback.queue.previous", action: controls.previous)
+    }
+
+    private var nextButton: some View {
+        button("forward.end.fill", label: "player.queue.next", id: "playback.queue.next", action: controls.next)
+    }
+
+    private var queueButton: some View {
+        button("list.bullet", label: "player.queue.title", id: "playback.queue.open", action: controls.openQueue)
     }
 
     private func button(_ symbol: String, label: LocalizedStringKey, id: String, action: (() -> Void)?) -> some View {
@@ -53,6 +85,7 @@ struct FolderTransportRow<PlayButton: View>: View {
                 .frame(width: 44, height: 48)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(action == nil)
         .opacity(action == nil ? 0.35 : 1)
         .accessibilityLabel(Text(label))
@@ -65,43 +98,48 @@ struct NowPlayingListView: View {
     var alignsToCurrent = false
     var close: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
-    @State private var isEditing = false
-    @Namespace private var queueCoordinates
+    @State private var editMode: EditMode = .inactive
 
     var body: some View {
-        if alignsToCurrent {
-            VStack(spacing: 0) {
-                audioHeader
-                GeometryReader { viewport in
-                    queueList(durationTrailing: viewport.size.width - 66)
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
-                        .environment(\.editMode, .constant(isEditing ? .active : .inactive))
-                }
-            }
-            .background(AudioPlayerPanelAppearance.background)
-            .foregroundStyle(.white)
-            .tint(AppTheme.accent)
-        } else {
-            NavigationStack {
-                queueList(durationTrailing: nil)
-                    .navigationTitle("player.queue.title")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { clearButton }
-                        ToolbarItem(placement: .confirmationAction) {
-                            HStack(spacing: 12) {
-                                if canReorder { EditButton() }
-                                MediaNavigationActionButton(Text("action.done"), action: closeQueue)
-                                    .accessibilityIdentifier("audio.player.queue.close")
+        Group {
+            if alignsToCurrent {
+                audioQueue
+            } else {
+                NavigationStack {
+                    queueList(durationTrailing: nil)
+                        .navigationTitle("player.queue.title")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                queueCloseButton
+                            }
+                            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                                clearButton
+                                if canEnterEdit || editMode.isEditing { EditButton() }
                             }
                         }
-                    }
+                }
             }
         }
+        .environment(\.editMode, $editMode)
+        .accessibilityAction(.escape) { closeQueue() }
     }
 
-    private var canReorder: Bool { playback.canEditQueue && playback.queue.count > 1 }
+    private var audioQueue: some View {
+        VStack(spacing: 0) {
+            audioHeader
+            GeometryReader { viewport in
+                queueList(durationTrailing: viewport.frame(in: .global).maxX - 66)
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+            }
+        }
+        .background(AudioPlayerPanelAppearance.background)
+        .foregroundStyle(.white)
+        .tint(AppTheme.accent)
+    }
+
+    private var canEnterEdit: Bool { playback.canEditQueue && playback.queue.count > 0 }
 
     private var clearButton: some View {
         Button("player.queue.clear", role: .destructive, action: playback.clearQueue)
@@ -112,21 +150,24 @@ struct NowPlayingListView: View {
         if let close { close() } else { dismiss() }
     }
 
-    private var editTitle: LocalizedStringKey { isEditing ? "action.done" : "action.edit" }
+    private var editTitle: LocalizedStringKey { editMode.isEditing ? "action.done" : "action.edit" }
+
+    private var queueCloseButton: some View {
+        MediaNavigationActionButton(Text("action.close"), action: closeQueue)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("audio.player.queue.close")
+    }
 
     private var audioHeader: some View {
         HStack(spacing: 12) {
-            clearButton
-                .foregroundStyle(.white.opacity(0.7))
-                .font(.subheadline)
-                .frame(minHeight: 44)
+            queueCloseButton
             Text("player.queue.title")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity)
-            if canReorder {
+            if canEnterEdit || editMode.isEditing {
                 Button {
-                    isEditing.toggle()
+                    editMode = editMode.isEditing ? .inactive : .active
                 } label: {
                     ZStack {
                         Text("action.edit").hidden()
@@ -141,13 +182,10 @@ struct NowPlayingListView: View {
                 .accessibilityLabel(Text(editTitle))
                 .accessibilityIdentifier("audio.player.queue.edit")
             }
-            Button(action: closeQueue) {
-                Image(systemName: "xmark")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(Text("action.done"))
-            .accessibilityIdentifier("audio.player.queue.close")
+            clearButton
+                .foregroundStyle(.white.opacity(0.7))
+                .font(.subheadline)
+                .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
         .padding(.leading, 16)
@@ -176,17 +214,20 @@ struct NowPlayingListView: View {
 
                 Section {
                     ForEach(playback.queue.playbackOrder) { item in
-                        row(item, durationTrailing: durationTrailing)
-                            .id(item.id)
+                        QueueTrackRow(
+                            playback: playback,
+                            item: item,
+                            isEditing: editMode.isEditing,
+                            durationTrailing: durationTrailing
+                        )
+                        .id(item.id)
                     }
                     .onMove { offsets, destination in
                         playback.move(fromOffsets: offsets, toOffset: destination)
                     }
-                    .moveDisabled(!playback.canEditQueue)
-                    .deleteDisabled(!playback.canEditQueue)
+                    .moveDisabled(!playback.canEditQueue || playback.queue.count < 2)
                 }
             }
-            .coordinateSpace(name: queueCoordinates)
             .task {
                 guard alignsToCurrent, let current = playback.queue.current?.id else { return }
                 await Task.yield()
@@ -201,49 +242,62 @@ struct NowPlayingListView: View {
             }
         }
     }
+}
 
-    private func row(_ item: MediaPlaybackRequest, durationTrailing: CGFloat?) -> some View {
+/// Keep native List row edges from accumulating fractional heights when a
+/// track title takes two lines while the reorder control is present.
+private struct QueueTrackHeightLayout: Layout {
+    let alignsHeight: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: alignsHeight ? size.height.rounded(.up) : size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: bounds.width, height: nil)
+        )
+    }
+}
+
+private struct QueueTrackRow: View {
+    let playback: FolderPlaybackSession
+    let item: MediaPlaybackRequest
+    let isEditing: Bool
+    let durationTrailing: CGFloat?
+    @State private var durationInset: CGFloat = 0
+
+    var body: some View {
         let selected = item.id == playback.queue.current?.id
+        let title = playback.title(for: item)
         let duration = Self.durationText(playback.rowDurations[item.id], fallback: item.totalDurationSeconds)
-        return Button {
-            playback.select(id: item.id)
-        } label: {
-            HStack(spacing: 12) {
-                if selected {
-                    Image(systemName: "speaker.wave.2.fill")
-                        .accessibilityHidden(true)
+        Group {
+            if durationTrailing != nil {
+                QueueTrackHeightLayout(alignsHeight: isEditing) {
+                    contents(title: title, duration: duration, selected: selected)
                 }
-                Text(playback.title(for: item))
-                    .lineLimit(2)
-                Spacer()
-                if durationTrailing == nil {
-                    durationLabel(duration)
-                }
+            } else {
+                contents(title: title, duration: duration, selected: selected)
             }
-            .foregroundStyle(selected ? AppTheme.accent : .primary)
-            .padding(.trailing, durationTrailing == nil ? 0 : 104)
-            .frame(maxWidth: .infinity, minHeight: alignsToCurrent ? 30 : nil, alignment: .leading)
-            .overlay(alignment: .leading) {
-                if let durationTrailing {
-                    GeometryReader { row in
-                        // List inserts its own reorder handle, changing the label's proposal in edit mode.
-                        // Align the time to the visible list instead of that changing proposal.
-                        durationLabel(duration)
-                            .frame(width: max(0, durationTrailing - row.frame(in: .named(queueCoordinates)).minX),
-                                   height: row.size.height, alignment: .trailing)
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-            }
-            .contentShape(Rectangle())
+        }
+        .padding(.trailing, durationInset)
+        // List hosts the reorder handle separately. Measure the gap in window
+        // coordinates and convert it back to row points for the sheet's scale.
+        .onGeometryChange(for: CGFloat.self) { row in
+            guard let durationTrailing else { return 0 }
+            let windowFrame = row.frame(in: .global)
+            guard windowFrame.width > 0 else { return 0 }
+            return max(0, windowFrame.maxX - durationTrailing) * row.size.width / windowFrame.width
+        } action: { inset in
+            durationInset = inset
         }
         .buttonStyle(.plain)
-        .accessibilityValue(Text(alignsToCurrent ? duration : ""))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(selected ? "playback.queue.current" : "playback.queue.item")
         .listRowBackground(selected ? AppTheme.accent.opacity(0.12)
-                           : (alignsToCurrent ? AudioPlayerPanelAppearance.row : nil))
+                           : (durationTrailing != nil ? AudioPlayerPanelAppearance.row : nil))
         .swipeActions(edge: .trailing) {
             if playback.canEditQueue {
                 Button("player.queue.remove", role: .destructive) { playback.remove(id: item.id) }
@@ -251,6 +305,58 @@ struct NowPlayingListView: View {
         }
         .disabled(!playback.canEditQueue)
         .task { await playback.loadRowMetadata(for: item) }
+    }
+
+    private func contents(title: String, duration: String, selected: Bool) -> some View {
+        HStack(spacing: 4) {
+            if isEditing {
+                Button(role: .destructive, action: { playback.remove(id: item.id) }) {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.red)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(String.localizedStringWithFormat(
+                    NSLocalizedString("player.queue.remove.item", comment: "Remove a track from the queue"), title
+                )))
+                .accessibilityIdentifier("playback.queue.remove")
+            }
+            Button {
+                playback.select(id: item.id)
+            } label: {
+                HStack(spacing: 12) {
+                    if selected {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .accessibilityHidden(true)
+                    }
+                    Text(title)
+                        .lineLimit(2)
+                    Spacer()
+                    if durationTrailing == nil {
+                        durationLabel(duration)
+                    }
+                }
+                .foregroundStyle(selected ? AppTheme.accent : .primary)
+                .frame(maxWidth: .infinity, minHeight: titleMinimumHeight, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier(selected ? "playback.queue.current" : "playback.queue.item")
+            if durationTrailing != nil {
+                Spacer(minLength: 0)
+                    .frame(width: 4)
+                    .accessibilityHidden(true)
+                durationLabel(duration)
+                    .fixedSize()
+                    .accessibilityIdentifier("playback.queue.duration")
+            }
+        }
+    }
+
+    private var titleMinimumHeight: CGFloat? {
+        guard durationTrailing != nil else { return nil }
+        return isEditing ? 44 : 30
     }
 
     private func durationLabel(_ duration: String) -> some View {

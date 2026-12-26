@@ -31,9 +31,8 @@ struct TasksView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 taskSegments
-                    .nastartPageContent()
-                    .padding(.top, AppTheme.inlineContentSpacing)
-                    .padding(.bottom, 6)
+                    .nastartFeaturePageContent()
+                    .padding(.bottom, NastartPageRhythm.headerToCard)
 
                 taskList
             }
@@ -63,6 +62,7 @@ struct TasksView: View {
                         Image(systemName: "plus")
                     }
                     .accessibilityLabel(Text("reminder.create.title"))
+                    .accessibilityIdentifier("reminder.create.open")
                 }
             }
         }
@@ -76,7 +76,7 @@ struct TasksView: View {
                     segment = item
                 } label: {
                     Text(item.titleKey)
-                        .font(.subheadline.weight(.regular))
+                        .nastartTextRole(.sectionTitle, weight: .regular)
                         .foregroundStyle(selected ? AppTheme.primaryInk : DeviceInformationStyle.note)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
@@ -142,7 +142,8 @@ struct TasksView: View {
                     } label: {
                         ReminderWatchRow(
                             kind: .certificate,
-                            statusKey: certificateStatusKey
+                            statusKey: certificateStatusKey,
+                            statusColor: certificateStatusColor
                         )
                     }
                     NavigationLink {
@@ -157,7 +158,8 @@ struct TasksView: View {
                     } label: {
                         ReminderWatchRow(
                             kind: .domain,
-                            statusKey: domainStatusKey
+                            statusKey: domainStatusKey,
+                            statusColor: domainStatusColor
                         )
                     }
                     NavigationLink {
@@ -174,12 +176,14 @@ struct TasksView: View {
                             kind: .service,
                             titleKey: "tasks.watch.title.agent",
                             symbolName: connectionStore.usesAgent ? "antenna.radiowaves.left.and.right" : "link.badge.plus",
-                            statusKey: agentStatusKey
+                            statusKey: agentStatusKey,
+                            statusColor: agentStatusColor
                         )
                     }
                     if let ratio = dataStore.device.storageUsed {
                         let percent = Int((ratio * 100).rounded())
                         let storageStatus: LocalizedStringKey = ratio >= 0.85 ? "tasks.watch.status.expiring" : "tasks.watch.status.healthy"
+                        let storageColor = ratio >= 0.95 ? AppTheme.statusDanger : (ratio >= 0.85 ? AppTheme.statusWarning : AppTheme.statusHealthy)
                         NavigationLink {
                             TaskWatchDetailView(subject: .storage(
                                 titleKey: "tasks.watch.title.storage",
@@ -194,7 +198,8 @@ struct TasksView: View {
                                 kind: .service,
                                 titleKey: "tasks.watch.title.storage",
                                 symbolName: "internaldrive",
-                                statusKey: storageStatus
+                                statusKey: storageStatus,
+                                statusColor: storageColor
                             )
                         }
                     }
@@ -232,17 +237,18 @@ struct TasksView: View {
                             await dataStore.runLiveAutoDetection(using: connectionStore)
                         }
                     } label: {
-                        HStack(spacing: 12) {
-                            NastartIconBadge(symbol: "arrow.clockwise", side: AppTheme.informationIconWidth)
+                        HStack(spacing: AppTheme.informationRowGap) {
+                            NastartIconBadge(symbol: "arrow.clockwise", side: AppTheme.rowIconSize)
                             Text("立即运行自动检测")
-                                .font(.body.weight(.medium))
+                                .nastartTextRole(.rowTitle)
                                 .foregroundStyle(AppTheme.primaryInk)
                             Spacer()
                             if isRunningAutoCheck {
                                 ProgressView()
                             } else if let lastCheck = dataStore.lastAutoDetectionAt {
                                 Text(lastCheck, style: .time)
-                                    .font(.caption.monospacedDigit())
+                                    .nastartTextRole(.helperStatus)
+                                    .monospacedDigit()
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
                         }
@@ -254,23 +260,25 @@ struct TasksView: View {
                         debugNotificationScheduledAt = dataStore.scheduleQuickDebugNotification(delaySeconds: 15)
                             .nextReminderAt
                     } label: {
-                        HStack(spacing: 12) {
-                            NastartIconBadge(symbol: "bell.badge", side: AppTheme.informationIconWidth)
+                        HStack(spacing: AppTheme.informationRowGap) {
+                            NastartIconBadge(symbol: "bell.badge", side: AppTheme.rowIconSize)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: "Debug · 测试本地通知")
-                                    .font(.body.weight(.medium))
+                                    .nastartTextRole(.rowTitle)
                                     .foregroundStyle(AppTheme.primaryInk)
                                 Text(verbatim: "15 秒后送达")
-                                    .font(.caption)
+                                    .nastartTextRole(.helperStatus)
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
                             Spacer()
                             if let scheduledAt = debugNotificationScheduledAt {
                                 Text(scheduledAt, style: .time)
-                                    .font(.caption.monospacedDigit())
+                                    .nastartTextRole(.helperStatus)
+                                    .monospacedDigit()
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
                         }
+                        .frame(minHeight: AppTheme.twoLineRowContentMinHeight, alignment: .leading)
                     }
                     .accessibilityIdentifier("tasks.debug.scheduleQuickNotification")
                     #endif
@@ -287,8 +295,7 @@ struct TasksView: View {
                 }.nastartListSection()
             }
         }
-        .nastartCompactListSpacing()
-        .nastartListTopMargin(0)
+        .nastartFeatureListSpacing(topMargin: 0)
         .nastartPageList()
         .nastartStackedRoot()
         .scrollContentBackground(.hidden)
@@ -378,6 +385,29 @@ struct TasksView: View {
         return "tasks.watch.status.healthy"
     }
 
+    private var certificateStatusColor: Color {
+        guard let days = dataStore.device.certificate?.daysRemaining else { return AppTheme.secondaryInk }
+        if days < 0 { return AppTheme.statusDanger }
+        if days <= 30 { return AppTheme.statusWarning }
+        return AppTheme.statusHealthy
+    }
+
+    private var domainStatusColor: Color {
+        connectionStore.connectionEndpoints?.primaryDomain != nil
+            ? AppTheme.statusHealthy
+            : AppTheme.secondaryInk
+    }
+
+    private var agentStatusColor: Color {
+        guard connectionStore.usesAgent else { return AppTheme.secondaryInk }
+        switch pairedAgentHealth?.state {
+        case .connected: return AppTheme.statusHealthy
+        case .stale: return AppTheme.statusWarning
+        case .failed: return AppTheme.statusDanger
+        case nil: return AppTheme.statusWarning
+        }
+    }
+
     private var certificateWatchDetail: String {
         guard let days = dataStore.device.certificate?.daysRemaining else {
             return NSLocalizedString("tasks.watch.certificate.detail_unknown", comment: "")
@@ -446,10 +476,11 @@ private struct ReminderWatchRow: View {
     var titleKey: LocalizedStringKey? = nil
     var symbolName: String? = nil
     let statusKey: LocalizedStringKey
+    var statusColor: Color = AppTheme.secondaryInk
 
     var body: some View {
-        HStack(spacing: 12) {
-            NastartIconBadge(symbol: symbolName ?? kind.symbolName, side: AppTheme.informationIconWidth)
+        HStack(spacing: AppTheme.informationRowGap) {
+            NastartIconBadge(symbol: symbolName ?? kind.symbolName, side: AppTheme.rowIconSize)
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -464,21 +495,19 @@ private struct ReminderWatchRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(minHeight: AppTheme.standardRowContentMinHeight, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .padding(.vertical, 3)
     }
 
     private var title: some View {
         Text(titleKey ?? kind.titleKey)
-            .font(.body)
+            .nastartTextRole(.rowTitle)
             .foregroundStyle(AppTheme.primaryInk)
     }
 
     private var status: some View {
-        Text(statusKey)
-            .font(.caption)
-            .foregroundStyle(DeviceInformationStyle.note)
+        NastartStatusLabel(titleKey: statusKey, color: statusColor)
     }
 
 }
@@ -595,8 +624,7 @@ private struct TaskRow: View {
                 summary
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, minHeight: isHistory ? AppTheme.standardRowContentMinHeight : AppTheme.twoLineRowContentMinHeight, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(historyAccessibilityValue)
     }
@@ -616,18 +644,18 @@ private struct TaskRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if let subject {
                 Text(verbatim: subject.name)
-                    .font(.body)
+                    .nastartTextRole(.rowTitle)
                 if !isHistory {
                     subject.description(for: task)
-                        .font(.subheadline)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                 }
             } else {
                 Text(LocalizedStringKey(task.title))
-                    .font(.body)
+                    .nastartTextRole(.rowTitle)
                 if !isHistory && !task.subtitle.isEmpty {
                     Text(LocalizedStringKey(task.subtitle))
-                        .font(.subheadline)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                 }
             }
@@ -636,7 +664,7 @@ private struct TaskRow: View {
     }
 
     private func status(_ key: LocalizedStringKey) -> some View {
-        Text(key).font(.footnote).foregroundStyle(DeviceInformationStyle.note)
+        NastartStatusLabel(titleKey: key, color: dotColor)
     }
 }
 
@@ -725,7 +753,7 @@ private struct TaskDetailView: View {
                         Button("action.cancel", role: .cancel) {}
                     }
                 } header: {
-                    Text("tasks.detail.actions")
+                    NastartSectionHeader40(title: "tasks.detail.actions")
                 }.nastartListSection()
             }
 
@@ -754,7 +782,7 @@ private struct TaskDetailView: View {
                     }
                 }
             } header: {
-                Text("tasks.detail.timeline")
+                NastartSectionHeader40(title: "tasks.detail.timeline")
             }.nastartListSection()
         }
         .nastartListTopMargin()
@@ -767,9 +795,16 @@ private struct TaskDetailView: View {
 }
 
 struct ReminderCreateView: View {
+    private enum Field: Hashable {
+        case title
+        case target
+    }
+
     @EnvironmentObject private var dataStore: AppDataStore
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var focusedField: Field?
     @State private var kind: ReminderKind
     @State private var title = ""
     @State private var target = ""
@@ -786,117 +821,310 @@ struct ReminderCreateView: View {
     }
 
     var body: some View {
-        List {
-            if let monitoringDetail {
-                Section {
-                    Text(verbatim: monitoringDetail)
-                        .foregroundStyle(DeviceInformationStyle.note)
-                }.nastartListSection()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if let monitoringDetail {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "info.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.accent)
+                            .padding(.top, 2)
+                            .accessibilityHidden(true)
+                        Text(verbatim: monitoringDetail)
+                            .nastartTextRole(.helperStatus)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.pillFillSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                VStack(alignment: .leading, spacing: NastartPageRhythm.headerToCard) {
+                    sectionLabel("reminder.section.basic")
+                    VStack(alignment: .leading, spacing: 0) {
+                        kindSelector
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                        Divider()
+                            .overlay(AppTheme.hairline)
+                            .padding(.leading, 16)
+                        reminderField("reminder.title.placeholder", text: $title, field: .title, identifier: "reminder.create.name")
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                        Divider()
+                            .overlay(AppTheme.hairline)
+                            .padding(.leading, 16)
+                        reminderField("reminder.target.placeholder", text: $target, field: .target, identifier: "reminder.create.target")
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                    }
+                    .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
+                }
+
+                VStack(alignment: .leading, spacing: NastartPageRhythm.headerToCard) {
+                    sectionLabel("reminder.section.notify")
+                    VStack(alignment: .leading, spacing: 0) {
+                        dateControl
+                        Divider()
+                            .overlay(AppTheme.hairline)
+                            .padding(.leading, 60)
+                        leadTimeControl
+                    }
+                    .nastartCard(cornerRadius: AppTheme.cardCornerRadius)
+                    scheduleFeedback
+                }
             }
-
-            Section {
-                Picker("reminder.kind.title", selection: $kind) {
-                    ForEach(ReminderKind.allCases) { kind in
-                        Text(kind.titleKey).tag(kind)
-                    }
-                }
-            }.nastartListSection()
-
-            Section {
-                TextField("reminder.title.placeholder", text: $title)
-                TextField("reminder.target.placeholder", text: $target)
-            } header: {
-                Text("reminder.section.basic")
-            }.nastartListSection()
-
-            Section {
-                Button {
-                    isDatePickerPresented = true
-                } label: {
-                    LabeledContent("reminder.target_date") {
-                        Text(targetDate, style: .date)
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                Color(.tertiarySystemFill),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("reminder.targetDateButton")
-                .popover(isPresented: $isDatePickerPresented, arrowEdge: .bottom) {
-                    ReminderDatePickerPopoverContent(
-                        targetDate: $targetDate,
-                        isPresented: $isDatePickerPresented
-                    )
-                }
-                Stepper(value: $daysBefore, in: 0...60) {
-                    LabeledContent(
-                        "reminder.days_before",
-                        value: daysBefore == 0
-                            ? NSLocalizedString("reminder.days_same_day", comment: "")
-                            : String.localizedStringWithFormat(
-                                NSLocalizedString("reminder.days_value %lld", comment: ""),
-                                daysBefore
-                            )
-                    )
-                }
-            } header: {
-                Text("reminder.section.notify")
-            } footer: {
-                if !hasFutureReminder {
-                    Text("reminder.date_invalid")
-                        .foregroundStyle(.red)
-                }
-            }.nastartListSection()
-
-            Section {
-                Button {
-                    let now = Date()
-                    let resolvedTarget: Date
-                    let overrideReminderAt: Date?
-                    if daysBefore == 0, Calendar.current.isDate(targetDate, inSameDayAs: now) {
-                        let endOfDay = Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: targetDate)
-                            ?? now.addingTimeInterval(3600)
-                        resolvedTarget = max(endOfDay, now.addingTimeInterval(3600))
-                        overrideReminderAt = now.addingTimeInterval(60)
-                    } else {
-                        resolvedTarget = targetDate
-                        overrideReminderAt = nil
-                    }
-                    dataStore.addTask(
-                        TaskItem(
-                            id: UUID(),
-                            title: normalizedTitle,
-                            subtitle: normalizedTarget,
-                            symbol: kind.symbolName,
-                            isUrgent: false,
-                            daysBefore: daysBefore,
-                            targetDate: resolvedTarget,
-                            nextReminderOverrideAt: overrideReminderAt,
-                            kindRawValue: kind.rawValue
-                        )
-                    )
-                    dismiss()
-                } label: {
-                    Text("reminder.save")
-                        .font(.headline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.accent)
-                .disabled(!canSave)
-            }.nastartListSection()
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(.horizontal, MediaInformationPageLayout.edge)
+            .padding(.top, NastartPageRhythm.navigationToContent)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity)
         }
-        .nastartInlineStackedPageList()
+        .scrollDismissesKeyboard(.interactively)
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle("reminder.create.title")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            applyContextDefaultsIfNeeded()
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("reminder.save", action: saveReminder)
+                    .fontWeight(.semibold)
+                    .tint(AppTheme.accentDeep)
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("reminder.create.save")
+            }
         }
+        .onAppear { applyContextDefaultsIfNeeded() }
+    }
+
+    private func sectionLabel(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .nastartTextRole(.sectionTitle)
+            .foregroundStyle(AppTheme.secondaryInk)
+            .padding(.horizontal, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func fieldLabel(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .nastartTextRole(.helperStatus, weight: .medium)
+            .foregroundStyle(AppTheme.secondaryInk)
+    }
+
+    private var kindSelector: some View {
+        let columns = Array(
+            repeating: GridItem(.flexible(), spacing: 8),
+            count: typeSize.isAccessibilitySize ? 2 : 4
+        )
+        return VStack(alignment: .leading, spacing: 10) {
+            fieldLabel("reminder.kind.title")
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(ReminderKind.allCases) { item in
+                    let isSelected = kind == item
+                    Button {
+                        kind = item
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.symbolName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .accessibilityHidden(true)
+                            Text(item.titleKey)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                        }
+                        .foregroundStyle(isSelected ? AppTheme.accentDeep : AppTheme.secondaryInk)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background {
+                            Capsule()
+                                .fill(isSelected ? AppTheme.softAccent : AppTheme.pillFillSubtle)
+                        }
+                        .overlay {
+                            Capsule()
+                                .stroke(isSelected ? AppTheme.accent : AppTheme.hairline, lineWidth: isSelected ? 1.25 : 0.75)
+                        }
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("reminder.kind." + item.rawValue)
+                }
+            }
+        }
+    }
+
+    private func reminderField(
+        _ title: LocalizedStringKey,
+        text: Binding<String>,
+        field: Field,
+        identifier: String
+    ) -> some View {
+        let isFocused = focusedField == field
+        return VStack(alignment: .leading, spacing: 6) {
+            fieldLabel(title)
+                .foregroundStyle(isFocused ? AppTheme.accent : AppTheme.secondaryInk)
+                .accessibilityHidden(true)
+            TextField(title, text: text, prompt: Text(title), axis: .vertical)
+                .nastartTextRole(.rowTitle)
+                .foregroundStyle(AppTheme.primaryInk)
+                .lineLimit(1...3)
+                .focused($focusedField, equals: field)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .accessibilityIdentifier(identifier)
+        }
+    }
+
+    private var dateControl: some View {
+        Button {
+            focusedField = nil
+            isDatePickerPresented = true
+        } label: {
+            HStack(spacing: AppTheme.informationRowGap) {
+                NastartIconBadge(symbol: "calendar", side: 32, iconSize: 15, cornerRadius: AppTheme.rowIconCornerRadius)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("reminder.target_date")
+                        .nastartTextRole(.helperStatus)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                    Text(targetDate, style: .date)
+                        .nastartTextRole(.rowTitle, weight: .medium)
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.secondaryInk)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: AppTheme.standardRowMinHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("reminder.targetDateButton")
+        .popover(isPresented: $isDatePickerPresented, arrowEdge: .bottom) {
+            ReminderDatePickerPopoverContent(targetDate: $targetDate, isPresented: $isDatePickerPresented)
+        }
+    }
+
+    private var leadTimeControl: some View {
+        HStack(spacing: AppTheme.informationRowGap) {
+            NastartIconBadge(symbol: "bell", side: 32, iconSize: 15, cornerRadius: AppTheme.rowIconCornerRadius)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("reminder.days_before")
+                    .nastartTextRole(.helperStatus)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                Text(leadTimeLabel)
+                    .nastartTextRole(.rowTitle, weight: .medium)
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                leadTimeStepButton(symbol: "minus", enabled: daysBefore > 0) {
+                    daysBefore = max(0, daysBefore - 1)
+                }
+                leadTimeStepButton(symbol: "plus", enabled: daysBefore < 60) {
+                    daysBefore = min(60, daysBefore + 1)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: AppTheme.standardRowMinHeight, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("reminder.days_before"))
+        .accessibilityValue(Text(leadTimeLabel))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: daysBefore = min(60, daysBefore + 1)
+            case .decrement: daysBefore = max(0, daysBefore - 1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func leadTimeStepButton(symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? AppTheme.accentDeep : AppTheme.secondaryInk.opacity(0.38))
+                .frame(width: 32, height: 32)
+                .background(enabled ? AppTheme.softAccent : AppTheme.pillFillSubtle, in: Circle())
+                .overlay {
+                    Circle()
+                        .stroke(enabled ? AppTheme.accent.opacity(0.3) : AppTheme.hairline, lineWidth: 0.75)
+                }
+                .frame(minWidth: 36, minHeight: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+
+    @ViewBuilder
+    private var scheduleFeedback: some View {
+        if !hasFutureReminder {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.footnote)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                Text("reminder.date_invalid")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(AppTheme.statusDanger)
+            .padding(.horizontal, 4)
+        } else if let previewDate = computedReminderDate {
+            HStack(spacing: 6) {
+                Text("tasks.detail.next")
+                Text("·")
+                Text(previewDate, style: .date)
+            }
+            .font(.footnote)
+            .foregroundStyle(AppTheme.secondaryInk)
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private var leadTimeLabel: String {
+        daysBefore == 0
+            ? NSLocalizedString("reminder.days_same_day", comment: "")
+            : String.localizedStringWithFormat(
+                NSLocalizedString("reminder.days_value %lld", comment: ""),
+                daysBefore
+            )
+    }
+
+    private var computedReminderDate: Date? {
+        if daysBefore == 0 { return targetDate }
+        return Calendar.current.date(byAdding: .day, value: -daysBefore, to: targetDate)
+    }
+
+    private func saveReminder() {
+        guard canSave else { return }
+        let now = Date()
+        let sameDay = daysBefore == 0 && Calendar.current.isDate(targetDate, inSameDayAs: now)
+        let resolvedTarget: Date
+        if sameDay {
+            let endOfDay = Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: targetDate)
+                ?? now.addingTimeInterval(3600)
+            resolvedTarget = max(endOfDay, now.addingTimeInterval(3600))
+        } else {
+            resolvedTarget = targetDate
+        }
+        dataStore.addTask(TaskItem(
+            id: UUID(), title: normalizedTitle, subtitle: normalizedTarget, symbol: kind.symbolName,
+            isUrgent: false, daysBefore: daysBefore, targetDate: resolvedTarget,
+            nextReminderOverrideAt: sameDay ? now.addingTimeInterval(60) : nil, kindRawValue: kind.rawValue
+        ))
+        dismiss()
     }
 
     private var normalizedTitle: String {
@@ -1047,18 +1275,34 @@ enum ReminderDateSelectionHelper {
         return reminderDate > now
     }
 
+    private static let reminderFormatterLock = NSLock()
+    private static var reminderFormatterCache: [String: DateFormatter] = [:]
+
     static func formattedReminderTimestamp(
         _ date: Date,
         locale: Locale = .current,
         timeZone: TimeZone = .current
     ) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.dateStyle = .medium
         let calendar = Calendar.current
         let hasNonZeroSeconds = calendar.component(.second, from: date) != 0
-        formatter.timeStyle = hasNonZeroSeconds ? .medium : .short
+        let cacheKey = "\(locale.identifier)|\(timeZone.identifier)|\(hasNonZeroSeconds ? 1 : 0)"
+        reminderFormatterLock.lock()
+        defer { reminderFormatterLock.unlock() }
+        let formatter: DateFormatter
+        if let cached = reminderFormatterCache[cacheKey] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.locale = locale
+            created.timeZone = timeZone
+            created.dateStyle = .medium
+            created.timeStyle = hasNonZeroSeconds ? .medium : .short
+            if reminderFormatterCache.count >= 16 {
+                reminderFormatterCache.removeAll()
+            }
+            reminderFormatterCache[cacheKey] = created
+            formatter = created
+        }
         return formatter.string(from: date)
     }
 
@@ -1328,9 +1572,9 @@ private struct TaskWatchDetailView: View {
                     NastartIconBadge(symbol: subject.symbolName, side: 38, iconSize: 18)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(subject.titleKey)
-                            .font(.headline)
+                            .nastartTextRole(.sectionTitle)
                         Text(subject.statusKey)
-                            .font(.subheadline)
+                            .nastartTextRole(.helperStatus)
                             .foregroundStyle(DeviceInformationStyle.note)
                     }
                 }
@@ -1338,20 +1582,20 @@ private struct TaskWatchDetailView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("当前读取")
-                        .font(.caption)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                     Text(subject.detail)
-                        .font(.body)
+                        .nastartTextRole(.rowTitle)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 4)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("监测规则")
-                        .font(.caption)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                     Text(subject.ruleSummary)
-                        .font(.subheadline)
+                        .nastartTextRole(.helperStatus)
                         .foregroundStyle(DeviceInformationStyle.note)
                         .fixedSize(horizontal: false, vertical: true)
                 }

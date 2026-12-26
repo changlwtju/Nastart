@@ -121,7 +121,7 @@ struct LaunchpadThemeTaskPreview: View {
                     showsSeries = true
                     focused = .detail
                 } label: {
-                    sampleRow("mine.theme.sample.series", detail: "mine.theme.sample.series.detail", symbol: "film.stack")
+                    sampleRow("mine.theme.sample.series", detail: "mine.theme.sample.series.detail", symbol: "square.grid.2x2")
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("mine.theme.sample.series")
@@ -176,32 +176,30 @@ struct LaunchpadThemeTaskPreview: View {
                 }
                 .frame(maxWidth: splits ? 205 : .infinity)
                 sampleRow(season == 1 ? "mine.theme.sample.episode.one" : "mine.theme.sample.episode.two",
-                          detail: "mine.theme.sample.episode.detail", symbol: "play.rectangle")
+                          detail: "mine.theme.sample.episode.detail", symbol: "doc.text")
                     .accessibilityIdentifier("mine.theme.sample.episode.\(season)")
             }
         }
     }
 
     private func sampleRow(_ title: LocalizedStringKey, detail: LocalizedStringKey, symbol: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(glass ? .title2 : .body)
-                .foregroundStyle(AppTheme.accent)
-                .padding(glass ? 10 : 0)
-                .background {
-                    if glass { RoundedRectangle(cornerRadius: 12).fill(.thinMaterial) }
-                }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.body.weight(stacked ? .medium : .semibold))
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+        HStack(spacing: AppTheme.informationRowGap) {
+            NastartRowIcon(symbol: symbol)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).nastartTextRole(.rowTitle)
+                Text(detail).nastartTextRole(.helperStatus).foregroundStyle(AppTheme.secondaryInk)
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .frame(minHeight: 44)
+        .padding(.horizontal, AppTheme.cardHorizontalInset)
+        .padding(.vertical, AppTheme.cardVerticalInset)
+        .frame(minHeight: AppTheme.twoLineRowMinHeight, alignment: .leading)
         .background(AppTheme.secondarySurface.opacity(glass ? 0.72 : 1),
-                    in: RoundedRectangle(cornerRadius: glass ? 16 : 8))
+                    in: RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: AppTheme.cardRowCornerRadius, style: .continuous)
+                .stroke(AppTheme.hairline, lineWidth: 0.75)
+        }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

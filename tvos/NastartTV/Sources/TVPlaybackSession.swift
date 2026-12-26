@@ -42,6 +42,7 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
             )
         }
     }
+    var appliesDefaultSubtitlePolicy = false
     var preferredAudioTrackID: Int?
     var preferredSubtitleTrackID: Int?
     var preferredSubtitlesDisabled = false
@@ -62,9 +63,19 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
     private func updateSourceTracks() {
         guard let sourceRoute else { return }
         audio = sourceRoute.tracks.filter { $0.kind == "Audio" }.map { Track(id: $0.Index, name: $0.name) }
-        subtitles = sourceRoute.tracks.filter { $0.kind == "Subtitle" }.map { Track(id: $0.Index, name: $0.name) }
+        let sourceSubtitles = sourceRoute.tracks.filter { $0.kind == "Subtitle" }
+        if !sourceSubtitles.isEmpty {
+            subtitles = sourceSubtitles.map { Track(id: $0.Index, name: $0.name) }
+            selectedSubtitle = sourceRoute.subtitleIndex
+        } else if subtitleGroup == nil {
+            subtitles = []
+            selectedSubtitle = -1
+        }
         selectedAudio = sourceRoute.audioIndex ?? -1
-        selectedSubtitle = sourceRoute.subtitleIndex
+    }
+
+    private var offersServerSubtitles: Bool {
+        sourceRoute?.tracks.contains { $0.kind == "Subtitle" } == true
     }
 
     func attach(_ player: AVPlayer, restoring snapshot: RuntimeSnapshot? = nil) {
@@ -117,7 +128,6 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
         duration = d.isFinite ? max(0, d) : 0
         playing = wantsPlayback; muted = player.isMuted
         if player.rate > 0 { rate = player.rate }
-        if sourceRoute != nil { updateSourceTracks(); return }
         if let item = player.currentItem, item.status == .readyToPlay {
             if observedItem !== item {
                 observedItem = item
@@ -130,19 +140,30 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
                    audioGroup.options.indices.contains(audioID) {
                     item.select(audioGroup.options[audioID], in: audioGroup)
                 }
-                if let subtitleGroup {
+                if let subtitleGroup, !offersServerSubtitles {
                     if preferredSubtitlesDisabled {
                         item.select(nil, in: subtitleGroup)
                     } else if let subID = preferredSubtitleTrackID,
                               subtitleGroup.options.indices.contains(subID) {
                         item.select(subtitleGroup.options[subID], in: subtitleGroup)
+                    } else if appliesDefaultSubtitlePolicy {
+                        let candidates = subtitleGroup.options.enumerated().map { index, option in
+                            PlaybackDefaultSubtitlePolicy.Track(index: index,
+                                language: option.extendedLanguageTag ?? option.locale?.identifier,
+                                isForced: option.hasMediaCharacteristic(.containsOnlyForcedSubtitles),
+                                isDefault: option == subtitleGroup.defaultOption)
+                        }
+                        if let index = PlaybackDefaultSubtitlePolicy.select(tracks: candidates, serverDefault: nil) {
+                            item.select(subtitleGroup.options[index], in: subtitleGroup)
+                        }
                     }
                 }
+                loadChapters(for: item)
             }
-            selectedAudio = selectedIndex(item, group: audioGroup)
-            selectedSubtitle = selectedIndex(item, group: subtitleGroup)
-            loadChapters(for: item)
+            if sourceRoute == nil { selectedAudio = selectedIndex(item, group: audioGroup) }
+            if !offersServerSubtitles { selectedSubtitle = selectedIndex(item, group: subtitleGroup) }
         }
+        if sourceRoute != nil { updateSourceTracks() }
     }
 
     private func loadChapters(for item: AVPlayerItem) {
@@ -266,7 +287,7 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
         } else { select(index, group: audioGroup); refresh() }
     }
     func selectSubtitle(_ index: Int) {
-        if let route = sourceRoute {
+        if let route = sourceRoute, offersServerSubtitles {
             let choice = TVSourceSelection(sourceID: route.sourceID, audioIndex: pendingSourceSelection?.audioIndex ?? route.audioIndex, subtitleIndex: index)
             if choice.isValid(in: route) { onSelectSource?(choice) }
         } else { select(index, group: subtitleGroup); refresh() }
@@ -276,5 +297,7 @@ final class TVPlayerControlsModel: ObservableObject, TVPlaybackControlling {
         if index == -1, group.allowsEmptySelection { item.select(nil, in: group) }
         else if group.options.indices.contains(index) { item.select(group.options[index], in: group) }
     }
-    var canDisableSubtitles: Bool { sourceRoute != nil || subtitleGroup?.allowsEmptySelection == true }
+    var canDisableSubtitles: Bool {
+        offersServerSubtitles || (subtitleGroup?.options.isEmpty == false && subtitleGroup?.allowsEmptySelection == true)
+    }
 }

@@ -1581,6 +1581,60 @@ final class T05EndpointAndBrowserTests: XCTestCase {
         return URLSession(configuration: config)
     }
 
+    func testSubsonicReusesLoginForDSMBoundAlternatePortAndProtocol() throws {
+        let lan = try XCTUnwrap(URL(string: "http://192.168.42.10:4533/app/"))
+        // Different protocol/port on the same host, then a DSM-bound reverse-proxy hostname.
+        for address in ["https://192.168.42.10:4534", "https://music.example.test:4534"] {
+            let saved = try XCTUnwrap(URL(string: address))
+            let service = subsonicService(endpoint: lan, alternate: saved)
+            let routes = SubsonicLibraryEndpointPolicy.endpoints(for: service, dsmBaseURL: lan, override: nil)
+            XCTAssertEqual(routes, [lan, saved])
+            XCTAssertEqual(SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                for: service, dsmBaseURL: lan, override: nil, hasSavedLogin: { $0 == saved }), saved)
+            let sameRoute = try XCTUnwrap(URL(string: "http://192.168.42.10:4533/app"))
+            XCTAssertEqual(SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                for: service, dsmBaseURL: lan, override: sameRoute, hasSavedLogin: { $0 == saved }), saved)
+            XCTAssertEqual(SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                for: service, dsmBaseURL: lan, override: nil, hasSavedLogin: { _ in false }), lan)
+        }
+    }
+
+    func testSubsonicKeepsIndependentInstancesAndExplicitOverridesScoped() throws {
+        let lan = try XCTUnwrap(URL(string: "http://192.0.2.10:4533/app/"))
+        let first = subsonicService(endpoint: lan)
+        for address in ["https://192.0.2.10:4534", "https://other.example.test:4534"] {
+            let other = try XCTUnwrap(URL(string: address))
+            let second = subsonicService(endpoint: other)
+            XCTAssertNotEqual(first.id, second.id)
+            XCTAssertEqual(SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                for: first, dsmBaseURL: lan, override: nil, hasSavedLogin: { $0 == second.endpoint }), lan)
+            XCTAssertEqual(SubsonicLibraryEndpointPolicy.serviceDetailEndpoint(
+                for: first, dsmBaseURL: lan, override: other, hasSavedLogin: { $0 == lan }), other)
+        }
+    }
+
+    func testSubsonicOverrideLookupLeavesLegacyConfigurationInPlace() throws {
+        let lan = try XCTUnwrap(URL(string: "http://192.0.2.10:4533/app/"))
+        let configured = try XCTUnwrap(URL(string: "https://music.example.test:4534"))
+        let service = subsonicService(endpoint: lan)
+        let key = "nastart.service.endpoint.192.0.2.10.\(service.id.uuidString.lowercased())"
+        let migratedKey = "nastart.service.endpoint.v2.dsm:fixture.\(service.id.uuidString.lowercased())"
+        defaults.set(configured.absoluteString, forKey: key)
+        let session = DSMSession(baseURL: lan, sid: "fixture", fileStationSID: nil, account: "fixture",
+                                 allowsSelfSignedCertificates: false, deviceID: "fixture")
+        XCTAssertEqual(ServiceEndpointOverrides.load(
+            service: service, session: session, migrateLegacy: false, defaults: defaults), configured)
+        XCTAssertEqual(defaults.string(forKey: key), configured.absoluteString)
+        XCTAssertNil(defaults.string(forKey: migratedKey))
+    }
+
+    private func subsonicService(endpoint: URL, alternate: URL? = nil) -> LaunchpadService {
+        LaunchpadService(id: UUID(), name: "Navidrome", iconText: "NV", category: .media,
+                         status: .online, subtitle: "", detail: "navidrome", isMedia: true,
+                         cpu: nil, memoryText: nil, endpoint: endpoint, alternateEndpoint: alternate,
+                         source: .container)
+    }
+
     func testServiceEndpointOverridesIsolateDevicesAndMigrateLegacyHostKeys() {
         let sharedServiceID = UUID(uuidString: "A1F38D26-9B9F-43B3-965F-001A21D22401")!
         let service = LaunchpadService(
@@ -1962,6 +2016,232 @@ final class T05EndpointAndBrowserTests: XCTestCase {
         )
         XCTAssertEqual(recoveredListing.items.map(\.name), ["recovered.mkv"])
         XCTAssertEqual(connStore.dsmSession?.sid, "sid-fresh")
+    }
+
+    func testDSMFolderListingFallsBackToPostFormForSpecialCharactersAndRejectsMissingFilesArray() async throws {
+        let baseURL = URL(string: "https://nas.example.com:5001")!
+        let session = DSMSession(
+            baseURL: baseURL,
+            sid: "sid-special",
+            fileStationSID: "fs-sid-special",
+            account: "admin",
+            allowsSelfSignedCertificates: false,
+            deviceID: "device-special"
+        )
+        let mi3Folder = "/video/media/movie/碟中谍3 4K原盘REMUX [杜比视界] [国英双语] [内封简英双字]"
+        let herStoryFolder = "/video/media/movie/好东西.Her.Story.2024.2160p.WEB-DL.H265.HQ.DTS5.1-HHWEB"
+
+        var methodsSeen: [String] = []
+        T05MockURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.path == "/webapi/query.cgi" {
+                let json = #"{"success":true,"data":{"SYNO.FileStation.List":{"path":"/webapi/entry.cgi","minVersion":1,"maxVersion":2}}}"#
+                return (response, Data(json.utf8))
+            }
+            let method = request.httpMethod ?? "GET"
+            methodsSeen.append(method)
+            let rawQuery: String
+            if method == "POST" {
+                let bodyData: Data?
+                if let body = request.httpBody {
+                    bodyData = body
+                } else if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var collected = Data()
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buffer, maxLength: buffer.count)
+                        if read > 0 {
+                            collected.append(buffer, count: read)
+                        } else {
+                            break
+                        }
+                    }
+                    bodyData = collected
+                } else {
+                    bodyData = nil
+                }
+                rawQuery = bodyData.flatMap { String(data: $0, encoding: .utf8) } ?? (url.query ?? "")
+            } else {
+                rawQuery = url.query ?? ""
+            }
+            var comps = URLComponents()
+            comps.percentEncodedQuery = rawQuery
+            let folderPath = comps.queryItems?.first(where: { $0.name == "folder_path" })?.value ?? ""
+
+            if folderPath == mi3Folder {
+                if method == "GET" {
+                    let empty = #"{"success":true,"data":{"total":0,"files":[]}}"#
+                    return (response, Data(empty.utf8))
+                }
+                let populated = #"{"success":true,"data":{"total":1,"files":[{"name":"MI3.mkv","path":"/video/media/movie/碟中谍3 4K原盘REMUX [杜比视界] [国英双语] [内封简英双字]/MI3.mkv","isdir":false,"additional":{"size":50000000000}}]}}"#
+                return (response, Data(populated.utf8))
+            }
+            if folderPath == herStoryFolder {
+                if method == "GET" {
+                    let failed = #"{"success":false,"error":{"code":408}}"#
+                    return (response, Data(failed.utf8))
+                }
+                let populated = #"{"success":true,"data":{"total":1,"files":[{"name":"Her.Story.2024.mkv","path":"/video/media/movie/好东西.Her.Story.2024.2160p.WEB-DL.H265.HQ.DTS5.1-HHWEB/Her.Story.2024.mkv","isdir":false,"additional":{"size":18000000000}}]}}"#
+                return (response, Data(populated.utf8))
+            }
+            let malformed = #"{"success":true,"data":{}}"#
+            return (response, Data(malformed.utf8))
+        }
+
+        let client = DSMClient(baseURL: baseURL, urlSession: makeMockSession())
+
+        let mi3Listing = try await client.listFolderListing(session: session, folderPath: mi3Folder)
+        XCTAssertEqual(mi3Listing.items.map(\.name), ["MI3.mkv"])
+        XCTAssertTrue(methodsSeen.contains("POST"))
+
+        let herStoryListing = try await client.listFolderListing(session: session, folderPath: herStoryFolder)
+        XCTAssertEqual(herStoryListing.items.map(\.name), ["Her.Story.2024.mkv"])
+
+        do {
+            _ = try await client.listFolderListing(session: session, folderPath: "/video/media/movie/broken")
+            XCTFail("Expected invalidResponse when files array is absent")
+        } catch let error as DSMClientError {
+            guard case .invalidResponse = error else {
+                return XCTFail("Unexpected DSMClientError: \(error)")
+            }
+        }
+    }
+
+    func testDSMFolderListingUsesJSONQuotedFolderPathForBracketsAndPreservesErrors() async throws {
+        let baseURL = URL(string: "https://nas.example.com:5001")!
+        let session = DSMSession(
+            baseURL: baseURL,
+            sid: "sid-brackets",
+            fileStationSID: "fs-sid-brackets",
+            account: "admin",
+            allowsSelfSignedCertificates: false,
+            deviceID: "device-brackets"
+        )
+        let mi3Folder = "/video/media/movie/碟中谍3 4K原盘REMUX [杜比视界] [国英双语] [内封简英双字]"
+        let jsonQuotedMI3 = "\"\(mi3Folder)\""
+
+        // 1. Verify formEncodedQuery percent-encodes spaces, brackets, Chinese UTF-8, and JSON quotes.
+        let encodedQuery = try XCTUnwrap(DSMURLBuilder.formEncodedQuery([
+            URLQueryItem(name: "folder_path", value: jsonQuotedMI3)
+        ]))
+        XCTAssertTrue(encodedQuery.contains("%5B"), "Expected [ to be percent-encoded: \(encodedQuery)")
+        XCTAssertTrue(encodedQuery.contains("%5D"), "Expected ] to be percent-encoded: \(encodedQuery)")
+        XCTAssertTrue(encodedQuery.contains("%20"), "Expected spaces to be percent-encoded: \(encodedQuery)")
+        XCTAssertTrue(encodedQuery.contains("%22"), "Expected JSON quotes to be percent-encoded: \(encodedQuery)")
+
+        func extractFolderPath(from request: URLRequest) -> String {
+            let method = request.httpMethod ?? "GET"
+            let rawQuery: String
+            if method == "POST" {
+                let bodyData: Data?
+                if let body = request.httpBody {
+                    bodyData = body
+                } else if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var collected = Data()
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buffer, maxLength: buffer.count)
+                        if read > 0 { collected.append(buffer, count: read) } else { break }
+                    }
+                    bodyData = collected
+                } else {
+                    bodyData = nil
+                }
+                rawQuery = bodyData.flatMap { String(data: $0, encoding: .utf8) } ?? (request.url?.query ?? "")
+            } else {
+                rawQuery = request.url?.query ?? ""
+            }
+            var comps = URLComponents()
+            comps.percentEncodedQuery = rawQuery
+            return comps.queryItems?.first(where: { $0.name == "folder_path" })?.value ?? ""
+        }
+
+        // 2. When unquoted folder_path with brackets returns empty files: [], JSON-quoted variant recovers.
+        var seenPaths: [String] = []
+        T05MockURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.path == "/webapi/query.cgi" {
+                let json = #"{"success":true,"data":{"SYNO.FileStation.List":{"path":"/webapi/entry.cgi","minVersion":1,"maxVersion":2}}}"#
+                return (response, Data(json.utf8))
+            }
+            let folderPath = extractFolderPath(from: request)
+            seenPaths.append(folderPath)
+            if folderPath == jsonQuotedMI3 {
+                let populated = #"{"success":true,"data":{"total":1,"files":[{"name":"Mission.Impossible.III.2006.2160p.REMUX.mkv","path":"/video/media/movie/碟中谍3 4K原盘REMUX [杜比视界] [国英双语] [内封简英双字]/Mission.Impossible.III.2006.2160p.REMUX.mkv","isdir":false,"additional":{"size":58400000000}}]}}"#
+                return (response, Data(populated.utf8))
+            }
+            let empty = #"{"success":true,"data":{"total":0,"files":[]}}"#
+            return (response, Data(empty.utf8))
+        }
+
+        let client = DSMClient(baseURL: baseURL, urlSession: makeMockSession())
+        let listing = try await client.listFolderListing(session: session, folderPath: mi3Folder)
+        XCTAssertEqual(listing.items.map(\.name), ["Mission.Impossible.III.2006.2160p.REMUX.mkv"])
+        XCTAssertTrue(seenPaths.contains(mi3Folder))
+        XCTAssertTrue(seenPaths.contains(jsonQuotedMI3))
+
+        // 3. Session expiry (119) during POST fallback after empty GET must propagate instead of returning empty.
+        T05MockURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.path == "/webapi/query.cgi" {
+                let json = #"{"success":true,"data":{"SYNO.FileStation.List":{"path":"/webapi/entry.cgi","minVersion":1,"maxVersion":2}}}"#
+                return (response, Data(json.utf8))
+            }
+            if (request.httpMethod ?? "GET") == "POST" {
+                let expired = #"{"success":false,"error":{"code":119}}"#
+                return (response, Data(expired.utf8))
+            }
+            let empty = #"{"success":true,"data":{"total":0,"files":[]}}"#
+            return (response, Data(empty.utf8))
+        }
+        do {
+            _ = try await client.listFolderListing(session: session, folderPath: mi3Folder)
+            XCTFail("Expected 119 error to propagate instead of silently returning empty array")
+        } catch let error as DSMClientError {
+            guard case .apiFailed(code: 119) = error else {
+                return XCTFail("Unexpected DSMClientError: \(error)")
+            }
+        }
+
+        // 4. API error (408) across all variants must throw instead of silently returning empty array.
+        T05MockURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.path == "/webapi/query.cgi" {
+                let json = #"{"success":true,"data":{"SYNO.FileStation.List":{"path":"/webapi/entry.cgi","minVersion":1,"maxVersion":2}}}"#
+                return (response, Data(json.utf8))
+            }
+            let failed = #"{"success":false,"error":{"code":408}}"#
+            return (response, Data(failed.utf8))
+        }
+        do {
+            _ = try await client.listFolderListing(session: session, folderPath: mi3Folder)
+            XCTFail("Expected 408 error to throw instead of silently returning empty array")
+        } catch let error as DSMClientError {
+            guard case .apiFailed(code: 408) = error else {
+                return XCTFail("Unexpected DSMClientError: \(error)")
+            }
+        }
+    }
+
+    func testKSOptionsPolicyPreservesHardwareDecodeForInterlacedM2TSWithoutAffectingMKV() {
+        for container in ["m2ts", "ts", "mts", "M2TS"] {
+            XCTAssertTrue(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: container, fieldOrder: .tt))
+            XCTAssertTrue(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: container, fieldOrder: .tb))
+            XCTAssertTrue(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: container, fieldOrder: .bb))
+            XCTAssertTrue(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: container, fieldOrder: .bt))
+            XCTAssertFalse(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: container, fieldOrder: .progressive))
+            XCTAssertFalse(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: container, fieldOrder: .unknown))
+        }
+        XCTAssertFalse(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: "mkv", fieldOrder: .tt))
+        XCTAssertFalse(PlaybackKSOptionsPolicy.preservesHardwareDecodeForTransportStream(container: "mp4", fieldOrder: .tb))
     }
 }
 

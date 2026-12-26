@@ -31,6 +31,7 @@ final class NastartAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        DiagnosticLogStore.shared.recordProcessPhase("launched")
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             UNUserNotificationCenter.current().delegate = self
         }
@@ -99,12 +100,23 @@ enum PlayerOrientationMode: String, CaseIterable, Identifiable {
     }
 }
 
+extension Notification.Name {
+    static let nastartPlayerActiveDidChange = Notification.Name("nastart.playerActiveDidChange")
+}
+
 @MainActor
 enum PlayerOrientationController {
     private static var updateRevision = 0
     private(set) static var playerMode = PlayerOrientationMode.automatic
+    private(set) static var isPlayerActive = false {
+        didSet {
+            guard isPlayerActive != oldValue else { return }
+            NotificationCenter.default.post(name: .nastartPlayerActiveDidChange, object: nil)
+        }
+    }
 
     static func prepareForPresentation(_ mode: PlayerOrientationMode, restoring: Bool = false) {
+        isPlayerActive = true
         playerMode = restoring ? mode : initialMode(mode)
         let configuration = orientationConfiguration(for: playerMode)
         NastartAppDelegate.supportedOrientations = configuration.supported
@@ -122,6 +134,7 @@ enum PlayerOrientationController {
         _ isActive: Bool,
         initialMode: PlayerOrientationMode = .automatic
     ) {
+        isPlayerActive = isActive
         if isActive {
             applyPlayerOrientationMode(self.initialMode(initialMode))
             return
@@ -250,9 +263,7 @@ struct NastartApp: App {
 #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--debug-airplay-audio-compare") {
                 #if canImport(MobileVLCKit)
-                NavigationStack {
-                    AudioAirPlayComparisonScene()
-                }
+                NastartOfflineAirPlayComparisonRoot()
                 #else
                 Text("VLC is unavailable")
                 #endif
@@ -268,6 +279,21 @@ struct NastartApp: App {
     }
 }
 
+#if DEBUG && canImport(MobileVLCKit)
+private struct NastartOfflineAirPlayComparisonRoot: View {
+    @StateObject private var appearance = OfflineAppearanceHost(theme: .cleanGrid)
+    @StateObject private var entitlement = EntitlementStore(offlineFixtureStatus: .free)
+
+    var body: some View {
+        NavigationStack {
+            AudioAirPlayComparisonScene()
+        }
+        .environmentObject(appearance.store)
+        .environmentObject(entitlement)
+    }
+}
+#endif
+
 private struct NastartApplicationContent: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var appDataStore = AppDataStore()
@@ -278,11 +304,10 @@ private struct NastartApplicationContent: View {
     @StateObject private var diagnosticLogStore = DiagnosticLogStore.shared
     @State private var didAttemptRestore = false
     @State private var didCompleteRestore = false
+    @State private var pendingPreferencesObservation = false
 #if DEBUG
     @State private var playbackLabRequest = PlaybackLabLaunchRequest.makeRequest()
 #endif
-    @AppStorage(AppLanguage.storageKey) private var appLanguageRaw = AppLanguage.system.rawValue
-    @AppStorage(AppThemeMode.storageKey) private var appThemeModeRaw = AppThemeMode.system.rawValue
     private static let startupRestoreGraceNanoseconds: UInt64 = 12_000_000_000
 
     var body: some View {
@@ -311,7 +336,7 @@ private struct NastartApplicationContent: View {
                 .environmentObject(cloudSyncStore)
                 .environmentObject(diagnosticLogStore)
                 .environment(\.locale, selectedLanguage.locale)
-                .onChange(of: appLanguageRaw) { _ in selectedLanguage.applyToBundleLanguageOnNextLaunch() }
+                .onChange(of: appearanceStore.appLanguageRaw) { _ in selectedLanguage.applyToBundleLanguageOnNextLaunch() }
                 .preferredColorScheme(preferredColorScheme)
                 .onOpenURL { url in
                     ExternalPlaybackCallbackHandler.handle(url)
@@ -365,7 +390,7 @@ private struct NastartApplicationContent: View {
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
                     while !Task.isCancelled {
-                        if didCompleteRestore {
+                        if didCompleteRestore && !PlayerOrientationController.isPlayerActive {
                             await appDataStore.monitorConnectivity(using: connectionStore)
                         }
                         do { try await Task.sleep(nanoseconds: 15_000_000_000) }
@@ -382,6 +407,7 @@ private struct NastartApplicationContent: View {
                     }
                 }
                 .onChange(of: scenePhase) { phase in
+                    DiagnosticLogStore.shared.recordProcessPhase(String(describing: phase))
                     guard phase == .active, didCompleteRestore else { return }
                     Task {
                         await appDataStore.refreshForForeground(using: connectionStore)
@@ -407,6 +433,18 @@ private struct NastartApplicationContent: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
                     .receive(on: RunLoop.main)) { _ in
+                    guard !PlayerOrientationController.isPlayerActive else {
+                        pendingPreferencesObservation = true
+                        return
+                    }
+                    appearanceStore.reloadFromDefaults()
+                    _ = cloudSyncStore.observePreferencesChange()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .nastartPlayerActiveDidChange)
+                    .receive(on: RunLoop.main)) { _ in
+                    guard !PlayerOrientationController.isPlayerActive, pendingPreferencesObservation else { return }
+                    pendingPreferencesObservation = false
+                    appearanceStore.reloadFromDefaults()
                     _ = cloudSyncStore.observePreferencesChange()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
@@ -423,7 +461,7 @@ private struct NastartApplicationContent: View {
     }
 
     private var selectedLanguage: AppLanguage {
-        AppLanguage(rawValue: appLanguageRaw) ?? .system
+        AppLanguage(rawValue: appearanceStore.appLanguageRaw) ?? .system
     }
 
     private var canShowMainApp: Bool {
@@ -432,7 +470,7 @@ private struct NastartApplicationContent: View {
     }
 
     private var preferredColorScheme: ColorScheme? {
-        switch AppThemeMode(rawValue: appThemeModeRaw) ?? .system {
+        switch AppThemeMode(rawValue: appearanceStore.appThemeModeRaw) ?? .system {
         case .system: return nil
         case .light: return .light
         case .dark: return .dark

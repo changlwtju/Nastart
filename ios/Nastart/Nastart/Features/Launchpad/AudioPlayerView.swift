@@ -1566,6 +1566,9 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
     private var streamBaseOffsetSeconds = 0.0
     private var pendingOpeningSeekSeconds: Double?
     private var isReloadingTranscodeOffset = false
+    private var isReopeningForRouteChange = false
+    private var airPlayReopenWorkItem: DispatchWorkItem?
+    private var lastAirPlayReopenAt: Date = .distantPast
     private var pendingTranscodePauseRestore = false
     private var lastNowPlayingUpdateAt: Date = .distantPast
     private var isPausedByUser = false
@@ -1651,9 +1654,18 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
         return media
     }
 
+    private var isAirPlayOutputActive: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+    }
+
     private var audioCachingMs: Int {
-        if activeStreamURL.isFileURL { return 150 }
-        return NetworkHostClassifier.isPrivate(request.networkOriginURL.host) ? 250 : 500
+        let base: Int
+        if activeStreamURL.isFileURL {
+            base = 150
+        } else {
+            base = NetworkHostClassifier.isPrivate(request.networkOriginURL.host) ? 250 : 500
+        }
+        return isAirPlayOutputActive ? max(base, 2_000) : base
     }
 
     private var supportsServerTimeOffsetSeek: Bool {
@@ -1725,7 +1737,7 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
                 let probeRequest = request
                 Task { [weak self] in
                     let summary = await MediaPlaybackProbe.probeAudio(probeRequest)
-                    await MainActor.run {
+                    await MainActor.run { [weak self] in
                         self?.httpProbeSummary = summary
                     }
                 }
@@ -1756,6 +1768,8 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
         guard !didRequestStop else { return }
         startupWorkItem?.cancel()
         startupWorkItem = nil
+        airPlayReopenWorkItem?.cancel()
+        airPlayReopenWorkItem = nil
         seekCoordinator.reset()
         didRequestStop = true
         outputDiagnostics.stop()
@@ -1991,8 +2005,11 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
         if isReloadingTranscodeOffset && (state == .playing || state == .paused || state == .error) {
             isReloadingTranscodeOffset = false
         }
+        if isReopeningForRouteChange && (state == .playing || state == .paused || state == .error) {
+            isReopeningForRouteChange = false
+        }
         syncState()
-        guard !didRequestStop, !didSignalEnd, !isPausedByUser, !isReloadingTranscodeOffset, errorMessage == nil else { return }
+        guard !didRequestStop, !didSignalEnd, !isPausedByUser, !isReloadingTranscodeOffset, !isReopeningForRouteChange, errorMessage == nil else { return }
         guard state == .ended || state == .stopped else { return }
         // MobileVLCKit can go directly to stopped at EOF and clear its clock.
         let duration = knownPlaybackDuration
@@ -2242,6 +2259,16 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
         if action == .pauseOnDeviceDisconnect {
             setPaused(true)
         }
+        let previousHasAirPlay = previousRoute?.outputs.contains { $0.portType == .airPlay } == true
+            || routeSnapshot.lastObservedRoutes.contains(AVAudioSession.Port.airPlay.rawValue)
+        let currentHasAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        let shouldReopenForAirPlay = wantsPlayback
+            && action != .pauseOnDeviceDisconnect
+            && previousHasAirPlay != currentHasAirPlay
+            && Date().timeIntervalSince(lastAirPlayReopenAt) >= 2.0
+        if shouldReopenForAirPlay {
+            scheduleAirPlayReopen(fromRoutes: routeSnapshot.lastObservedRoutes, toRoutes: routeSnapshot.currentRoutes)
+        }
         outputDiagnostics.routeChanged(previous: previousRoute, reason: reasonRaw)
         DiagnosticLogStore.shared.record(
             .info,
@@ -2255,10 +2282,55 @@ final class AudioPlaybackSession: NSObject, ObservableObject, VLCMediaPlayerDele
                 "lastObservedRoutes": routeSnapshot.lastObservedRoutes,
                 "previousRoutePresent": "\(previousRoute != nil)",
                 "toRoutes": routeSnapshot.currentRoutes,
-                "action": action.rawValue,
+                "action": shouldReopenForAirPlay ? "reopenOnAirPlayTransition" : action.rawValue,
                 "wantsPlayback": "\(!isPausedByUser)",
                 "isPlaying": "\(isPlaying)",
                 "positionSeconds": String(format: "%.2f", currentSeconds),
+                "speakerAudio": "manualRecordingRequired"
+            ]
+        )
+    }
+
+    private func scheduleAirPlayReopen(fromRoutes: String, toRoutes: String) {
+        airPlayReopenWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self,
+                  !self.didRequestStop,
+                  !self.isPausedByUser,
+                  self.errorMessage == nil else { return }
+            self.reopenOutputForAirPlayRouteChange(fromRoutes: fromRoutes, toRoutes: toRoutes)
+        }
+        airPlayReopenWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+    }
+
+    private func reopenOutputForAirPlayRouteChange(fromRoutes: String, toRoutes: String) {
+        lastAirPlayReopenAt = Date()
+        let resumeSeconds = currentSeconds
+        let duration = durationSeconds
+        isReopeningForRouteChange = true
+        if duration > 0, resumeSeconds > 0.5, resumeSeconds >= streamBaseOffsetSeconds {
+            pendingOpeningSeekSeconds = resumeSeconds
+        } else {
+            pendingOpeningSeekSeconds = nil
+        }
+        player.stop()
+        player.media = makeMedia(url: activeStreamURL)
+        configureAudioSession(phase: "airPlayReopen")
+        player.play()
+        player.rate = Float(playbackRate)
+        DiagnosticLogStore.shared.record(
+            .info,
+            categoryKey: "diagnostics.category.media",
+            messageKey: "diagnostics.media.audio_route_change",
+            details: [
+                "generation": "\(playbackGeneration)",
+                "reason": "airPlayOutputReopen",
+                "fromRoutes": fromRoutes,
+                "toRoutes": toRoutes,
+                "action": "reopenCompleted",
+                "resumeSeconds": String(format: "%.2f", resumeSeconds),
+                "cacheMs": "\(audioCachingMs)",
                 "speakerAudio": "manualRecordingRequired"
             ]
         )

@@ -1,5 +1,9 @@
 # Nastart 统一音频功能与输出验收表
 
+2026-12-17 **队列编辑删除**。iPad 横竖屏和 iPhone 13 的减号、10 秒暂停进度、非当前项删除和保序通过定向验证，三态时长右沿变化 0.00 pt。删除当前项推进和清空停止有会话单测。当前实现待 Muse 签装复验。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-NAVIDROME-ENDPOINT-AND-QUEUE-DELETE.md)
+
+2026-12-17 **iPad 横屏音频队列时长列修正**。模拟器截图复现每行时长消失，AX 仍可读到当前曲目时长。改用同一窗口坐标对齐右栏，iPad A16 与 iPhone 13 的队列用例均通过。iPad 对照图中编辑前和编辑中的字形右沿均为 x=965.5 pt，退出编辑后误差在 1 pt 内，当前曲目与进度保持。Muse 已用 `cc1cefd9…` 确认两机时长列三态位置一致。 [队列真机回执](../archive/handoffs/2026-12/MUSE-2026-12-17-QUEUE-EDIT-REVERIFICATION.md) [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-17-IPAD-OFFLINE-SUITE-FOLLOWUP.md)
+
 2026-12-14 **音频 AirPlay 切换采样修复候选已验签，真机实声待验**。iOS Debug ZIP `0bc6a309…`、主程序 `f5e89a03…` 已确认编入修复，尚未装机或录音。同一 AAC 的 VLC／系统 AVPlayer 与一条授权网络原始流各录切换后 0–2 秒及稳定 30 秒，按 `playbackGeneration`、`transition` 对齐发送端采样。iPhone 13 为对照基线，原故障 iPhone 18 Pro Max 单列。证据不足先不调整缓冲或采样率。视频 PX-17 另窗。 [签名回执](../archive/handoffs/2026-12/MUSE-2026-12-14-AIRPLAY-AUDIO-CHECKPOINTS-SIGNING.md) · [对齐口径](../archive/handoffs/2026-12/CODEX-2026-12-14-AIRPLAY-AUDIO-CHECKPOINTS.md)
 
 2026-12-14 **音频 AirPlay 采样关联离线通过**。同一端点的类别／路由配置通知保留原切换的 1 秒和 30 秒采样，另一接收端及停播使旧回调失效。iPhone 13 模拟器 13 项单测和 1 项同源 AAC 的 VLC／AVPlayer 串行对照 UI 通过。MacBook 接收端的切换瞬间、连续 30 秒实声与授权网络原始流仍待新签名包真机验收。 [本轮交接](../archive/handoffs/2026-12/CODEX-2026-12-14-AIRPLAY-AUDIO-CHECKPOINTS.md)
@@ -80,3 +84,40 @@
 - **iPad (A16) 模拟器（`E34E8DD8-0C53-4D24-BB2A-E896E7366544`）**：前轮未改动 UI 文件之 `OfflineMediaUITests` 定向基线为 **4/4 通过**。
 - **Apple TV 模拟器（`79C34677-305D-44BD-9D8F-61D404FA3C13`，本轮最终改动后）**：`NastartTVTests` **123/123 通过 / `0` 失败**（含 `testSleepTimerPauseRecordsDedicatedGenerationEventAndHostPublishesActiveSongID`）；`NastartTVUITests` 离线音频与专辑 UI 两组共 **11/11 通过 / `0` 失败**（`6/6` + `5/5`，含 `testOfflineAudioStationAlbumGridAndPlaybackOptions` 队列切歌 Back 回原行焦点与 `testOfflineNavidromeLongAlbumScrollingAndLongTitleKeepDurationVisible`）。
 - **通用真机 `Release` 编译（`CODE_SIGNING_ALLOWED=NO`，本轮最终改动后）**：`generic/platform=iOS` 与 `generic/platform=tvOS` 均编译通过；继续保持 `Nastart.app/Info.plist` 与 `.entitlements` 不含未授权 CarPlay 声明，`NastartTV.app/Info.plist` 含 `UIBackgroundModes: audio`。[本轮收口交接](../archive/handoffs/2026-12/GEMINI-2026-12-08-TV-ALBUM-DETAIL-AND-SLEEP-TIMER-LOGS.md)
+
+---
+
+## 六、全入口音频真机调试矩阵（2026-12-20 增补）
+
+入口与引擎、历史包及本轮观察见[媒体入口取证索引](MEDIA-ENTRY-EVIDENCE.md)。
+
+状态口径：`U`=未测、`P`=本构建真机实测通过（须含实声证据）、`PART`=仅界面/时钟/路由状态通过（**不含实声**）、`F`=失败、`N/A`=当前不支持。
+
+| 音频入口 | 覆盖设备 | 网络必测 | 格式代表集 | 起播/首声 | 30s 连续 | 拖拽/歌词跳时 | 队列/循环/删除 | 后台/锁屏/休眠 | 断连/来电中断 | AirPlay 实声 | 当前已知缺口 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **Audio Station**（原生曲库/专辑/歌单/最近） | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、蜂窝 | FLAC 直通、320k MP3 转码、M4A、AIFF/WMA/DTS/DSF | PART | U（缺实声） | PART (13) | PART (13/Pad) | PART (13 锁屏/定时时钟) | U | 用户报告 18→Mac 发闷，待对照 | 全端独立近距实声、18/TV 定时、私网→4G、TV 实体遥控与冷门样本 |
+| **Navidrome / Subsonic**（原生库/星标/歌单） | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、蜂窝 | MP3/FLAC/AAC 原流与转码 | U | U | U | PART（18 建单/Pad 跨读） | U | U | U | 双向写入刷新、星标跨端正例、4 首仅 1 图负对照、iPhone 13 原生授权窗口 |
+| **设备文件**（DSM File Station 音频文件） | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、移动端蜂窝 | MP3、FLAC、M4A（非 faststart） | U | U | U | U | U | U | U | 电视文件行有独立音频入口；同样本续播、队列与实声待验 |
+| **Jellyfin 音乐专辑 / 曲目** | iPhone 13、iPhone 18、iPad A16、Apple TV | 内网 Wi-Fi、移动端蜂窝 | 原流 AAC/FLAC、服务端实际协商音频（若有） | U | U | U | U | U | U | U | iOS 曲目 `contentKind: .audio`，tvOS `route(..., isAudio:)`；实际流编码与输出待采 |
+| **网络媒体海报墙**（WebDAV / SMB / FTP / SFTP） | iPhone 13、iPhone 18、iPad A16、Apple TV | 既有路由 | MP3、FLAC | N/A | N/A | N/A | N/A | N/A | N/A | N/A | 海报墙播放门槛为 `file.isVideo`；这里只登记应用的当前入口范围 |
+| **Apple TV 音频后台与遥控** | Apple TV 4K | 内网 Wi-Fi | Audio Station / Navidrome | U | U | U | U | U（Home/Back ≥30s 实声） | U（HDMI/AirPlay 切换） | U | 需实体 Siri Remote 验双栏详情、队列切歌焦点、Home/Back 后台连续实声 |
+
+---
+
+## 七、AirPlay 音频投屏专项真机矩阵（含 iPhone 18 Pro Max → MacBook 杂音排查）
+
+> App 内「诊断日志 → AirPlay 音频 A/B 对照」在 Debug 默认生成约 120 秒低频 AAC（44.1 kHz 双声道，主要用于起声与连续性），并已新增可切换的 **多频段 FLAC（48 kHz / 16-bit / 36 秒：500/750、2k/2.3k、6k/6.5k Hz）** 用于发闷排查（iPhone 13 模拟器单测 2/2、UI 1/1 通过，iOS 16.3.1 真机 FLAC 写入与实声待验）。按 `generation` 与 `transition` 关联 `routeImmediate`、`routeAfter1s`、`routeAfter30s`。 [夹具与诊断源码](../../ios/Nastart/Nastart/Features/Launchpad/AudioAirPlayDiagnostics.swift) · [本轮交接](../archive/handoffs/2026-12/ANTIGRAVITY-2026-12-20-AIRPLAY-MULTIBAND-FIXTURE.md) · [本轮测量](MEDIA-ENTRY-EVIDENCE.md#12月20日观察)
+> **当前关键问题**：用户实测 **iPhone 18 Pro Max → MacBook 音频 AirPlay 投屏播放不清晰/发闷**；其余接收端与链路组合均未在真机完整验证。**先取证归因，证据不足前暂不盲调缓冲或强设 48 kHz。**
+
+| 用例编号 | 发送端 | 接收端 | 音源 / 引擎对照 | 关键检查点（切后 0–2s + 稳态 30s） | 必填证据 | 当前状态 |
+|---|---|---|---|---|---|---|
+| A-AP-01 | **iPhone 18 Pro Max**（原故障机） | **MacBook Air**（非静音） | 内置 `synthetic.m4a`（VLC vs AVPlayer A/B） | 对比 VLC 与 AVPlayer 音质差异：判断是 VLC `audiounit_ios` 输出链路还是系统 AirPlay 协商问题 | 3 轮近距录音/听测 + `playbackGeneration` 完整诊断日志 | **U（最高优待复现）** |
+| A-AP-02 | **iPhone 18 Pro Max** | **MacBook Air**（非静音） | Audio Station 授权网络原始流，含中高频（FLAC 直通及 320k MP3 各记实际编码） | 切换 0–2s 爆音/截断、30s 持续清晰度、码率/采样率变化 | 同一文件、同一输出条件下的接收端实听或有授权回环，以及 `AudioOutputDiagnostics` 日志 | 用户报告不清晰，本轮原发送端外出 |
+| A-AP-03 | iPhone 13（对照基线） | MacBook Air（非静音） | 内置 `synthetic.m4a`（VLC vs AVPlayer A/B）+ 授权网络流 | 与 iPhone 18 Pro Max 同接收端横向对照，排除 iOS 27 / 硬件差异 | 近距录音/听测 + `playbackGeneration` 日志（13 旧窗仅过状态未采实声） | U（缺实声） |
+| A-AP-04 | iPhone 18 Pro Max / 13 / iPad A16 | **Apple TV 4K** | Audio Station / Navidrome（FLAC/MP3） | 投屏音质、切歌、歌词/进度同步、音量键同步、暂停/回切本机不偷播 | HDMI 实声听测 + 路由前后日志 | U |
+| A-AP-05 | iPhone 18 Pro Max / 13 / iPad A16 | **HomePod / 第三方 AirPlay 音箱** | Audio Station / Navidrome | 如现场有设备则补测：延迟、立体声清晰度、断连停播 | 实声听测 + 路由日志 | U |
+| A-AP-06 | iPhone 18 Pro Max / 13 / iPad A16 | **蓝牙耳机 / 有线耳机**（对照组） | Audio Station 授权流 | 播中切换/拔出/断连立即暂停、不误公放、重连不偷播 | 听测 + `audio_route_change` 双口径日志 | U |
+| A-AP-07 | iPhone 18 Pro Max / 13 / iPad A16 | MacBook Air / Apple TV | **蜂窝网络**下音频 AirPlay（如拓扑支持） | 切网、弱网缓冲恢复与投屏不中断/不炸音 | `routePrivate=no` 日志 + 实声 | U |
+| A-AP-08 | iPhone 18 Pro Max / 13 / iPad A16 | MacBook Air / Apple TV | **休眠定时到点 + 来电中断**（投屏中） | 定时到点接收端静音且不偷播；来电挂断按原意图恢复 | 实声静音确认 + `sleepTimerPause` / `audio_interruption` 日志 | U |
+
+**执行顺序建议**：先跑 **A-AP-01**（iPhone 18 Pro Max → MacBook Air，VLC vs AVPlayer 合成 A/B）与 **A-AP-03**（iPhone 13 同条件对照），快速锁定“iPhone 18 特有 / VLC 专属 / 系统 AirPlay 通用”三选一根因；随后补 **A-AP-02** 与视频 **V-AP-01～03**，再按实测证据做代码级修复。

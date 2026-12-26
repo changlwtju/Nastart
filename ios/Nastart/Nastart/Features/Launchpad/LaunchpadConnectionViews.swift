@@ -22,7 +22,11 @@ struct NASConnectionRecoveryView: View {
                     .font(.headline)
             }
             Group {
-                if let message = rejection?.errorDescription {
+                if let rejection, case .loginCoolingDown = rejection {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Text(rejection.errorDescription ?? "")
+                    }
+                } else if let message = rejection?.errorDescription {
                     Text(message)
                 } else {
                     Text(LocalizedStringKey(state == .restoring ? "connect.restore.detail" : "connect.restore.failed_detail"))
@@ -167,7 +171,7 @@ struct ManualServiceEditorView: View {
                 Text("manual.service.footer")
             }.nastartListSection()
         }
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
         .navigationTitle("manual.service.add")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -297,6 +301,7 @@ struct DSMConnectionFlowView: View {
     @EnvironmentObject private var connectionStore: NASConnectionStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("connect.remember.nas") private var savedRememberNAS = true
     @AppStorage("connect.remember.account") private var savedRememberAccount = true
     @AppStorage("connect.remember.password") private var savedRememberPassword = true
@@ -345,9 +350,10 @@ struct DSMConnectionFlowView: View {
                 }
                 .accessibilityIdentifier("connect.lan.discovery")
             } header: {
-                Text("connect.section.quick_import")
+                NastartSectionHeader40(title: "connect.section.quick_import", isFirstSection: true)
             } footer: {
                 Text("connect.quick_import.hint")
+                    .nastartTextRole(.helperStatus)
             }.nastartListSection()
 
             Section {
@@ -442,9 +448,10 @@ struct DSMConnectionFlowView: View {
                     .accessibilityIdentifier("connect.preview.address")
                 }
             } header: {
-                Text("connect.section.target")
+                NastartSectionHeader40(title: "connect.section.target")
             } footer: {
                 Text("connect.input.address_hint")
+                    .nastartTextRole(.helperStatus)
             }.nastartListSection()
 
             Section {
@@ -480,7 +487,7 @@ struct DSMConnectionFlowView: View {
                     }
                 }
             } header: {
-                Text("connect.section.account")
+                NastartSectionHeader40(title: "connect.section.account")
             }.nastartListSection()
 
             Section {
@@ -612,7 +619,7 @@ struct DSMConnectionFlowView: View {
             .frame(maxWidth: .infinity)
             .background(AppTheme.groupedBackground)
         }
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
         .navigationTitle(isRecovery ? "connect.repair.nav" : "connect.nav")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -666,73 +673,76 @@ struct DSMConnectionFlowView: View {
 
     private var inlineBottomErrorBanner: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize.isAccessibilitySize && horizontalSizeClass == .compact {
                 VStack(alignment: .leading, spacing: 6) {
-                    ScrollView(.vertical) {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(AppTheme.statusWarning)
-                                .padding(.top, 2)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(errorMessage)
-                                    .font(.caption)
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text("connect.inline.preserved_hint")
-                                    .font(.caption2)
-                                    .foregroundStyle(DeviceInformationStyle.note)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .frame(maxHeight: 132)
+                    inlineErrorScrollableBody(maxHeight: 92)
                     if canConnect {
-                        Button("connect.status.retry") {
-                            focusedField = nil
-                            connectDSM()
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentDeep)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .accessibilityIdentifier("connect.inline.retry")
+                        inlineRetryButton(fullWidth: true)
                     }
                 }
             } else {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(AppTheme.statusWarning)
-                        .padding(.top, 2)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("connect.inline.preserved_hint")
-                            .font(.caption2)
-                            .foregroundStyle(DeviceInformationStyle.note)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        inlineErrorScrollableBody(maxHeight: 84)
+                    } else {
+                        inlineErrorMessageBody
                     }
                     Spacer(minLength: 4)
                     if canConnect {
-                        Button("connect.status.retry") {
-                            focusedField = nil
-                            connectDSM()
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentDeep)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                        .accessibilityIdentifier("connect.inline.retry")
+                        inlineRetryButton(fullWidth: false)
                     }
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("connect.inline.error")
+    }
+
+    private var inlineErrorMessageBody: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(AppTheme.statusWarning)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("connect.inline.preserved_hint")
+                    .font(.caption2)
+                    .foregroundStyle(DeviceInformationStyle.note)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func inlineErrorScrollableBody(maxHeight: CGFloat) -> some View {
+        ViewThatFits(in: .vertical) {
+            inlineErrorMessageBody
+            ScrollView(.vertical) {
+                inlineErrorMessageBody
+            }
+        }
+        .frame(maxHeight: maxHeight)
+    }
+
+    private func inlineRetryButton(fullWidth: Bool) -> some View {
+        Button("connect.status.retry") {
+            focusedField = nil
+            connectDSM()
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(AppTheme.accentDeep)
+        .frame(
+            minWidth: fullWidth ? nil : 44,
+            maxWidth: fullWidth ? .infinity : nil,
+            minHeight: 44,
+            alignment: fullWidth ? .leading : .center
+        )
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("connect.inline.retry")
     }
 
     private var passwordInputField: some View {
@@ -949,7 +959,8 @@ struct DSMConnectionFlowView: View {
                     allowsSelfSignedCertificates: effectiveAllowsSelfSignedCertificates,
                     account: account,
                     password: password,
-                    oneTimeCode: oneTimeCode
+                    oneTimeCode: oneTimeCode,
+                    manualRetry: true
                 )
                 let mainSession = loginResult.session
                 unpublishedSession = mainSession
@@ -1312,10 +1323,10 @@ private struct LANDiscoveryView: View {
                     }
                 }
             } header: {
-                Text("connect.scan.results")
+                NastartSectionHeader40(title: "connect.scan.results", isFirstSection: true)
             }.nastartListSection()
         }
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
         .navigationTitle("connect.scan.title")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -1378,115 +1389,39 @@ struct AgentSetupGuideView: View {
 
     var body: some View {
         List {
-            // My Servers 4-step strip + Install Wizard CTA
+            // Streamlined 3-step pairing workspace
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("connect.agent.description")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            stepChip("① 装服务", active: true)
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
-                            stepChip("② 看码/扫码", active: true)
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
-                            stepChip("③ 选方式配对", active: true)
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
-                            stepChip("④ 本机加密存", active: false)
-                        }
+                    HStack(spacing: 6) {
+                        stepChip("① 部署", active: true)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                        stepChip("② 选设备", active: true)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AppTheme.secondaryInk)
+                        stepChip("③ 填配对码", active: true)
                     }
 
-                    VStack(spacing: 8) {
-                        Button {
-                            showInstallWizard = true
-                        } label: {
-                            Label("agent.install.title", systemImage: "shippingbox")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal, expandsHorizontally: true))
-
-                        NavigationLink {
-                            MobileSSHAgentInstallerView()
-                        } label: {
-                            Label("手机 SSH 部署", systemImage: "terminal")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal, expandsHorizontally: true))
+                    Picker("选择连接方式", selection: $method) {
+                        Text(agentDiscovery.agents.isEmpty ? "局域网" : "局域网 (\(agentDiscovery.agents.count))")
+                            .tag(ConnectionMethod.lanDiscovery)
+                        Text("扫码").tag(ConnectionMethod.qrCode)
+                        Text("直连").tag(ConnectionMethod.directAddress)
                     }
+                    .pickerStyle(.segmented)
                 }
                 .padding(.vertical, 4)
-            }
-            .nastartListSection()
 
-            // Claude 3-choice aesthetic-style connection method cards (115x102 ratio)
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: AppTheme.controlSpacing) {
-                        NastartChoiceCard(
-                            title: "局域网发现",
-                            symbol: "dot.radiowaves.left.and.right",
-                            isSelected: method == .lanDiscovery,
-                            badge: agentDiscovery.agents.isEmpty ? nil : "\(agentDiscovery.agents.count) 台在线"
-                        ) {
-                            method = .lanDiscovery
-                        }
-                        NastartChoiceCard(
-                            title: "扫描二维码",
-                            symbol: "qrcode.viewfinder",
-                            isSelected: method == .qrCode
-                        ) {
-                            method = .qrCode
-                        }
-                        NastartChoiceCard(
-                            title: "地址直连",
-                            symbol: "link",
-                            isSelected: method == .directAddress
-                        ) {
-                            method = .directAddress
-                        }
-                    }
-
-                    // Direct guidance answering where pairing code / QR come from
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Label("配对码与二维码从哪看？", systemImage: "qrcode")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.primaryInk)
-                            Spacer()
-                            Button(copiedShowConfig ? "已复制命令" : "复制查码命令") {
-                                UIPasteboard.general.string = Self.showConfigCommand
-                                copiedShowConfig = true
-                            }
-                            .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
-                        }
-                        Text(methodHintText)
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondaryInk)
-                    }
-                    .padding(12)
-                    .background(AppTheme.pillFillSubtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .padding(.vertical, 4)
-            } header: {
-                NastartSectionHeader40(title: "选择连接方式")
-            }
-            .nastartListSection()
-
-            // Method-specific streamlined pairing workspace
-            Section {
                 if method == .lanDiscovery {
                     if agentDiscovery.isSearching && agentDiscovery.agents.isEmpty {
-                        NastartSkeletonRows(rowCount: 2)
+                        NastartSkeletonRows(rowCount: 1)
                     } else if agentDiscovery.agents.isEmpty {
-                        NastartEmptyStateCard(
-                            symbol: "network",
-                            title: "暂未发现附近 Agent",
-                            message: "确认手机与 NAS 在同一局域网，或先通过安装向导部署 Agent 后重试扫描。"
-                        )
+                        HStack(spacing: 10) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .foregroundStyle(AppTheme.secondaryInk)
+                            Text("暂未发现局域网 Agent，可刷新或改用扫码/直连。")
+                                .nastartTextRole(.helperStatus)
+                                .foregroundStyle(AppTheme.secondaryInk)
+                        }
+                        .padding(.vertical, 2)
                     } else {
                         ForEach(agentDiscovery.agents) { agent in
                             Button {
@@ -1503,22 +1438,17 @@ struct AgentSetupGuideView: View {
                                 HStack(spacing: 12) {
                                     Image(systemName: agentAddress == agent.address ? "checkmark.circle.fill" : "server.rack")
                                         .foregroundStyle(agentAddress == agent.address ? AppTheme.accent : AppTheme.secondaryInk)
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(agent.name)
                                             .font(AppTheme.rowTitleFont.weight(.medium))
                                             .foregroundStyle(AppTheme.primaryInk)
                                         Text(agent.address)
-                                            .font(.footnote)
+                                            .font(.caption.monospaced())
                                             .foregroundStyle(AppTheme.secondaryInk)
-                                        if let version = agent.version {
-                                            Text(verbatim: "Agent v\(version)")
-                                                .font(.caption)
-                                                .foregroundStyle(AppTheme.secondaryInk)
-                                        }
                                     }
                                     Spacer()
                                 }
-                                .padding(.vertical, 4)
+                                .padding(.vertical, 2)
                             }
                             .buttonStyle(.plain)
                             .disabled(isPairing)
@@ -1538,15 +1468,14 @@ struct AgentSetupGuideView: View {
                         .disabled(agentDiscovery.isSearching || isPairing)
 
                         Spacer()
-                        if !agentAddress.isEmpty {
-                            Text(agentAddress)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(AppTheme.secondaryInk)
-                                .lineLimit(1)
+                        Button(copiedShowConfig ? "已复制查码命令" : "复制查码命令") {
+                            UIPasteboard.general.string = Self.showConfigCommand
+                            copiedShowConfig = true
                         }
+                        .buttonStyle(NastartPillButtonStyle(size: .small, tone: .tonal))
                     }
                 } else if method == .qrCode {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 10) {
                         Button {
                             isOpeningAgentScanner = true
                             scanErrorKey = nil
@@ -1566,19 +1495,8 @@ struct AgentSetupGuideView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.orange)
                         }
-                        if !agentAddress.isEmpty {
-                            HStack {
-                                Text("已识别地址")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondaryInk)
-                                Spacer()
-                                Text(agentAddress)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(AppTheme.primaryInk)
-                            }
-                        }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 }
 
                 if method == .directAddress || !agentAddress.isEmpty {
@@ -1591,14 +1509,23 @@ struct AgentSetupGuideView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("agent.pairing_code")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.secondaryInk)
+                    HStack {
+                        Text("agent.pairing_code")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.secondaryInk)
+                        Spacer()
+                        if method != .lanDiscovery {
+                            Button(copiedShowConfig ? "已复制命令" : "查码命令") {
+                                UIPasteboard.general.string = Self.showConfigCommand
+                                copiedShowConfig = true
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.accent)
+                        }
+                    }
                     NastartSixDigitOTPEntry(code: $pairingCode)
                 }
-                .padding(.vertical, 4)
-
-                Toggle("connect.trust_self_signed", isOn: $allowsSelfSignedCertificates)
+                .padding(.vertical, 2)
 
                 Button {
                     pairAgent()
@@ -1627,9 +1554,33 @@ struct AgentSetupGuideView: View {
                         .foregroundStyle(.orange)
                 }
             } header: {
-                NastartSectionHeader40(title: "agent.pairing.section")
+                NastartSectionHeader40(title: "agent.pairing.section", isFirstSection: true)
+            }
+            .nastartListSection()
+
+            // Secondary install & advanced options folded to keep pairing clear
+            Section {
+                DisclosureGroup {
+                    Button {
+                        showInstallWizard = true
+                    } label: {
+                        NastartIconRowLabel("agent.install.title", symbol: "shippingbox")
+                    }
+                    NavigationLink {
+                        MobileSSHAgentInstallerView()
+                    } label: {
+                        NastartIconRowLabel("手机 SSH 部署", symbol: "terminal")
+                    }
+                    Toggle(isOn: $allowsSelfSignedCertificates) {
+                        NastartIconRowLabel("connect.trust_self_signed", symbol: "lock.shield")
+                    }
+                } label: {
+                    NastartIconRowLabel("安装部署与高级选项", symbol: "wrench.and.screwdriver")
+                }
             } footer: {
                 Text("agent.pairing.footer")
+                    .nastartTextRole(.helperStatus)
+                    .foregroundStyle(DeviceInformationStyle.note)
             }
             .nastartListSection()
 
@@ -1659,7 +1610,7 @@ struct AgentSetupGuideView: View {
             }
         }
         .nastartCompactListSpacing()
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
         .navigationTitle("connect.agent.guide")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -1683,7 +1634,7 @@ struct AgentSetupGuideView: View {
                     showInstallWizard = false
                     agentDiscovery.start()
                 }
-                .nastartPageTheme()
+                .nastartPageTheme(continuousCanvas: true)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -1875,7 +1826,7 @@ struct MobileSSHAgentInstallerView: View {
                     keyboardType: .numberPad
                 )
             } header: {
-                Text("agent.ssh.connection.section")
+                NastartSectionHeader40(title: "agent.ssh.connection.section", isFirstSection: true)
             } footer: {
                 Text("agent.ssh.connection.footer")
             }.nastartListSection()
@@ -1907,7 +1858,7 @@ struct MobileSSHAgentInstallerView: View {
                     }
                 }
             } header: {
-                Text("agent.ssh.host_key.section")
+                NastartSectionHeader40(title: "agent.ssh.host_key.section")
             } footer: {
                 Text("agent.ssh.host_key.footer")
             }.nastartListSection()
@@ -1938,12 +1889,12 @@ struct MobileSSHAgentInstallerView: View {
                         .foregroundStyle(.orange)
                 }
             } header: {
-                Text("agent.ssh.install.section")
+                NastartSectionHeader40(title: "agent.ssh.install.section")
             } footer: {
                 Text("agent.ssh.install.footer")
             }.nastartListSection()
         }
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
         .navigationTitle("agent.mobile_ssh.title")
         .navigationBarTitleDisplayMode(.inline)
         .task {

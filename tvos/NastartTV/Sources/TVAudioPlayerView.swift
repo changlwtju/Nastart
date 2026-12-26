@@ -964,7 +964,7 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
         resumeStore: LocalPlaybackResumeStore = .shared,
         tagSession: URLSession = .shared,
         managesEngine: Bool = true,
-        sleepTimer: PlaybackSleepTimer = .shared,
+        sleepTimer: PlaybackSleepTimer? = nil,
         launchOrigin: String = "tap",
         tapUptimeNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) {
@@ -978,7 +978,7 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
         self.resumeStore = resumeStore
         self.tagSession = tagSession
         self.managesEngine = managesEngine
-        self.sleepTimer = sleepTimer
+        self.sleepTimer = sleepTimer ?? .shared
         self.initialLaunchOrigin = launchOrigin
         self.initialTapUptimeNs = tapUptimeNs
         super.init()
@@ -1916,11 +1916,37 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
         playerLayer = nil
     }
 
+    static func audioSessionOutputMetrics(
+        sampleRateHz: Double,
+        outputChannels: Int,
+        ioBufferDuration: TimeInterval,
+        outputLatency: TimeInterval
+    ) -> String {
+        let rate = String(format: "%.2f", sampleRateHz)
+        let bufferMs = String(format: "%.3f", ioBufferDuration * 1_000)
+        let latencyMs = String(format: "%.3f", outputLatency * 1_000)
+        return "sampleRateHz=\(rate) outChannels=\(outputChannels) ioBufferMs=\(bufferMs) latencyMs=\(latencyMs)"
+    }
+
+    private func currentAudioSessionMetricsSuffix() -> String {
+        let session = AVAudioSession.sharedInstance()
+        return Self.audioSessionOutputMetrics(
+            sampleRateHz: session.sampleRate,
+            outputChannels: session.outputNumberOfChannels,
+            ioBufferDuration: session.ioBufferDuration,
+            outputLatency: session.outputLatency
+        )
+    }
+
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
-        routeTracker.seedIfUnobserved(AudioSessionRoutingPolicy.portTypes(from: session.currentRoute))
+        let routes = AudioSessionRoutingPolicy.portTypes(from: session.currentRoute)
+        routeTracker.seedIfUnobserved(routes)
+        let event = "event=audioSessionConfigured gen=\(playbackGeneration) routes=\(routes) \(currentAudioSessionMetricsSuffix()) speakerAudio=manualRecordingRequired"
+        lastAudioSessionEvent = event
+        Self.sessionLogger.info("\(event, privacy: .public)")
     }
 
     private func installLifecycleObservers() {
@@ -1933,7 +1959,7 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
                         self.saveCurrentResume(force: true)
                     }
                     let routes = AudioSessionRoutingPolicy.portTypes(from: AVAudioSession.sharedInstance().currentRoute)
-                    let event = "event=\(notification.name.rawValue) gen=\(self.playbackGeneration) allowsBg=true wantsPlay=\(self.seekState.wantsPlayback) playing=\(self.isPlaying) pos=\(String(format: "%.2f", self.elapsedSeconds)) routes=\(routes) speakerAudio=manualRecordingRequired"
+                    let event = "event=\(notification.name.rawValue) gen=\(self.playbackGeneration) allowsBg=true wantsPlay=\(self.seekState.wantsPlayback) playing=\(self.isPlaying) pos=\(String(format: "%.2f", self.elapsedSeconds)) routes=\(routes) \(self.currentAudioSessionMetricsSuffix()) speakerAudio=manualRecordingRequired"
                     self.lastAudioSessionEvent = event
                     Self.sessionLogger.info("\(event, privacy: .public)")
                 }
@@ -1987,7 +2013,7 @@ final class TVAudioPlaybackSession: NSObject, ObservableObject, KSPlayerLayerDel
         if action == .pauseOnDeviceDisconnect {
             setPlaybackIntent(false)
         }
-        let event = "event=routeChange gen=\(playbackGeneration) reason=\(AudioSessionRoutingPolicy.reasonLabel(for: reasonRaw)) from=\(routeSnapshot.notificationPreviousRoutes) notifPrev=\(routeSnapshot.notificationPreviousRoutes) lastObserved=\(routeSnapshot.lastObservedRoutes) prevPresent=\(previousRoutePresent) to=\(routeSnapshot.currentRoutes) action=\(action.rawValue) wantsPlay=\(seekState.wantsPlayback) pos=\(String(format: "%.2f", elapsedSeconds)) speakerAudio=manualRecordingRequired"
+        let event = "event=routeChange gen=\(playbackGeneration) reason=\(AudioSessionRoutingPolicy.reasonLabel(for: reasonRaw)) from=\(routeSnapshot.notificationPreviousRoutes) notifPrev=\(routeSnapshot.notificationPreviousRoutes) lastObserved=\(routeSnapshot.lastObservedRoutes) prevPresent=\(previousRoutePresent) to=\(routeSnapshot.currentRoutes) action=\(action.rawValue) wantsPlay=\(seekState.wantsPlayback) pos=\(String(format: "%.2f", elapsedSeconds)) \(currentAudioSessionMetricsSuffix()) speakerAudio=manualRecordingRequired"
         lastAudioSessionEvent = event
         Self.sessionLogger.info("\(event, privacy: .public)")
     }

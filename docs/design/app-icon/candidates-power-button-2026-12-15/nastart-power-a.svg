@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Nastart A — Shared-stroke power mark</title>
+  <rect id="background" width="1024" height="1024" fill="#CC7D5F"/>
+  <g id="power-mark" fill="none" stroke="#F9F9F7" stroke-width="96" stroke-linecap="round">
+    <path id="open-ring" d="M348 329 A248 248 0 1 0 714 371
+      C703 355 693 339 681 324 L647 282"/>
+    <path id="start-stem" d="M512 237 V458"/>
+  </g>
+</svg>

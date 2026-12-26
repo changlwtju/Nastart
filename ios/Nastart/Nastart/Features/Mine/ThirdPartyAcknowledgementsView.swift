@@ -1,56 +1,43 @@
 import SwiftUI
-import NetworkMedia
+import UIKit
 
 struct ThirdPartyAcknowledgementsView: View {
     private let catalog = AcknowledgementCatalog.bundled
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         List {
-            Section {
-                Label {
-                    Text(verbatim: "nastart://licenses · 应用内本地查验")
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "lock.fill").accessibilityHidden(true)
-                }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("mine.licenses.local_notice")
-            }.nastartListSection()
-
             if let catalog {
+                let primaryDependencies = catalog.dependencies.filter { $0.resolvedOnly != true }
+                let transitiveDependencies = catalog.dependencies.filter { $0.resolvedOnly == true }
+
                 ForEach(AcknowledgementDependency.Group.allCases) { group in
+                    let items = primaryDependencies.filter { $0.group == group }
+                    if !items.isEmpty {
+                        groupSection(for: group, items: items, in: catalog)
+                    }
+                }
+
+                if !transitiveDependencies.isEmpty {
                     Section {
-                        ForEach(catalog.dependencies.filter { $0.group == group }) { dependency in
-                            NavigationLink {
-                                AcknowledgementDetail(dependency: dependency, catalog: catalog)
-                            } label: {
-                                HStack(alignment: .top, spacing: 12) {
-                                    NastartRowIcon(symbol: group.symbolName)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(verbatim: dependency.name)
-                                            .font(.body.weight(.medium))
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        dependencyMetadata(dependency)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        if dependency.resolvedOnly == true {
-                                            Text("mine.licenses.resolved_only")
-                                                .font(.caption2)
-                                                .foregroundStyle(AppTheme.secondaryInk)
-                                        }
-                                    }
+                        NavigationLink {
+                            TransitiveAcknowledgementsView(dependencies: transitiveDependencies, catalog: catalog)
+                        } label: {
+                            HStack(spacing: 12) {
+                                NastartRowIcon(symbol: "shippingbox")
+                                Text("其他传递依赖")
+                                    .font(.body.weight(.medium))
                                     .foregroundStyle(AppTheme.primaryInk)
-                                }
-                                .padding(.vertical, 4)
+                                Spacer(minLength: 8)
+                                Text("\(transitiveDependencies.count) 项")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DeviceInformationStyle.note)
                             }
-                            .accessibilityIdentifier("mine.licenses.dependency")
+                            .padding(.vertical, 2)
                         }
+                        .accessibilityIdentifier("mine.licenses.transitive")
                     } header: {
-                        Text(group.title)
+                        NastartSectionHeader40(title: "更多依赖")
                     }.nastartListSection()
                 }
             } else {
@@ -63,55 +50,131 @@ struct ThirdPartyAcknowledgementsView: View {
                 }.nastartListSection()
             }
         }
-        .nastartStackedPageList()
+        .nastartInlineStackedPageList()
         .navigationTitle("mine.licenses.title")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(true)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                MediaNavigationActionButton(Text("tab.mine"), systemImage: "chevron.backward") {
-                    dismiss()
-                }
-            }
-        }
+        .toolbar(.visible, for: .navigationBar)
         .accessibilityIdentifier("mine.licenses.list")
     }
 
-    private func dependencyMetadata(_ dependency: AcknowledgementDependency) -> some View {
-        let layout = textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        return layout {
-            dependency.versionLabel
-            if !textSize.isAccessibilitySize { Text("·").accessibilityHidden(true) }
-            dependency.licenseLabel
+    private func groupSection(for group: AcknowledgementDependency.Group, items: [AcknowledgementDependency], in catalog: AcknowledgementCatalog) -> some View {
+        Section {
+            ForEach(items) { dependency in
+                dependencyRow(for: dependency, group: group, in: catalog)
+            }
+        } header: {
+            NastartSectionHeader40(title: group.title)
+        }.nastartListSection()
+    }
+
+    private func dependencyRow(for dependency: AcknowledgementDependency, group: AcknowledgementDependency.Group, in catalog: AcknowledgementCatalog) -> some View {
+        NavigationLink {
+            AcknowledgementDetail(dependency: dependency, catalog: catalog)
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                NastartRowIcon(symbol: group.symbolName)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: dependency.name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if textSize.isAccessibilitySize {
+                        dependency.licenseLabel
+                            .font(.caption)
+                            .foregroundStyle(DeviceInformationStyle.note)
+                    }
+                }
+                if !textSize.isAccessibilitySize {
+                    Spacer(minLength: 8)
+                    dependency.licenseLabel
+                        .font(.caption)
+                        .foregroundStyle(DeviceInformationStyle.note)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.vertical, 2)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("mine.licenses.dependency")
+    }
+}
+
+private struct TransitiveAcknowledgementsView: View {
+    let dependencies: [AcknowledgementDependency]
+    let catalog: AcknowledgementCatalog
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(dependencies) { dependency in
+                    NavigationLink {
+                        AcknowledgementDetail(dependency: dependency, catalog: catalog)
+                    } label: {
+                        HStack(spacing: 12) {
+                            NastartRowIcon(symbol: dependency.group.symbolName)
+                            Text(verbatim: dependency.name)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(AppTheme.primaryInk)
+                            Spacer(minLength: 8)
+                            dependency.licenseLabel
+                                .font(.caption)
+                                .foregroundStyle(DeviceInformationStyle.note)
+                                .lineLimit(1)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } footer: {
+                Text("以下为构建时随主依赖自动引入的开源组件，点击可查看完整许可声明。")
+                    .foregroundStyle(DeviceInformationStyle.note)
+            }.nastartListSection()
+        }
+        .nastartInlineStackedPageList()
+        .navigationTitle("其他传递依赖")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct AcknowledgementDetail: View {
     let dependency: AcknowledgementDependency
-    let catalog: AcknowledgementCatalog
+    private let notice: String?
+    private let paragraphs: [String]
 
-    private var blocks: [AcknowledgementNoticeFormatter.Block] {
-        guard let raw = catalog.notice(for: dependency) else { return [] }
-        return AcknowledgementNoticeFormatter.blocks(from: raw)
+    init(dependency: AcknowledgementDependency, catalog: AcknowledgementCatalog) {
+        self.dependency = dependency
+        let notice = catalog.notice(for: dependency)
+        self.notice = notice
+        paragraphs = notice.map(AcknowledgementNoticeFormatter.paragraphs) ?? []
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 summaryCard
-                noticeCard
+                    .padding(.bottom, 16)
+                if paragraphs.isEmpty {
+                    unavailableNotice
+                } else {
+                    noticeHeading
+                    ForEach(paragraphs.indices, id: \.self) { index in
+                        Text(verbatim: paragraphs[index].trimmingCharacters(in: .newlines))
+                            .font(.callout)
+                            .foregroundStyle(AppTheme.primaryInk)
+                            .lineSpacing(4)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("mine.licenses.notice.paragraph.\(index)")
+                            .padding(.bottom, 12)
+                            .modifier(LicenseNoticeRow())
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .nastartArticleContent()
         }
-        .background { NastartThemeBackground() }
-        .nastartPageTheme()
+        .nastartPageTheme(continuousCanvas: true)
         .navigationTitle(Text(verbatim: dependency.name))
         .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("mine.licenses.detail")
     }
 
     private var summaryCard: some View {
@@ -124,7 +187,7 @@ private struct AcknowledgementDetail: View {
                         .foregroundStyle(AppTheme.primaryInk)
                     Text(dependency.group.title)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(AppTheme.accentText)
                 }
                 Spacer(minLength: 0)
             }
@@ -146,7 +209,7 @@ private struct AcknowledgementDetail: View {
                 }
                 if dependency.resolvedOnly == true {
                     HStack(spacing: 12) {
-                        NastartRowIcon(symbol: "info.circle", color: .secondary)
+                        NastartRowIcon(symbol: "info.circle")
                         Text("mine.licenses.resolved_only")
                             .font(.footnote)
                             .foregroundStyle(AppTheme.secondaryInk)
@@ -159,232 +222,90 @@ private struct AcknowledgementDetail: View {
         .nastartCard()
     }
 
-    @ViewBuilder
-    private var noticeCard: some View {
-        if !blocks.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    NastartRowIcon(symbol: "doc.plaintext")
-                    Text("mine.licenses.notice_title")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryInk)
+    private var noticeHeading: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("mine.licenses.notice_title", systemImage: "doc.plaintext")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let notice {
+                Button {
+                    UIPasteboard.general.string = notice
+                } label: {
+                    Label("mine.licenses.copy_notice", systemImage: "doc.on.doc")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.accentText)
                 }
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                        switch block {
-                        case .heading(let title):
-                            Text(verbatim: title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.primaryInk)
-                                .padding(.top, 4)
-                        case .copyright(let lines):
-                            VStack(alignment: .leading, spacing: 3) {
-                                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                    Text(verbatim: line)
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(AppTheme.secondaryInk)
-                                }
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.pillFillSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        case .listItem(let marker, let body):
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(verbatim: marker)
-                                    .font(.callout.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accent)
-                                    .frame(minWidth: 22, alignment: .leading)
-                                Text(verbatim: body)
-                                    .font(.callout)
-                                    .foregroundStyle(AppTheme.primaryInk.opacity(0.92))
-                                    .lineSpacing(4)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        case .paragraph(let body):
-                            Text(verbatim: body)
-                                .font(.callout)
-                                .foregroundStyle(AppTheme.primaryInk.opacity(0.92))
-                                .lineSpacing(5)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-                .textSelection(.enabled)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("mine.licenses.copy_notice")
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .nastartCard()
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    NastartRowIcon(symbol: dependency.firstParty == true ? "checkmark.seal" : "doc.text")
-                    Text(dependency.firstParty == true ? "mine.licenses.first_party" : "mine.licenses.notice_unavailable")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.primaryInk)
-                }
-                if dependency.firstParty == true {
-                    Text("mine.licenses.first_party_summary")
-                        .font(.callout)
-                        .foregroundStyle(AppTheme.secondaryInk)
-                        .lineSpacing(4)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .nastartCard()
+            Divider()
         }
+        .padding(.vertical, 16)
+        .modifier(LicenseNoticeRow())
+    }
+
+    private var unavailableNotice: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                NastartRowIcon(symbol: dependency.firstParty == true ? "checkmark.seal" : "doc.text")
+                Text(dependency.firstParty == true ? "mine.licenses.first_party" : "mine.licenses.notice_unavailable")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryInk)
+            }
+            if dependency.firstParty == true {
+                Text("mine.licenses.first_party_summary")
+                    .font(.callout)
+                    .foregroundStyle(DeviceInformationStyle.note)
+                    .lineSpacing(4)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nastartCard()
     }
 }
 
-/// Reflows 72/80-column hard-wrapped plain-text license notices into clean
-/// paragraphs, headings, copyright blocks, and structured list items.
+private struct LicenseNoticeRow: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .nastartSurface()
+    }
+}
+
 enum AcknowledgementNoticeFormatter {
-    enum Block: Equatable {
-        case heading(String)
-        case copyright([String])
-        case listItem(marker: String, body: String)
-        case paragraph(String)
-    }
+    static let maximumParagraphLength = 768
 
-    static func blocks(from raw: String) -> [Block] {
-        let normalized = raw
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: "\u{0C}", with: "\n\n")
-            .replacingOccurrences(of: "\t", with: "    ")
+    /// Split on blank lines, and bound even a notice with no paragraph breaks.
+    /// Joining the slices restores the exact bundled text, including its line endings.
+    static func paragraphs(from notice: String) -> [String] {
+        var result: [String] = []
+        var start = notice.startIndex
+        var end = start
+        var lastWhitespace: String.Index?
+        var length = 0
+        var lineHasText = false
 
-        let lines = normalized.components(separatedBy: "\n")
-        var rawGroups: [[String]] = []
-        var current: [String] = []
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty {
-                if !current.isEmpty {
-                    rawGroups.append(current)
-                    current.removeAll(keepingCapacity: true)
-                }
-            } else if isDecorativeRule(trimmed) {
-                if !current.isEmpty {
-                    // Treat `Title\n=====` as a standalone heading group.
-                    rawGroups.append(current)
-                    current.removeAll(keepingCapacity: true)
-                }
-            } else {
-                current.append(line)
+        while end < notice.endIndex {
+            let character = notice[end]
+            notice.formIndex(after: &end)
+            length += 1
+            if character.isWhitespace { lastWhitespace = end }
+            let endsParagraph = character.isNewline && !lineHasText && length > 1
+            if endsParagraph || length == maximumParagraphLength {
+                let boundary = endsParagraph ? end : (lastWhitespace ?? end)
+                result.append(String(notice[start..<boundary]))
+                start = boundary
+                end = boundary
+                lastWhitespace = nil
+                length = 0
             }
+            if character.isNewline { lineHasText = false }
+            else if !character.isWhitespace { lineHasText = true }
         }
-        if !current.isEmpty {
-            rawGroups.append(current)
-        }
-
-        var result: [Block] = []
-        for group in rawGroups {
-            appendFormattedBlocks(from: group, into: &result)
-        }
+        if start < notice.endIndex { result.append(String(notice[start...])) }
         return result
-    }
-
-    private static func appendFormattedBlocks(from rawLines: [String], into result: inout [Block]) {
-        let trimmedLines = rawLines.map { collapseInternalSpaces($0.trimmingCharacters(in: .whitespaces)) }
-            .filter { !$0.isEmpty }
-        guard !trimmedLines.isEmpty else { return }
-
-        if trimmedLines.allSatisfy(isCopyrightLine) {
-            result.append(.copyright(trimmedLines))
-            return
-        }
-
-        // Split leading copyright lines from prose inside the same paragraph group.
-        if let firstNonCopyright = trimmedLines.firstIndex(where: { !isCopyrightLine($0) }),
-           firstNonCopyright > 0 {
-            result.append(.copyright(Array(trimmedLines[..<firstNonCopyright])))
-            appendFormattedBlocks(from: Array(rawLines[firstNonCopyright...]), into: &result)
-            return
-        }
-
-        if rawLines.count <= 2,
-           let first = trimmedLines.first,
-           isHeadingGroup(rawLines: rawLines, trimmedLines: trimmedLines, first: first) {
-            result.append(.heading(trimmedLines.joined(separator: " — ")))
-            return
-        }
-
-        // Check for list items or clause sub-items inside the group.
-        if let parsedItems = splitListItems(trimmedLines) {
-            for item in parsedItems {
-                if let marker = item.marker {
-                    result.append(.listItem(marker: marker, body: item.body))
-                } else {
-                    result.append(.paragraph(item.body))
-                }
-            }
-            return
-        }
-
-        result.append(.paragraph(trimmedLines.joined(separator: " ")))
-    }
-
-    private static func isDecorativeRule(_ trimmed: String) -> Bool {
-        trimmed.count >= 3 && trimmed.allSatisfy { $0 == "=" || $0 == "-" || $0 == "*" || $0 == "_" }
-    }
-
-    private static func isCopyrightLine(_ line: String) -> Bool {
-        let lower = line.lowercased()
-        return lower.hasPrefix("copyright ") || lower.hasPrefix("copyright(") || lower.hasPrefix("(c)") || line.hasPrefix("©")
-    }
-
-    private static func isHeadingGroup(rawLines: [String], trimmedLines: [String], first: String) -> Bool {
-        let joined = trimmedLines.joined(separator: " ")
-        guard joined.count <= 84, !joined.hasSuffix(".") else { return false }
-        let leadingSpaces = rawLines[0].prefix(while: { $0 == " " }).count
-        if leadingSpaces >= 8 { return true }
-        if joined == "Preamble" || joined == "Introduction" || joined == "END OF TERMS AND CONDITIONS" { return true }
-        if joined.hasPrefix("APPENDIX:") || joined.hasPrefix("TERMS AND CONDITIONS") { return true }
-        if trimmedLines.count == 1 && first.range(of: #"^\d+(?:\.\d+)?\.?\s+[A-Z][A-Za-z0-9 ,&/-]{2,}$"#, options: .regularExpression) != nil {
-            return true
-        }
-        return false
-    }
-
-    private static func splitListItems(_ lines: [String]) -> [(marker: String?, body: String)]? {
-        var sawMarker = false
-        var chunks: [(marker: String?, lines: [String])] = []
-
-        for line in lines {
-            if let (marker, rest) = extractListMarker(line) {
-                sawMarker = true
-                chunks.append((marker, rest.isEmpty ? [] : [rest]))
-            } else if var last = chunks.popLast() {
-                last.lines.append(line)
-                chunks.append(last)
-            } else {
-                chunks.append((nil, [line]))
-            }
-        }
-        guard sawMarker else { return nil }
-        return chunks.map { ($0.marker, $0.lines.joined(separator: " ")) }
-    }
-
-    private static func extractListMarker(_ line: String) -> (String, String)? {
-        for prefix in ["- ", "* ", "• "] {
-            if line.hasPrefix(prefix) {
-                return ("•", String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces))
-            }
-        }
-        if let match = line.range(of: #"^(?:\([a-z0-9]{1,3}\)|[a-z0-9]{1,2}\)|\d{1,2}\.(?:\d{1,2}\.?)?)\s+"#, options: [.regularExpression, .caseInsensitive]) {
-            let marker = String(line[match]).trimmingCharacters(in: .whitespaces)
-            let rest = String(line[match.upperBound...]).trimmingCharacters(in: .whitespaces)
-            return (marker, rest)
-        }
-        return nil
-    }
-
-    private static func collapseInternalSpaces(_ text: String) -> String {
-        text.replacingOccurrences(of: #" {2,}"#, with: " ", options: .regularExpression)
     }
 }
 

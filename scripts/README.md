@@ -11,9 +11,10 @@
 | iOS Release 开发签名归档与 IPA 导出 | `release_build.sh` · [构建与版本规则](../docs/development/IOS-RELEASE-BUILD.md) |
 | 已配对无线设备与安装 | `discover_paired_wireless_device.py`、`install_paired_wireless_app.py`；先读[无线操作规范](../docs/development/IPHONE18-WIFI-UPDATE.md) |
 | WDA 与原生界面操作 | `prepare_wda_recovery.sh`、`start_wda_iphone.sh`、`wda_capture.py`、`wda_native_actions.py`、`wda_command_guard.py`、`wda_usb_session.py` |
-| 真机诊断与采样 | `download_device_diagnostics.py`、`device_graphics_probe.py`、`device_packet_budget.py`、`ui_scroll_probe.py`、`tidevice_private.py` |
+| 真机诊断与采样 | `download_device_diagnostics.py`、`device_graphics_probe.py`、`device_packet_budget.py`、`ui_scroll_probe.py`、`tidevice_private.py`、`capture_nastart_syslog.py` |
 | 播放链路与对照报告 | `playback_trace_report.py`、`playback_phase_report.py`、`playback_server_log_report.py`、`playback_handoff_alignment_report.py`、`playback_compare_entries.py`、`playback_compare_runs.py` |
 | 受控夹具与资源 | `playback_lab.py`、`playback_policy_simulator.py`、`generate_playback_fixture.swift`、`generate_audio_test_sample.py`、`match_video_reference.py` |
+| 网页历史与串流表单夹具 | `web_navigation_fixture.py` · [本机验证与真机步骤](../docs/archive/handoffs/2026-12/CODEX-2026-12-19-ACCEPTANCE-PREPARATION.md) |
 | NAS Agent | `publish_agent_image.sh`、`install_agent_via_ssh.sh`、`upgrade_agent_via_ssh.sh`、`agent_smoke_test.py` |
 | 调试保活 | `with_awake_mac.sh`；随任务生命周期持有临时断言，不改系统电源设置 |
 
@@ -26,6 +27,8 @@
 `playback_phase_report.py` 的 `startupSegmentAttempts` 保留每次首片请求及失败，按本地trace/child区分重请求，匿名导出等头、正文、读EOF、发送失败和取消。区间可能重叠，不相加；EOF不是取消证据，缺child时关联保持未知，不证明服务端任务归属。报告只重放私有快照，不发网络请求。
 
 `firstObservedSegmentAttempts` 按 trace 输出观察窗内播放器最早可见的分段请求，包含实际分段序号及同一 child 的重试。排除标记为预取的请求及首帧之后新发的请求，保留此前请求的迟到结果。旧 `startupSegmentAttempts` 继续按 0 号段报告。
+
+`capture_nastart_syslog.py` 用于已有独占 USB 窗口的应用日志限时采集，回执可由 `playback_phase_report.py` 核对。 [采集命令与收尾](../docs/archive/handoffs/2026-12/CODEX-2026-12-19-BOUNDED-SYSLOG-CAPTURE.md)
 
 `playback_reserve_report.py` 的 `seekCapacityPhases` 按trace/plan/请求generation/track local epoch隔离，使用样本自身单调时钟拆请求→实际codec flush→转换后首回调→首接受→首次观测playable；时间基准、目标或首回调矛盾时派生耗时为未知。等待与就绪样本之间的空档不是轮询周期或可省时间；满视频队列也不证明packet+frame储备门槛已满足。`playback_seek_phase_report.py` 另列已归属的暂停预览输出及继续后的时钟恢复，明确主动暂停可能包含于恢复耗时；缺预览不证明当时正在播放。两者均为离线报告，不发媒体/设备请求，不替代屏幕与听音。
 

@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import Network
 
 final class OfflineMediaUITests: XCTestCase {
     func testAirPlayAudioComparisonUsesOneFixtureAndRunsEnginesSeparately() {
@@ -38,6 +39,29 @@ final class OfflineMediaUITests: XCTestCase {
             XCTAssertTrue(run.waitForNonExistence(timeout: 5))
             XCTAssertEqual(fixture.label, fingerprint)
         }
+
+        let multibandTab = app.buttons["FLAC 多频段"]
+        XCTAssertTrue(multibandTab.waitForExistence(timeout: 5))
+        multibandTab.tap()
+        let flacReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", fingerprint), object: fixture)
+        XCTAssertEqual(XCTWaiter.wait(for: [flacReady], timeout: 15), .completed)
+        let flacFingerprint = fixture.label
+        XCTAssertTrue(flacFingerprint.hasPrefix("SHA-256 "))
+
+        for (entry, label) in [(vlc, "VLC"), (avPlayer, "AVPlayer")] {
+            XCTAssertTrue(entry.isEnabled)
+            entry.tap()
+            XCTAssertTrue(run.waitForExistence(timeout: 5))
+            XCTAssertTrue(run.label.hasPrefix(label), run.label)
+            let advancement = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "00:00"), object: clock)
+            XCTAssertEqual(XCTWaiter.wait(for: [advancement], timeout: 12), .completed)
+            let output = app.staticTexts["audio.airplay.comparison.output"]
+            XCTAssertTrue(output.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(output.label.contains("Hz"), output.label)
+            stop.tap()
+            XCTAssertTrue(run.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(fixture.label, flacFingerprint)
+        }
     }
 
     private func launch(_ scene: String, extra: [String] = []) -> XCUIApplication {
@@ -53,6 +77,17 @@ final class OfflineMediaUITests: XCTestCase {
         let nativeBack = app.navigationBars.buttons["BackButton"].firstMatch
         if nativeBack.exists { return nativeBack }
         return app.navigationBars.firstMatch.buttons.firstMatch
+    }
+
+    private func setIPadSidebar(in app: XCUIApplication, expanded: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        let current = app.buttons[expanded ? "ipad.sidebar.toggle" : "ipad.sidebar.collapse"].firstMatch
+        let destination = app.buttons[expanded ? "ipad.sidebar.collapse" : "ipad.sidebar.toggle"].firstMatch
+        if !destination.exists {
+            XCTAssertTrue(current.waitForExistence(timeout: 8))
+            current.tap()
+        }
+        XCTAssertTrue(destination.waitForExistence(timeout: 5))
     }
 
     func testP1SampleLight() { captureP1Samples("light") }
@@ -377,7 +412,9 @@ final class OfflineMediaUITests: XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires iPad layout") }
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch("devices-root", extra: stackedLanguage + ["--offline-ui-p1-layout", "--offline-ui-appearance", "light"])
+        let app = launch("devices-root", extra: stackedLanguage + [
+            "--offline-ui-p1-layout", "--offline-ui-appearance", "light", "--offline-ui-live-width-toggle"
+        ])
         defer {
             app.terminate()
             XCUIDevice.shared.orientation = .portrait
@@ -399,14 +436,18 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(memory.label.contains("504 MB"))
         capture("p2-container-width-original-detail")
 
-        XCUIDevice.shared.orientation = .portrait
+        let widthToggle = app.buttons["offline.roots.toggleWidth"]
+        XCTAssertTrue(widthToggle.isHittable)
+        widthToggle.tap()
+        XCTAssertEqual(widthToggle.value as? String, "820")
         let compactDetail = app.navigationBars["jellyfin"]
         XCTAssertTrue(compactDetail.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertFalse(close.exists)
         XCTAssertTrue(memory.label.contains("504 MB"))
         capture("p2-container-width-compact-detail")
 
-        XCUIDevice.shared.orientation = .landscapeLeft
+        widthToggle.tap()
+        XCTAssertEqual(widthToggle.value as? String, "full")
         let expanded = close.waitForExistence(timeout: 6)
         capture("p2-container-width-after-expanding")
         XCTAssertTrue(expanded, "Widening the live detail should restore it beside the original row. \(app.debugDescription)")
@@ -425,6 +466,190 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertEqual(returnedOffset, originalOffset, accuracy: 1)
         print("P2_CONTAINER_WIDTH relativeY=\(originalOffset)→\(selectedOffset)→\(returnedOffset) viewport=\(app.frame)")
         capture("p2-container-width-returned-list")
+    }
+
+    func testOfflineDeviceFileActionsShowScopeAndConfirmBeforeWriting() {
+        continueAfterFailure = false
+        let app = launch("devices-root", extra: stackedLanguage + ["--offline-ui-files-actions", "--offline-ui-long-files"])
+        defer { app.terminate() }
+        let files = app.buttons["devices.files.open"]
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        files.tap()
+        let create = app.buttons["devices.files.change.create"]
+        XCTAssertFalse(create.exists)
+        let backup = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Backup")).firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 5))
+        backup.tap()
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.tap()
+        let name = app.textFields["devices.files.change.name"]
+        let confirm = app.buttons["devices.files.change.confirm"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.isEnabled)
+        XCTAssertTrue(app.staticTexts["/volume1/Backup"].exists)
+        app.buttons["取消"].tap()
+        let notes = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Document 01.txt")).firstMatch
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        notes.press(forDuration: 1)
+        let rename = app.buttons["devices.files.change.rename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        rename.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Document 01.txt")
+        XCTAssertFalse(confirm.isEnabled)
+        app.buttons["取消"].tap()
+        notes.press(forDuration: 1)
+        let delete = app.buttons["devices.files.change.delete"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["此操作会从 NAS 删除文件。能否恢复取决于共享文件夹的设置。"].exists)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+    }
+
+    func testOfflineDeviceFileUploadOpensTheSystemPickerOnlyInsideADirectory() {
+        continueAfterFailure = false
+        let app = launch("devices-root", extra: stackedLanguage + ["--offline-ui-files-actions"])
+        defer { app.terminate() }
+        let files = app.buttons["devices.files.open"]
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        files.tap()
+        let options = app.buttons["devices.files.options"]
+        let upload = app.buttons["devices.files.upload.picker"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        XCTAssertFalse(upload.exists)
+        let backup = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Backup")).firstMatch
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.55)).tap()
+        XCTAssertTrue(backup.waitForExistence(timeout: 5))
+        backup.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        options.tap()
+        XCTAssertTrue(upload.waitForExistence(timeout: 5))
+        upload.tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        cancel.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["devices.files.change.confirm"].exists)
+    }
+
+    func testOfflineDeviceTextDraftRequiresANameAndKeepsTheTargetVisible() {
+        continueAfterFailure = false
+        let app = launch("devices-root", extra: stackedLanguage + ["--offline-ui-files-actions"])
+        defer { app.terminate() }
+        app.buttons["devices.files.open"].tap()
+        let backup = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Backup")).firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 8))
+        backup.tap()
+        app.buttons["devices.files.options"].tap()
+        let createText = app.buttons["devices.files.edit.create"]
+        XCTAssertTrue(createText.waitForExistence(timeout: 5))
+        createText.tap()
+        let confirm = app.buttons["devices.files.change.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.isEnabled)
+        XCTAssertTrue(app.textViews["devices.files.edit.content"].exists)
+        XCTAssertTrue(app.staticTexts["/volume1/Backup"].exists)
+        let name = app.textFields["devices.files.change.name"]
+        name.tap()
+        name.typeText("draft")
+        XCTAssertTrue(confirm.isEnabled)
+        app.buttons["取消"].tap()
+        let discard = app.buttons["放弃更改"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        discard.tap()
+        XCTAssertTrue(app.buttons["devices.files.options"].waitForExistence(timeout: 5))
+    }
+
+    func testOfflineDeviceTextEditorRetriesWithoutClosingAndProtectsEdits() {
+        continueAfterFailure = false
+        let app = launch("devices-root", extra: stackedLanguage + [
+            "--offline-ui-files-actions", "--offline-ui-long-files", "--offline-ui-retry-text-load"
+        ])
+        defer { app.terminate() }
+        let files = app.buttons["devices.files.open"]
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        files.tap()
+        let backup = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Backup")).firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 5))
+        backup.tap()
+        let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Document 01.txt")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.press(forDuration: 1)
+        let edit = app.buttons["devices.files.edit.open"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+
+        let retry = app.buttons["devices.files.edit.retryLoad"]
+        let confirm = app.buttons["devices.files.change.confirm"]
+        let editor = app.textViews["devices.files.edit.content"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertFalse(confirm.isEnabled)
+        retry.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Existing fixture text")
+        XCTAssertFalse(confirm.isEnabled)
+        editor.tap()
+        editor.typeText(" xyz")
+        XCTAssertTrue(confirm.isEnabled)
+        app.buttons["取消"].tap()
+        let discard = app.buttons["放弃更改"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5))
+        discard.tap()
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+    }
+
+    func testReminderCreateKeepsNativeBackAndValidatesBothFields() {
+        continueAfterFailure = false
+        let ax = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        let app = launch("tasks-root", extra: stackedLanguage + (UIDevice.current.userInterfaceIdiom == .pad ? ax : []))
+        defer { app.terminate() }
+        let open = app.buttons["reminder.create.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let save = app.buttons["reminder.create.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        let name = app.descendants(matching: .any)["reminder.create.name"].firstMatch
+        let target = app.descendants(matching: .any)["reminder.create.target"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        capture("reminder-create")
+        let initialName = (name.value as? String) ?? ""
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.65)).tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: initialName.count))
+        XCTAssertFalse(save.isEnabled)
+        name.typeText("Example")
+        let initialTarget = (target.value as? String) ?? ""
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.65)).tap()
+        target.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: initialTarget.count))
+        XCTAssertFalse(save.isEnabled)
+        target.typeText("example.test")
+        XCTAssertTrue(save.isEnabled)
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+    }
+
+    func testPlusLandingShowsBenefitsAndAutoRenewalWithoutBuying() {
+        continueAfterFailure = false
+        let ax = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        let app = launch("launchpad-root", extra: stackedLanguage + ["--offline-ui-mine-root", "--offline-ios-free-entitlement"]
+            + (UIDevice.current.userInterfaceIdiom == .pad ? ax : []))
+        defer { app.terminate() }
+        let plus = app.buttons["mine.settings.plus"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 8))
+        plus.tap()
+        XCTAssertTrue(app.staticTexts["Plus 专属权益"].waitForExistence(timeout: 5))
+        capture("plus-membership")
+        let terms = app.staticTexts["plus.subscription.renewal"]
+        for _ in 0..<4 where !terms.isHittable { app.swipeUp() }
+        XCTAssertTrue(terms.exists)
+        XCTAssertTrue(app.buttons["plus.purchase.restore"].exists)
+        capture("plus-billing")
     }
 
     func testStackedFileRouteReturnsToTheSelectedDirectory() {
@@ -488,6 +713,28 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(route.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(appearance.isHittable)
+    }
+
+    func testHelpArticleReturnsThroughBothPushLevels() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("launchpad-root", extra: stackedLanguage + ["--offline-ui-mine-root"])
+        defer { app.terminate() }
+
+        let help = app.buttons["mine.settings.help"]
+        for _ in 0..<4 where !help.isHittable { app.swipeUp() }
+        XCTAssertTrue(help.isHittable)
+        help.tap()
+        let topic = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "help.topic.")).firstMatch
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        topic.tap()
+        let article = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "help.article.")).firstMatch
+        XCTAssertTrue(article.waitForExistence(timeout: 5))
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(help.isHittable)
     }
 
     func testFreeGlassPreviewReturnsToOriginalThemeWithoutApplying() {
@@ -560,12 +807,233 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(notice.exists)
     }
 
+    func testApplyGlassThemeAndReturnThroughOtherTabs() {
+        assertGlassThemeRoundTrip(extra: [], evidence: "a3-glass-gallery-restored")
+    }
+
+    func testApplyGlassThemeAndReturnThroughOtherTabsAtAccessibilityXL() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        assertGlassThemeRoundTrip(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"],
+                                  evidence: "a3-glass-gallery-restored-axl")
+    }
+
+    private func assertGlassThemeRoundTrip(extra: [String], evidence: String) {
+        continueAfterFailure = false
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = pad ? .landscapeLeft : .portrait
+        let app = launch("launchpad-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-tabs",
+            "--offline-ios-plus-entitlement", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extra)
+        defer { app.terminate() }
+
+        func select(_ id: String, _ title: String) {
+            let tab = pad ? app.buttons["ipad.sidebar.item." + id] : app.tabBars.buttons[title]
+            if pad && !tab.exists { app.buttons["ipad.sidebar.toggle"].firstMatch.tap() }
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            tab.tap()
+        }
+        select("mine", "我的")
+        let appearance = app.buttons["mine.settings.appearance"]
+        let route = app.buttons["mine.appearance.theme.route"]
+        appearance.tap()
+        for _ in 0..<4 where !route.isHittable { app.swipeUp() }
+        route.tap()
+        let glass = app.buttons["mine.theme.card.glassDeck"]
+        for _ in 0..<5 where !glass.isHittable { app.swipeUp() }
+        XCTAssertTrue(glass.waitForExistence(timeout: 5))
+        glass.tap()
+        let apply = app.buttons["appearance.theme.apply"]
+        for _ in 0..<6 where !apply.isHittable { app.swipeUp() }
+        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        apply.tap()
+        XCTAssertTrue(app.buttons["launchpad.open.networkLibrary"].waitForExistence(timeout: 8))
+        select("devices", "设备")
+        XCTAssertTrue(app.buttons["devices.files.open"].waitForExistence(timeout: 5))
+        select("tasks", "事项")
+        XCTAssertTrue(app.buttons["tasks.segment.watching"].waitForExistence(timeout: 5))
+        select("mine", "我的")
+        XCTAssertTrue(glass.waitForExistence(timeout: 5))
+        glass.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["appearance.theme.preview.active"].firstMatch.waitForExistence(timeout: 5))
+        stackedNavigationBack(in: app).tap()
+        select("launchpad", "启动台")
+        select("mine", "我的")
+        XCTAssertTrue(glass.waitForExistence(timeout: 5))
+        capture(evidence)
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(route.waitForExistence(timeout: 5))
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+    }
+
+    func testLicenseBackAndLongNoticeAccessibility() {
+        continueAfterFailure = false
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = pad ? .landscapeLeft : .portrait
+        let app = launch("launchpad-root", extra: stackedLanguage + ["--offline-ui-tabs",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"])
+        defer { app.terminate() }
+        let mine = pad ? app.buttons["ipad.sidebar.item.mine"] : app.tabBars.buttons["我的"]
+        if pad && !mine.exists { app.buttons["ipad.sidebar.toggle"].firstMatch.tap() }
+        XCTAssertTrue(mine.waitForExistence(timeout: 8))
+        mine.tap()
+        let entry = app.buttons["mine.settings.licenses"]
+        for _ in 0..<4 where !entry.isHittable { app.swipeUp() }
+        XCTAssertTrue(entry.isHittable)
+        entry.tap()
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        if pad {
+            XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
+            if app.buttons["ipad.sidebar.collapse"].exists { app.buttons["ipad.sidebar.collapse"].tap() }
+            let sidebar = app.buttons["ipad.sidebar.toggle"].firstMatch
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            XCTAssertFalse(back.frame.intersects(sidebar.frame))
+        }
+        capture("a5-license-list-back")
+        back.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+
+        let ffmpeg = app.buttons.matching(identifier: "mine.licenses.dependency")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "FFmpegKit")).firstMatch
+        XCTAssertTrue(ffmpeg.waitForExistence(timeout: 5))
+        ffmpeg.tap()
+        let notice = app.scrollViews["mine.licenses.detail"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 8))
+        let start = Date()
+        let paragraphs = notice.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mine.licenses.notice.paragraph."))
+        let first = paragraphs.firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(first.label.contains("GNU GENERAL PUBLIC LICENSE"), first.label)
+        let renderedNodes = Array(paragraphs.allElementsBoundByIndex.prefix(4))
+        XCTAssertGreaterThan(renderedNodes.count, 1)
+        XCTAssertEqual(Set(renderedNodes.map(\.identifier)).count, renderedNodes.count)
+        XCTAssertTrue(renderedNodes.allSatisfy { $0.label.count <= 768 })
+        let querySeconds = Date().timeIntervalSince(start)
+        print("FFmpegKit AX first paragraph query \(querySeconds)s")
+        XCTAssertLessThan(querySeconds, 20)
+        XCTAssertTrue(app.buttons["mine.licenses.copy_notice"].exists)
+        capture("a4-ffmpeg-gpl-start")
+        let last = paragraphs.matching(NSPredicate(format: "label CONTAINS %@", "why-not-lgpl.html")).firstMatch
+        for _ in 0..<70 where !last.isHittable { notice.swipeUp(velocity: .fast) }
+        XCTAssertTrue(last.isHittable, "Notice must scroll to the last paragraph")
+        capture("a4-ffmpeg-gpl-end")
+        back.tap()
+        XCTAssertTrue(ffmpeg.waitForExistence(timeout: 5))
+    }
+
+    func testStorageFirstEntryFrameSurvivesLocalReadCompletion() {
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for (orientation, type) in [(UIDeviceOrientation.portrait, "UICTContentSizeCategoryL"),
+                                    (.landscapeLeft, "UICTContentSizeCategoryAccessibilityXL")] {
+            XCUIDevice.shared.orientation = orientation
+            let app = launch("home-read-ready", extra: stackedLanguage + [
+                "--offline-media-overview", "--offline-storage-read-layout", "-UIPreferredContentSizeCategoryName", type
+            ])
+            defer { app.terminate() }
+            let browse = app.buttons["network.browse.files"]
+            let finish = app.buttons["offline.storage.finishRead"]
+            XCTAssertTrue(finish.waitForExistence(timeout: 5))
+            XCTAssertTrue(browse.isHittable)
+            let mediaRecovery = app.buttons["network.browse.mediaRecovery"]
+            XCTAssertTrue(mediaRecovery.exists)
+            let before = browse.frame
+            finish.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["network.library.home.read.loading"].firstMatch
+                .waitForNonExistence(timeout: 5))
+            XCTAssertEqual(browse.frame, before)
+            XCTAssertTrue(mediaRecovery.exists)
+        }
+    }
+
+    func testGlassMediaOverviewAndJellyfinPresentation() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        for mode in ["light", "dark"] {
+            let profile = ["--offline-ui-theme", "glassDeck", "--offline-ui-appearance", mode,
+                           "--offline-ios-plus-entitlement", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            let overview = launch("home-read-ready", extra: profile + ["--offline-media-overview"])
+            let header = overview.descendants(matching: .any)["network.library.section"].firstMatch
+            XCTAssertTrue(header.waitForExistence(timeout: 5), overview.debugDescription)
+            XCTAssertGreaterThanOrEqual(header.frame.height, 40)
+            for key in ["network.browse.audioStation", "network.library.source"] {
+                XCTAssertTrue(overview.buttons[key].firstMatch.isHittable, overview.debugDescription)
+            }
+            capture("a1-glass-overview-\(mode)")
+            overview.terminate()
+
+            let media = launch("launchpad-root", extra: profile + ["--offline-ui-jellyfin-presentation", "--offline-ui-tabs"])
+            let search = media.buttons["offline.jellyfin.search"]
+            XCTAssertTrue(search.waitForExistence(timeout: 8))
+            search.tap()
+            XCTAssertTrue(media.searchFields.firstMatch.waitForExistence(timeout: 5))
+            let back = media.navigationBars.buttons["BackButton"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5), media.debugDescription)
+            capture("a6-jellyfin-search-\(mode)")
+            back.tap()
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            media.buttons["offline.jellyfin.grid"].tap()
+            XCTAssertTrue(media.staticTexts["2026"].waitForExistence(timeout: 5))
+            capture("a2-jellyfin-year-\(mode)")
+            back.tap()
+            media.buttons["offline.jellyfin.favorites"].tap()
+            XCTAssertTrue(media.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "在这里快速找到")).firstMatch.waitForExistence(timeout: 5))
+            capture("a7-jellyfin-favorites-\(mode)")
+            back.tap()
+            media.buttons["offline.media.fallback"].tap()
+            for section in ["media.item.info", "media.item.actions"] {
+                XCTAssertTrue(media.descendants(matching: .any)[section].firstMatch.waitForExistence(timeout: 5))
+            }
+            capture("a6-fallback-detail-\(mode)")
+            media.terminate()
+        }
+    }
+
+    func testGlassAudioStationAndNavidromeText() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        for mode in ["light", "dark"] {
+            let profile = ["--offline-ui-theme", "glassDeck", "--offline-ui-appearance", mode,
+                           "--offline-ios-plus-entitlement", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            let audio = launch("audio-station-scroll", extra: profile + ["--offline-stacked-album-tracks"])
+            let albums = audio.descendants(matching: .any)["audiostation.home.category.albums"].firstMatch
+            XCTAssertTrue(albums.waitForExistence(timeout: 8))
+            albums.tap()
+            let album = audio.descendants(matching: .any)["audiostation.category.album.合成专辑 1"].firstMatch
+            XCTAssertTrue(album.waitForExistence(timeout: 5))
+            album.tap()
+            let playAll = audio.buttons["audiostation.collection.play_all"]
+            XCTAssertTrue(playAll.waitForExistence(timeout: 5))
+            XCTAssertTrue(audio.staticTexts["FLAC"].firstMatch.waitForExistence(timeout: 5))
+            capture("a2-audiostation-album-\(mode)")
+            audio.terminate()
+
+            let navidrome = launch("audio-station-scroll", extra: profile + ["--offline-navidrome-collections", "--offline-stacked-collection-tracks"])
+            let artists = navidrome.descendants(matching: .any)["navidrome.home.category.artists"].firstMatch
+            XCTAssertTrue(artists.waitForExistence(timeout: 8))
+            capture("a2-navidrome-count-\(mode)")
+            artists.tap()
+            let artist = navidrome.descendants(matching: .any)["navidrome.category.artist.合成歌手 1"].firstMatch
+            XCTAssertTrue(artist.waitForExistence(timeout: 5))
+            artist.tap()
+            let detail = navidrome.descendants(matching: .any)["navidrome.artist.album.合成专辑 A"].firstMatch
+            XCTAssertTrue(detail.waitForExistence(timeout: 5))
+            detail.tap()
+            let heading = navidrome.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "曲目（")).firstMatch
+            XCTAssertTrue(heading.waitForExistence(timeout: 5))
+            capture("a2-navidrome-album-\(mode)")
+            navidrome.terminate()
+        }
+    }
+
     func testStackedAlbumKeepsCoverActionsAndReturnsToCatalog() {
         continueAfterFailure = false
         let wide = UIDevice.current.userInterfaceIdiom == .pad
         XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
         let app = launch("audio-station-scroll", extra: stackedLanguage + ["--offline-stacked-album-tracks"])
         defer { app.terminate() }
+        setIPadSidebar(in: app, expanded: false)
         let albums = app.descendants(matching: .any)["audiostation.home.category.albums"].firstMatch
         XCTAssertTrue(albums.waitForExistence(timeout: 10))
         albums.tap()
@@ -592,6 +1060,7 @@ final class OfflineMediaUITests: XCTestCase {
         XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
         let app = launch("audio-station-scroll", extra: stackedLanguage + ["--offline-stacked-collection-tracks"])
         defer { app.terminate() }
+        setIPadSidebar(in: app, expanded: false)
 
         let playlistsCat = app.descendants(matching: .any)["audiostation.home.category.playlists"].firstMatch
         XCTAssertTrue(playlistsCat.waitForExistence(timeout: 10))
@@ -626,13 +1095,14 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(playAll.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(splitSummary.exists, wide)
         if wide {
-            // Rotating to portrait narrow on iPad must collapse split leading card cleanly.
-            XCUIDevice.shared.orientation = .portrait
+            // The sidebar reduces this landscape window's content below 900 pt.
+            setIPadSidebar(in: app, expanded: true)
             let collapsed = NSPredicate(format: "exists == false")
             let collapseExpectation = XCTNSPredicateExpectation(predicate: collapsed, object: splitSummary)
             XCTAssertEqual(XCTWaiter.wait(for: [collapseExpectation], timeout: 5), .completed)
             XCTAssertTrue(playAll.exists)
-            XCUIDevice.shared.orientation = .landscapeLeft
+            setIPadSidebar(in: app, expanded: false)
+            XCTAssertTrue(splitSummary.waitForExistence(timeout: 5))
         }
         stackedNavigationBack(in: app).tap()
         XCTAssertTrue(artistRow.waitForExistence(timeout: 5))
@@ -644,6 +1114,7 @@ final class OfflineMediaUITests: XCTestCase {
         XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
         let app = launch("audio-station-scroll", extra: stackedLanguage + ["--offline-navidrome-collections"])
         defer { app.terminate() }
+        setIPadSidebar(in: app, expanded: false)
 
         let artistsCat = app.descendants(matching: .any)["navidrome.home.category.artists"].firstMatch
         XCTAssertTrue(artistsCat.waitForExistence(timeout: 10), app.debugDescription)
@@ -742,10 +1213,9 @@ final class OfflineMediaUITests: XCTestCase {
                                                   "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"])
         defer { app.terminate() }
         let resourceLink = app.buttons["launchpad.stack.resources"]
-        let attention = app.buttons["launchpad.stack.attention"]
+        let attention = app.buttons["launchpad.clean.attention"]
         XCTAssertTrue(resourceLink.waitForExistence(timeout: 8))
         XCTAssertTrue(attention.waitForExistence(timeout: 5))
-        let initialFilterLabel = attention.label
         capture("stacked-standard")
 
         resourceLink.tap()
@@ -754,26 +1224,25 @@ final class OfflineMediaUITests: XCTestCase {
         resourcePage.buttons.firstMatch.tap()
         XCTAssertTrue(resourceLink.waitForExistence(timeout: 5))
 
-        let favorites = app.buttons[wide ? "launchpad.stack.sidebar.favorites" : "launchpad.stack.group.favorites"]
-        let media = app.buttons[wide ? "launchpad.stack.sidebar.media" : "launchpad.stack.group.media"]
+        let favorites = app.buttons["launchpad.stack.group.favorites"]
+        let media = app.buttons["launchpad.stack.group.media"]
         XCTAssertTrue(favorites.exists)
         XCTAssertTrue(media.exists)
-        if wide { media.tap() }
-        let offlineService = app.buttons["launchpad.stack.service.Navidrome"]
-        let onlineService = app.buttons["launchpad.stack.service.Jellyfin"]
+        let offlineService = app.buttons["launchpad.service.Navidrome"]
+        let onlineService = app.buttons["launchpad.service.Jellyfin"]
         XCTAssertTrue(offlineService.waitForExistence(timeout: 5))
+        XCTAssertTrue(onlineService.exists)
 
         attention.tap()
-        XCTAssertEqual(attention.label, "显示全部服务")
-        XCTAssertTrue(favorites.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(onlineService.exists)
-        XCTAssertTrue(offlineService.exists)
+        let list = app.descendants(matching: .any)["launchpad.clean.attention.list"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let navInSheet = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Navidrome")).firstMatch
+        XCTAssertTrue(navInSheet.waitForExistence(timeout: 5))
         capture("stacked-attention")
-
-        attention.tap()
-        XCTAssertEqual(attention.label, initialFilterLabel)
+        let doneBtn = app.buttons["action.done"].firstMatch
+        let close = doneBtn.exists ? doneBtn : app.navigationBars.buttons.firstMatch
+        close.tap()
         XCTAssertTrue(favorites.waitForExistence(timeout: 5))
-        if wide { favorites.tap() }
         XCTAssertTrue(onlineService.waitForExistence(timeout: 5))
     }
 
@@ -826,6 +1295,8 @@ final class OfflineMediaUITests: XCTestCase {
             favorites.tap()
             let series = app.buttons["mine.theme.sample.series"]
             XCTAssertTrue(series.exists)
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "港湾灯火")).firstMatch.exists)
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "剧集 · 2 季")).firstMatch.exists)
             if isPad && theme == "commandCenter" {
                 XCTAssertGreaterThan(series.frame.minX, favorites.frame.maxX)
             } else {
@@ -1165,6 +1636,227 @@ final class OfflineMediaUITests: XCTestCase {
             close.tap()
             XCTAssertTrue(more.isHittable)
         }
+    }
+
+    func testFolderVideoQueueShowsBothSeekStepsAlongsideQueueTransport() {
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let orientationArguments = orientation.isLandscape ? ["--offline-video-landscape"] : []
+            let app = launch("audio-now-playing", extra: stackedLanguage + [
+                "--offline-video-panels", "--offline-video-folder-queue"
+            ] + orientationArguments)
+            defer { app.terminate() }
+
+            let previous = app.buttons["playback.queue.previous"]
+            let next = app.buttons["playback.queue.next"]
+            let backward = app.buttons["playback.seek.backward15"]
+            let forward = app.buttons["playback.seek.forward15"]
+            let timeline = app.descendants(matching: .any)["playback.timeline.seek"].firstMatch
+            XCTAssertTrue(previous.waitForExistence(timeout: 5))
+            assertPlayerViewport(app, landscape: orientation.isLandscape)
+            for button in [previous, next, backward, forward] { XCTAssertTrue(button.isHittable, button.identifier) }
+            let frames = [previous, next, backward, forward].map(\.frame)
+            for index in frames.indices {
+                for other in frames.prefix(index) { XCTAssertFalse(frames[index].intersects(other)) }
+            }
+            XCTAssertEqual(timeline.value as? String, "00:12")
+            forward.tap()
+            XCTAssertEqual(timeline.value as? String, "00:27")
+            backward.tap()
+            XCTAssertEqual(timeline.value as? String, "00:12")
+        }
+    }
+
+    func testTimelineTapAndDragCommitToTheSamePercentage() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("audio-now-playing", extra: stackedLanguage + [
+            "--offline-video-panels", "--offline-video-folder-queue"
+        ])
+        defer { app.terminate() }
+        let timeline = app.descendants(matching: .any)["playback.timeline.seek"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        let duration = app.staticTexts["playback.timeline.duration"].firstMatch
+        XCTAssertTrue(duration.exists)
+        XCTAssertEqual(duration.label, "02:00")
+        func assertClock(near seconds: Int) {
+            let result = XCTNSPredicateExpectation(predicate: NSPredicate { object, _ in
+                guard let value = (object as? XCUIElement)?.value as? String else { return false }
+                let pieces = value.split(separator: ":").compactMap { Int($0) }
+                guard pieces.count == 2 else { return false }
+                return abs(pieces[0] * 60 + pieces[1] - seconds) <= 1
+            }, object: timeline)
+            XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 5), .completed)
+        }
+        let half = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let deep = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        deep.tap()
+        assertClock(near: 102)
+        half.tap()
+        assertClock(near: 60)
+        half.press(forDuration: 0.1, thenDragTo: deep)
+        assertClock(near: 102)
+        deep.press(forDuration: 0.1, thenDragTo: half)
+        assertClock(near: 60)
+    }
+
+    func testVisibleUnknownTimelineExposesPlaceholderAndRejectsSeek() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("audio-now-playing", extra: stackedLanguage + [
+            "--offline-video-panels", "--offline-video-folder-queue", "--offline-video-unknown-timeline"
+        ])
+        defer { app.terminate() }
+        let duration = app.staticTexts["playback.timeline.duration"]
+        XCTAssertTrue(duration.waitForExistence(timeout: 5))
+        XCTAssertEqual(duration.label, "—")
+        let timeline = app.descendants(matching: .any)["playback.timeline.seek"].firstMatch
+        XCTAssertFalse(timeline.isEnabled)
+        XCTAssertEqual(timeline.value as? String, "00:12")
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertEqual(timeline.value as? String, "00:12")
+    }
+
+    func testDragOnHiddenTimelineDoesNotSeekOnVideoSurface() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("audio-now-playing", extra: stackedLanguage + [
+            "--offline-video-panels", "--offline-video-folder-queue"
+        ])
+        defer { app.terminate() }
+        let timeline = app.descendants(matching: .any)["playback.timeline.seek"].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).screenPoint
+        let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).screenPoint
+        let toggle = app.buttons["playback.controls.toggle"]
+        let original = timeline.value as? String
+        toggle.tap()
+        XCTAssertTrue(timeline.waitForNonExistence(timeout: 5))
+
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let startOffset = CGVector(dx: start.x - origin.screenPoint.x, dy: start.y - origin.screenPoint.y)
+        let endOffset = CGVector(dx: end.x - origin.screenPoint.x, dy: end.y - origin.screenPoint.y)
+        origin.withOffset(startOffset).press(forDuration: 0.1, thenDragTo: origin.withOffset(endOffset))
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertEqual(timeline.value as? String, original)
+    }
+
+    func testPreparingTranscodeKeepsModeAndAccessibleValue() {
+        continueAfterFailure = false
+        let app = launch("audio-now-playing", extra: stackedLanguage + [
+            "--offline-video-panels", "--offline-video-preparing-transcode"
+        ])
+        defer { app.terminate() }
+        let status = app.descendants(matching: .any)["playback.buffering.downloadSpeed"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 6))
+        let preparing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.value as? String == "转码 10 Mbps · 正在准备转码流…"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [preparing], timeout: 5), .completed, status.debugDescription)
+    }
+
+    func testVideoSubtitleLastRowClearsTimelineAndCanBeSelected() {
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            for type in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXL"] {
+                XCUIDevice.shared.orientation = orientation
+                let orientationArguments = orientation.isLandscape ? ["--offline-video-landscape"] : []
+                let app = launch("audio-now-playing", extra: stackedLanguage + [
+                    "--offline-video-panels", "--offline-video-subtitle-layout",
+                    "-UIPreferredContentSizeCategoryName", type
+                ] + orientationArguments)
+                defer { app.terminate() }
+                let menu = app.buttons["playback.subtitleMenu"]
+                XCTAssertTrue(menu.waitForExistence(timeout: 5))
+                assertPlayerViewport(app, landscape: orientation.isLandscape)
+                menu.tap()
+                let last = app.buttons["playback.subtitles.track.10"]
+                let scroll = app.scrollViews["playback.subtitles.trackList"]
+                XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+                let compactLandscape = orientation.isLandscape && app.windows.firstMatch.frame.height <= 440
+                if compactLandscape {
+                    XCTAssertGreaterThanOrEqual(scroll.frame.height, 90)
+                    XCTAssertTrue(app.buttons["playback.subtitles.track.1"].isHittable)
+                }
+                let timeline = app.descendants(matching: .any)["playback.timeline.seek"].firstMatch
+                let beforeScroll = timeline.value as? String
+                func visibleTrackFrame() -> CGRect {
+                    last.frame.intersection(scroll.frame).intersection(app.windows.firstMatch.frame)
+                }
+                for _ in 0..<8 {
+                    if last.isHittable, visibleTrackFrame().height >= 22, last.frame.maxY < timeline.frame.minY { break }
+                    scroll.swipeUp()
+                }
+                XCTAssertTrue(last.isHittable)
+                let trackFrame = last.frame
+                let visible = visibleTrackFrame()
+                XCTAssertGreaterThanOrEqual(visible.height, 22)
+                XCTAssertLessThan(trackFrame.maxY, timeline.frame.minY)
+                XCTAssertEqual(timeline.value as? String, beforeScroll)
+                // The AX row may extend past the ScrollView's clipping edge.
+                // Tap the visible row, preserving the same track-selection assertion.
+                let rowTarget = CGVector(dx: (visible.midX - trackFrame.minX) / trackFrame.width,
+                                         dy: (visible.midY - trackFrame.minY) / trackFrame.height)
+                last.coordinate(withNormalizedOffset: rowTarget).tap()
+                XCTAssertTrue(app.buttons["playback.accessory.close"].waitForNonExistence(timeout: 5),
+                              "Subtitle row selection failed in \(orientation), \(type), visible area \(visible)")
+                menu.tap()
+                for _ in 0..<8 where !last.isHittable { scroll.swipeUp() }
+                XCTAssertTrue(last.isSelected)
+            }
+        }
+    }
+
+    private func assertPlayerViewport(_ app: XCUIApplication, landscape: Bool) {
+        let window = app.windows.firstMatch
+        let orientation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let viewport = window.frame
+            return !viewport.isEmpty && (viewport.width > viewport.height) == landscape
+        }, object: window)
+        XCTAssertEqual(XCTWaiter.wait(for: [orientation], timeout: 5), .completed)
+    }
+
+    func testVideoSubtitleSelectionAutoDismissesPanelAndReopensCleanly() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        let app = launch("audio-now-playing", extra: stackedLanguage + [
+            "--offline-video-panels"
+        ])
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+
+        let subtitles = app.buttons["playback.subtitleMenu"]
+        let close = app.buttons["playback.accessory.close"]
+        XCTAssertTrue(subtitles.waitForExistence(timeout: 10))
+        subtitles.tap()
+
+        let track1 = app.buttons["playback.subtitles.track.1"]
+        let off = app.buttons["playback.subtitles.off"]
+        XCTAssertTrue(track1.waitForExistence(timeout: 5))
+        XCTAssertTrue(track1.isSelected)
+        XCTAssertTrue(off.waitForExistence(timeout: 5))
+
+        // Selecting "关闭字幕" must auto-dismiss the subtitle panel so controls are not obstructed.
+        off.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(subtitles.isHittable)
+
+        // Reopen and verify "off" is selected, then switch to another subtitle language and verify auto-dismiss.
+        subtitles.tap()
+        XCTAssertTrue(off.waitForExistence(timeout: 5))
+        XCTAssertTrue(off.isSelected)
+        let track2 = app.buttons["playback.subtitles.track.2"]
+        XCTAssertTrue(track2.waitForExistence(timeout: 5))
+        track2.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(subtitles.isHittable)
+
+        subtitles.tap()
+        XCTAssertTrue(track2.waitForExistence(timeout: 5))
+        XCTAssertTrue(track2.isSelected)
+        close.tap()
     }
 
     func testStackedThemePreview() {
@@ -1615,7 +2307,17 @@ final class OfflineMediaUITests: XCTestCase {
     }
 
     func testAudioQueueEditKeepsDurationColumnAndCurrentTrack() throws {
+        try verifyAudioQueueEditing(orientation: UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait)
+    }
+
+    func testAudioQueueEditingInIPadPortrait() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        try verifyAudioQueueEditing(orientation: .portrait)
+    }
+
+    private func verifyAudioQueueEditing(orientation: UIDeviceOrientation) throws {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = orientation
         let app = launch("audio-now-playing", extra: ["-AppleLanguages", "(zh-Hans)"])
         defer { app.terminate() }
         let play = app.buttons["audio.player.play_pause"]
@@ -1623,24 +2325,50 @@ final class OfflineMediaUITests: XCTestCase {
         play.tap()
         XCTAssertTrue(play.wait(for: \.label, toEqual: "播放", timeout: 5))
         let elapsed = app.staticTexts["audio.player.elapsed"].label
+        let window = app.windows.firstMatch.frame
+        XCTAssertEqual(window.width > window.height, orientation == .landscapeLeft, "\(window)")
         app.buttons["playback.queue.open"].tap()
         let current = app.buttons["playback.queue.current"]
         XCTAssertTrue(current.waitForExistence(timeout: 5))
-        let durationReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            current.value as? String == "01:30"
-        }, object: current)
-        XCTAssertEqual(XCTWaiter.wait(for: [durationReady], timeout: 5), .completed)
         let title = current.label
-        let right = current.frame.maxX
+        let queueList = app.collectionViews["audio.player.queue"].firstMatch
+        XCTAssertTrue(queueList.waitForExistence(timeout: 5))
+        let currentCell = queueList.cells.containing(.button, identifier: "playback.queue.current").firstMatch
+        let currentDuration = currentCell.staticTexts["playback.queue.duration"]
+        XCTAssertTrue(currentDuration.wait(for: \.label, toEqual: "01:30", timeout: 5))
+        let removeButtons = app.buttons.matching(identifier: "playback.queue.remove")
+        func removeButton(for track: String) -> XCUIElement {
+            removeButtons.matching(NSPredicate(format: "label == %@", "删除 \(track)")).firstMatch
+        }
+        func track(_ title: String) -> XCUIElement {
+            app.buttons.matching(identifier: "playback.queue.item")
+                .matching(NSPredicate(format: "label == %@", title)).firstMatch
+        }
+        let removedTitle = "合成曲目 6"
+        let followingTitle = "合成曲目 7"
+        let removed = track(removedTitle)
+        let following = track(followingTitle)
+        XCTAssertTrue(removed.exists)
+        XCTAssertTrue(following.exists)
+        XCTAssertLessThan(current.frame.midY, removed.frame.midY)
+        XCTAssertLessThan(removed.frame.midY, following.frame.midY)
+        let columnOrigin = queueList.frame.maxX - 126
         func durationRightEdge() throws -> Int {
             let screen = XCUIScreen.main.screenshot().image
-            let x = right - 126
+            let viewport = app.frame
+            let scaleX = screen.size.width / viewport.width
+            let scaleY = screen.size.height / viewport.height
             let width = 83
             let height = 22
+            let x = columnOrigin - viewport.minX
+            let y = current.frame.midY - viewport.minY - CGFloat(height) / 2
+            print("Queue duration probe viewport=\(viewport) image=\(screen.size) queue=\(queueList.frame) row=\(current.frame) origin=\(x),\(y)")
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
-            let strip = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
-                screen.draw(at: CGPoint(x: -x, y: -current.frame.midY + CGFloat(height / 2)))
+            let strip = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { context in
+                context.cgContext.translateBy(x: -x, y: -y)
+                context.cgContext.scaleBy(x: 1 / scaleX, y: 1 / scaleY)
+                screen.draw(at: .zero)
             }
             let cgImage = try XCTUnwrap(strip.cgImage)
             var rgba = [UInt8](repeating: 0, count: width * height * 4)
@@ -1659,19 +2387,91 @@ final class OfflineMediaUITests: XCTestCase {
         }
         let edit = app.buttons["audio.player.queue.edit"]
         XCTAssertTrue(edit.wait(for: \.label, toEqual: "编辑", timeout: 5))
-        let before = try durationRightEdge()
+        let close = app.buttons["audio.player.queue.close"]
+        XCTAssertEqual(close.label, "关闭")
+        XCTAssertFalse(removeButtons.firstMatch.exists)
         capture("Audio queue before edit")
+        let before = try durationRightEdge()
+        let durationFrameBefore = currentDuration.frame
+        XCTAssertTrue(currentDuration.isHittable)
         edit.tap()
         XCTAssertTrue(edit.wait(for: \.label, toEqual: "完成", timeout: 5), app.debugDescription)
-        XCTAssertEqual(try durationRightEdge(), before, accuracy: 1)
+        XCTAssertEqual(close.label, "关闭")
+        XCTAssertFalse(close.frame.intersects(edit.frame))
+        let editing = try durationRightEdge()
+        XCTAssertEqual(editing, before, accuracy: 1)
         XCTAssertEqual(current.label, title)
+        print("Queue AX duration before=\(durationFrameBefore) editing=\(currentDuration.frame)")
+        XCTAssertEqual(currentDuration.frame.maxX, durationFrameBefore.maxX, accuracy: 1)
+        let queueViewport = queueList.frame.insetBy(dx: -1, dy: -1)
+        var validatedRows = 0
+        for row in queueList.cells.allElementsBoundByIndex {
+            guard queueViewport.contains(row.frame) else { continue }
+            let duration = row.staticTexts["playback.queue.duration"]
+            guard duration.exists else { continue }
+            let currentButton = row.buttons["playback.queue.current"]
+            let trackButton = currentButton.exists ? currentButton : row.buttons["playback.queue.item"]
+            let remove = row.buttons["playback.queue.remove"]
+            XCTAssertTrue(remove.isHittable, trackButton.label)
+            XCTAssertTrue(duration.isHittable, trackButton.label)
+            let handle = try XCTUnwrap(row.buttons.allElementsBoundByIndex.last { $0.frame.minX > duration.frame.maxX })
+            XCTAssertTrue(handle.isHittable)
+            print("Queue AX cell=\(row.frame) select=\(trackButton.frame) duration=\(duration.frame) remove=\(remove.frame) handle=\(handle.frame)")
+            XCTAssertLessThanOrEqual(remove.frame.maxX, trackButton.frame.minX + 1)
+            XCTAssertLessThanOrEqual(trackButton.frame.maxX, duration.frame.minX + 1)
+            XCTAssertLessThan(duration.frame.maxX, handle.frame.minX)
+            XCTAssertEqual(trackButton.frame.midY, row.frame.midY, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(trackButton.frame.height, remove.frame.height - 1)
+            XCTAssertEqual(duration.frame.midY, remove.frame.midY, accuracy: 1)
+            validatedRows += 1
+        }
+        XCTAssertGreaterThanOrEqual(validatedRows, 2)
         capture("Audio queue editing")
+        Thread.sleep(forTimeInterval: 10)
+        edit.tap()
+        XCTAssertTrue(edit.wait(for: \.label, toEqual: "编辑", timeout: 5))
+        XCTAssertFalse(removeButtons.firstMatch.exists)
+        XCTAssertEqual(current.label, title)
+        XCTAssertLessThan(current.frame.midY, removed.frame.midY)
+        XCTAssertLessThan(removed.frame.midY, following.frame.midY)
+        XCTAssertEqual(try durationRightEdge(), before, accuracy: 1)
+        XCTAssertEqual(currentDuration.frame.maxX, durationFrameBefore.maxX, accuracy: 1)
+        capture("Audio queue after edit")
+
+        edit.tap()
+        let remove = removeButton(for: removedTitle)
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isHittable)
+        remove.tap()
+        XCTAssertTrue(removed.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(current.label, title)
+        XCTAssertTrue(following.exists)
+        XCTAssertLessThan(current.frame.midY, following.frame.midY)
         edit.tap()
         XCTAssertTrue(edit.wait(for: \.label, toEqual: "编辑", timeout: 5))
         XCTAssertEqual(try durationRightEdge(), before, accuracy: 1)
-        app.buttons["audio.player.queue.close"].tap()
+        capture("Audio queue after removing inactive track")
+        close.tap()
         XCTAssertTrue(play.isHittable)
+        XCTAssertEqual(play.label, "播放")
         XCTAssertEqual(app.staticTexts["audio.player.elapsed"].label, elapsed)
+    }
+
+    func testAudioQueueEditingCanRemoveItsOnlyTrack() {
+        continueAfterFailure = false
+        let app = launch("audio-now-playing", extra: ["--audio-single", "-AppleLanguages", "(zh-Hans)"])
+        defer { app.terminate() }
+        let open = app.buttons["playback.queue.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        open.tap()
+        let edit = app.buttons["audio.player.queue.edit"]
+        XCTAssertTrue(edit.wait(for: \.label, toEqual: "编辑", timeout: 5))
+        edit.tap()
+        let remove = app.buttons["playback.queue.remove"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(app.buttons["playback.queue.current"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["audio.player.play_pause"].waitForNonExistence(timeout: 5))
     }
 
     private func capture(_ name: String) {
@@ -1779,9 +2579,16 @@ final class OfflineMediaUITests: XCTestCase {
         assertDiscoveryColor(first, in: app, expected: 0)
         if next.exists { assertDiscoveryColor(next, in: app, expected: 1) }
 
-        let start = first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
-        drag(from: start, to: start.withOffset(CGVector(dx: 0, dy: -130)))
-        XCTAssertLessThan(homeOffset(app), y - 35)
+        let visibleCover = first.frame.intersection(scroll.frame)
+        XCTAssertGreaterThan(visibleCover.height, 20)
+        let point = CGVector(dx: visibleCover.midX - app.frame.minX, dy: visibleCover.midY - app.frame.minY)
+        let start = app.coordinate(withNormalizedOffset: .zero).withOffset(point)
+        // Discovery is the last section. Drag back toward the top of the page so
+        // the assertion has room even when the list is already at its bottom.
+        let beforeDrag = homeOffset(app)
+        XCTAssertLessThan(beforeDrag, -35)
+        drag(from: start, to: start.withOffset(CGVector(dx: 0, dy: 130)))
+        XCTAssertGreaterThan(homeOffset(app), beforeDrag + 35)
         XCTAssertFalse(app.navigationBars["合成发现红"].exists)
         _ = returnToTop(app)
         if !first.isHittable { scroll.swipeUp() }
@@ -2047,7 +2854,9 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(albums.waitForExistence(timeout: 8))
         XCTAssertEqual(search.label, "搜索歌曲、歌手或专辑")
         // Search takes the full row on accessibility sizes instead of sharing with "专辑漫游".
-        XCTAssertGreaterThanOrEqual(search.frame.width, app.frame.width - 48)
+        let content = app.scrollViews["audiostation.home.scroll"].firstMatch
+        XCTAssertTrue(content.exists)
+        XCTAssertGreaterThanOrEqual(search.frame.width, content.frame.width - 48)
 
         let albumsCat = app.descendants(matching: .any)["audiostation.home.category.albums"].firstMatch
         let songsCat = app.descendants(matching: .any)["audiostation.home.category.songs"].firstMatch
@@ -2119,7 +2928,7 @@ final class OfflineMediaUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: app)
         XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 6), .completed)
-        let sidebar = app.buttons.matching(NSPredicate(format: "identifier ==[c] %@", "ToggleSidebar")).firstMatch
+        let sidebar = app.buttons["ipad.sidebar.collapse"].firstMatch
         XCTAssertTrue(sidebar.waitForExistence(timeout: 8))
         let header = app.buttons["audiostation.home.albums.all"]
         XCTAssertTrue(header.waitForExistence(timeout: 8))
@@ -2127,13 +2936,16 @@ final class OfflineMediaUITests: XCTestCase {
             "audiostation.home.album."))
         XCTAssertGreaterThanOrEqual(albumCards.allElementsBoundByIndex.filter(\.isHittable).count, 3)
         capture("Native Audio Station iPad landscape")
-        let initial = (sidebar.identifier, header.frame.minX)
-        sidebar.tap()
+        let content = app.scrollViews["audiostation.home.scroll"].firstMatch
+        let expandedX = content.frame.minX
+        let expandedWidth = content.frame.width
+        setIPadSidebar(in: app, expanded: false)
+        XCTAssertGreaterThan(expandedX - content.frame.minX, 80)
+        XCTAssertGreaterThan(content.frame.width - expandedWidth, 80)
         checkHomeDrags(app)
-        let toggled = (sidebar.identifier, header.frame.minX)
-        XCTAssertTrue(initial.0 != toggled.0 || abs(initial.1 - toggled.1) > 80,
-            "Sidebar states: \(initial) → \(toggled)")
-        sidebar.tap()
+        setIPadSidebar(in: app, expanded: true)
+        XCTAssertEqual(content.frame.minX, expandedX, accuracy: 2)
+        XCTAssertEqual(content.frame.width, expandedWidth, accuracy: 2)
         checkHomeDrags(app)
     }
 
@@ -2293,10 +3105,20 @@ final class OfflineMediaUITests: XCTestCase {
                     bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
                 else { return false }
                 context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
-                let colors = buffer.bindMemory(to: UInt8.self)
-                return stride(from: 0, to: colors.count, by: 4).filter {
-                    pixel(Int(colors[$0]), Int(colors[$0 + 1]), Int(colors[$0 + 2]))
-                }.count > 30
+                let colors: UnsafeMutableBufferPointer<UInt8> = buffer.bindMemory(to: UInt8.self)
+                var matchCount = 0
+                for index in stride(from: 0, to: colors.count, by: 4) {
+                    let red = Int(colors[index])
+                    let green = Int(colors[index + 1])
+                    let blue = Int(colors[index + 2])
+                    if pixel(red, green, blue) {
+                        matchCount += 1
+                        if matchCount > 30 {
+                            return true
+                        }
+                    }
+                }
+                return false
             }
             if found { evidence = screen }
             return found
@@ -2546,13 +3368,11 @@ final class OfflineMediaUITests: XCTestCase {
     func testStackedSeriesPathCollapsesOnNarrowPortraitWindow() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
-        let app = launch("stacked-series-path", extra: stackedLanguage)
+        let app = launch("stacked-series-path", extra: stackedLanguage + ["--offline-ui-p1-narrow"])
         defer { app.terminate() }
-        let narrowWindow = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in app.frame.width < 900 && app.frame.height > app.frame.width },
-            object: nil
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [narrowWindow], timeout: 8), .completed, "Expected portrait narrow window <900pt, got \(app.frame)")
+        let navigationBar = app.navigationBars.firstMatch
+        XCTAssertTrue(navigationBar.waitForExistence(timeout: 8))
+        XCTAssertLessThan(navigationBar.frame.width, 900, "The fixture must propose a narrow content width")
 
         let seriesPoster = app.buttons.matching(identifier: "network.series.open")
             .matching(NSPredicate(format: "label CONTAINS %@", "合成剧集 B")).firstMatch
@@ -2686,7 +3506,7 @@ final class OfflineMediaUITests: XCTestCase {
         glassCard.tap()
         XCTAssertFalse(app.buttons["应用主题"].exists, "Free user must not apply Glass Deck directly")
 
-        // Also confirm Launchpad root renders in 栈列 directly under Free entitlement.
+        // Also confirm Launchpad root renders in 栈列 directly under Free entitlement using unified structure.
         let launchpadApp = launch("launchpad-root", extra: [
             "--offline-ui-theme", "commandCenter",
             "--offline-ui-appearance", "dark",
@@ -2813,11 +3633,13 @@ final class OfflineMediaUITests: XCTestCase {
         capture("batch2-stacked-service-detail")
         let detailBack = app.navigationBars.buttons["BackButton"].firstMatch
         XCTAssertTrue(detailBack.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.buttons["launchpad.search.cancel"].isHittable)
         detailBack.tap()
         XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 5), app.debugDescription)
-        let cancelSearch = app.navigationBars["搜索"].buttons["取消"]
-        XCTAssertTrue(cancelSearch.exists, app.debugDescription)
+        let cancelSearch = app.navigationBars["搜索"].buttons["launchpad.search.cancel"]
+        XCTAssertEqual(cancelSearch.label, "取消")
         cancelSearch.tap()
+        XCTAssertTrue(cancelSearch.waitForNonExistence(timeout: 5))
 
         let moreMenu = app.buttons["launchpad.more.menu"]
         XCTAssertTrue(moreMenu.waitForExistence(timeout: 5), app.debugDescription)
@@ -2839,6 +3661,131 @@ final class OfflineMediaUITests: XCTestCase {
         let cancelManual = app.navigationBars["手动添加服务"].buttons["取消"]
         XCTAssertTrue(cancelManual.exists, app.debugDescription)
         cancelManual.tap()
+    }
+
+    func testMediaCoverCloseReturnsToServiceDetail() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch("launchpad-root", extra: stackedLanguage + ["--offline-ui-tabs"])
+        defer { app.terminate() }
+
+        let jellyfin = app.buttons["launchpad.service.Jellyfin"].firstMatch
+        for _ in 0..<4 where !jellyfin.isHittable { app.swipeUp() }
+        XCTAssertTrue(jellyfin.isHittable, app.debugDescription)
+        jellyfin.tap()
+        let library = app.buttons["媒体资源库"].firstMatch
+        XCTAssertTrue(library.waitForExistence(timeout: 5), app.debugDescription)
+        library.tap()
+        let close = app.buttons["media.library.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(close.label, "关闭")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(library.isHittable)
+        XCTAssertTrue(stackedNavigationBack(in: app).isHittable)
+    }
+
+    func testWebCloseAndStreamCancelAreSeparate() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let website = try NavigationWebsite()
+        defer { website.stop() }
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        let app = launch("launchpad-root", extra: stackedLanguage + (tablet ? ["--offline-ui-unconnected"] : []))
+        defer { app.terminate() }
+
+        let more = app.buttons["launchpad.more.menu"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        more.tap()
+        let addService = app.buttons["手动添加服务"]
+        XCTAssertTrue(addService.waitForExistence(timeout: 5))
+        addService.tap()
+        let name = app.textFields["服务名称"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Navigation Web")
+        let address = app.textFields["例如：http://192.168.1.10:8123"]
+        address.tap()
+        address.typeText(website.address)
+        app.navigationBars["手动添加服务"].buttons["保存"].tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+
+        app.navigationBars.buttons["搜索"].tap()
+        let query = app.textFields["搜索服务"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap()
+        query.typeText("Navigation Web")
+        let service = app.cells.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Navigation Web")).firstMatch
+        XCTAssertTrue(service.waitForExistence(timeout: 5))
+        service.tap()
+        let openWeb = app.buttons["App 内打开"].firstMatch
+        XCTAssertTrue(openWeb.waitForExistence(timeout: 5))
+        openWeb.tap()
+        let webClose = app.buttons["service.web.close"]
+        XCTAssertTrue(webClose.waitForExistence(timeout: 5))
+        XCTAssertEqual(webClose.label, "关闭")
+
+        let websiteUI = app.webViews.firstMatch
+        let startPage = websiteUI.staticTexts["Navigation first page"]
+        let nextPage = websiteUI.staticTexts["Navigation second page"]
+        let browserMenu = app.buttons["更多浏览器操作"]
+        XCTAssertTrue(startPage.waitForExistence(timeout: 8), app.debugDescription)
+        websiteUI.links["Next test page"].tap()
+        XCTAssertTrue(nextPage.waitForExistence(timeout: 5))
+        browserMenu.tap()
+        app.buttons["后退"].tap()
+        XCTAssertTrue(startPage.waitForExistence(timeout: 5))
+        XCTAssertTrue(webClose.isHittable)
+        browserMenu.tap()
+        app.buttons["前进"].tap()
+        XCTAssertTrue(nextPage.waitForExistence(timeout: 5))
+
+        let cancel = app.buttons["service.web.stream.cancel"]
+        func openStream() {
+            browserMenu.tap()
+            app.buttons["打开媒体串流"].tap()
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        }
+        func dragSheetDown() {
+            let navigationBar = app.navigationBars["打开媒体串流"]
+            let origin = navigationBar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+            let destination = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+            origin.press(forDuration: 0.05, thenDragTo: destination, withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        openStream()
+        dragSheetDown()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(nextPage.isHittable)
+
+        openStream()
+        let stream = app.textFields["https://nas.example/media/stream.m3u8"]
+        let draft = "http://127.0.0.1/video.mp4"
+        stream.tap()
+        stream.typeText(draft)
+        XCTAssertEqual(stream.value as? String, draft)
+        dragSheetDown()
+        XCTAssertTrue(cancel.isHittable)
+        XCTAssertEqual(stream.value as? String, draft)
+        XCTAssertEqual(cancel.label, "取消")
+        capture("web-stream-draft-retained")
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(nextPage.isHittable)
+        XCTAssertTrue(webClose.isHittable)
+        webClose.tap()
+        XCTAssertTrue(webClose.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(openWeb.isHittable)
+
+        if !tablet {
+            let nativeBack = app.navigationBars["Navigation Web"].buttons["BackButton"]
+            XCTAssertTrue(nativeBack.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.48))
+                .withOffset(CGVector(dx: 8, dy: 0))
+            let inside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.48))
+            edge.press(forDuration: 0.04, thenDragTo: inside, withVelocity: .fast, thenHoldForDuration: 0)
+            XCTAssertTrue(query.waitForExistence(timeout: 5))
+            XCTAssertTrue(service.isHittable)
+        }
     }
 
     func testOfflineDSMFormsStartWithoutSavedCredentials() {
@@ -2903,15 +3850,56 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(connectApp.navigationBars["局域网发现"].waitForExistence(timeout: 5))
         stackedNavigationBack(in: connectApp).tap()
         XCTAssertTrue(connectApp.navigationBars["连接 NAS"].waitForExistence(timeout: 5))
+        XCTAssertTrue(discovery.waitForExistence(timeout: 5), connectApp.debugDescription)
 
         // Verify separated Agent entry lives clearly under Advanced Options (not DSM quick import).
         let advanced = connectApp.buttons["connect.section.advanced.toggle"]
         let submitForScroll = connectApp.buttons["connect.form.submit"]
-        let filesList = connectApp.collectionViews.firstMatch
+        func resolveFormContainer() -> XCUIElement {
+            let collection = connectApp.collectionViews.firstMatch
+            if collection.exists { return collection }
+            let table = connectApp.tables.firstMatch
+            if table.exists { return table }
+            return connectApp.scrollViews.firstMatch
+        }
+        func swipeFormSafely(up: Bool) {
+            let filesList = resolveFormContainer()
+            guard filesList.waitForExistence(timeout: 2) else {
+                if up { connectApp.swipeUp() } else { connectApp.swipeDown() }
+                return
+            }
+            let listFrame = filesList.frame
+            guard listFrame.height > 120 else {
+                if up { filesList.swipeUp(velocity: .slow) } else { filesList.swipeDown(velocity: .fast) }
+                return
+            }
+            // Start drags strictly above the bottom CTA/error inset and below the nav header.
+            let inlineErrorTop = connectApp.descendants(matching: .any)["connect.inline.error"].firstMatch
+            let safeBottomCandidate: CGFloat
+            if inlineErrorTop.exists && !inlineErrorTop.frame.isEmpty {
+                safeBottomCandidate = inlineErrorTop.frame.minY - 24
+            } else if submitForScroll.exists && !submitForScroll.frame.isEmpty {
+                safeBottomCandidate = submitForScroll.frame.minY - 24
+            } else {
+                safeBottomCandidate = listFrame.maxY - 24
+            }
+            let navMaxY = connectApp.navigationBars["连接 NAS"].exists
+                ? connectApp.navigationBars["连接 NAS"].frame.maxY
+                : listFrame.minY
+            let topY = max(listFrame.minY + 72, navMaxY + 28)
+            let bottomY = max(topY + 80, min(listFrame.maxY - 24, safeBottomCandidate))
+            let midX = listFrame.midX
+            let downStartY = min(bottomY - 60, topY + (bottomY - topY) * 0.28)
+            let start = connectApp.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: midX, dy: up ? bottomY - 16 : downStartY))
+            let end = connectApp.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: midX, dy: up ? topY + 12 : bottomY - 16))
+            start.press(forDuration: 0.03, thenDragTo: end, withVelocity: up ? .slow : .fast, thenHoldForDuration: 0)
+        }
         for _ in 0..<6 {
             let obstructedByBottomBar = submitForScroll.exists && advanced.exists && advanced.frame.maxY >= submitForScroll.frame.minY - 8
             if advanced.isHittable && !obstructedByBottomBar { break }
-            filesList.swipeUp(velocity: .slow)
+            swipeFormSafely(up: true)
         }
         XCTAssertTrue(advanced.waitForExistence(timeout: 5), connectApp.debugDescription)
         let separateAgent = connectApp.buttons["connect.agent.separate_entry"]
@@ -2920,17 +3908,22 @@ final class OfflineMediaUITests: XCTestCase {
             _ = separateAgent.waitForExistence(timeout: 2)
         }
         for _ in 0..<5 where !separateAgent.isHittable {
-            filesList.swipeUp(velocity: .slow)
+            swipeFormSafely(up: true)
         }
         XCTAssertTrue(separateAgent.waitForExistence(timeout: 5), connectApp.debugDescription)
         for _ in 0..<8 where !discovery.isHittable {
-            filesList.swipeDown(velocity: .fast)
+            swipeFormSafely(up: false)
         }
 
         // Fill fields with keyboard active at Accessibility Size 10 and confirm primary CTA stays reachable.
         let hostField = connectApp.textFields["connect.field.host"]
         let fallbackHost = connectApp.textFields.element(boundBy: 0)
         let targetHost = hostField.exists ? hostField : fallbackHost
+        for _ in 0..<6 {
+            let obstructed = submitForScroll.exists && targetHost.exists && targetHost.frame.maxY >= submitForScroll.frame.minY - 8
+            if targetHost.isHittable && !obstructed { break }
+            swipeFormSafely(up: true)
+        }
         XCTAssertTrue(targetHost.waitForExistence(timeout: 5))
         targetHost.tap()
         targetHost.typeText("nas.example.com")
@@ -2941,14 +3934,22 @@ final class OfflineMediaUITests: XCTestCase {
         targetHost.typeText("\n")
 
         let accountField = connectApp.textFields["connect.field.account"]
-        for _ in 0..<6 where !accountField.isHittable { filesList.swipeUp(velocity: .slow) }
+        for _ in 0..<6 {
+            let obstructed = submitForScroll.exists && accountField.exists && accountField.frame.maxY >= submitForScroll.frame.minY - 8
+            if accountField.isHittable && !obstructed { break }
+            swipeFormSafely(up: true)
+        }
         XCTAssertTrue(accountField.waitForExistence(timeout: 5))
         accountField.tap()
         accountField.typeText("admin\n")
 
         let passwordField = connectApp.secureTextFields["connect.field.password"]
         let anyPassword = passwordField.exists ? passwordField : connectApp.secureTextFields.firstMatch
-        for _ in 0..<6 where !anyPassword.isHittable { filesList.swipeUp(velocity: .slow) }
+        for _ in 0..<6 {
+            let obstructed = submitForScroll.exists && anyPassword.exists && anyPassword.frame.maxY >= submitForScroll.frame.minY - 8
+            if anyPassword.isHittable && !obstructed { break }
+            swipeFormSafely(up: true)
+        }
         XCTAssertTrue(anyPassword.waitForExistence(timeout: 5))
         anyPassword.tap()
         anyPassword.typeText("test-pass")
@@ -2961,9 +3962,9 @@ final class OfflineMediaUITests: XCTestCase {
         let inlineError = connectApp.descendants(matching: .any)["connect.inline.error"].firstMatch
         XCTAssertTrue(inlineError.waitForExistence(timeout: 5), connectApp.debugDescription)
         capture("p0-after-connect-inline-error")
-        for _ in 0..<10 where !targetHost.exists { filesList.swipeDown(velocity: .fast) }
+        for _ in 0..<10 where !targetHost.exists { swipeFormSafely(up: false) }
         XCTAssertEqual(targetHost.value as? String, "nas.example.com")
-        for _ in 0..<8 where !accountField.exists { filesList.swipeUp(velocity: .slow) }
+        for _ in 0..<8 where !accountField.exists { swipeFormSafely(up: true) }
         XCTAssertEqual(accountField.value as? String, "admin")
 
         let inlineRetry = connectApp.buttons["connect.inline.retry"]
@@ -3178,6 +4179,13 @@ final class OfflineMediaUITests: XCTestCase {
             network.tap()
             let networkNav = devices.navigationBars["网络"]
             XCTAssertTrue(networkNav.waitForExistence(timeout: 6), devices.debugDescription)
+            if profile == "light" {
+                let netHeader = devices.staticTexts["当前连接"].firstMatch
+                if netHeader.waitForExistence(timeout: 4) {
+                    XCTAssertEqual(netHeader.frame.minY - networkNav.frame.maxY, 16.0, accuracy: 2.0, "Network section 0 header must start ~16pt below nav bar")
+                    XCTAssertLessThanOrEqual(netHeader.frame.height, 34.0, "Network section 0 header height must stay compact")
+                }
+            }
             capture("b2-\(profile)-devices-network")
             stackedNavigationBack(in: devices).tap()
             XCTAssertTrue(network.waitForExistence(timeout: 5))
@@ -3246,6 +4254,14 @@ final class OfflineMediaUITests: XCTestCase {
             XCTAssertTrue(diagRow.isHittable)
             diagRow.tap()
             XCTAssertTrue(mine.descendants(matching: .any)["diagnostics.action.export"].firstMatch.waitForExistence(timeout: 6))
+            if profile == "light" {
+                let diagBar = mine.navigationBars.firstMatch
+                let diagHeader = mine.staticTexts["快捷操作"].firstMatch
+                if diagHeader.waitForExistence(timeout: 4) && diagBar.exists {
+                    XCTAssertEqual(diagHeader.frame.minY - diagBar.frame.maxY, 16.0, accuracy: 2.0, "Diagnostics section 0 header must start ~16pt below nav bar")
+                    XCTAssertLessThanOrEqual(diagHeader.frame.height, 34.0, "Diagnostics section 0 header height must stay compact")
+                }
+            }
             capture("b2-\(profile)-mine-diagnostics")
             stackedNavigationBack(in: mine).tap()
             XCTAssertTrue(mine.navigationBars["帮助与关于"].waitForExistence(timeout: 5))
@@ -3653,5 +4669,681 @@ final class OfflineMediaUITests: XCTestCase {
         XCTAssertTrue(mine.descendants(matching: .any)["mine.theme.card.cleanGrid"].waitForExistence(timeout: 5))
         capture("spec-\(deviceTag)-03-appearance-gallery")
         mine.terminate()
+    }
+
+    func testMainPageSpacingMeasurements() throws {
+        continueAfterFailure = false
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        let settings = ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light",
+                        "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        let launchpad = launch("launchpad-root", extra: settings)
+        let media = launchpad.buttons["launchpad.open.networkLibrary"]
+        XCTAssertTrue(media.waitForExistence(timeout: 8))
+        let summary = launchpad.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+        measurePageRhythm("launchpad", app: launchpad, title: "启动台", first: summary, firstCard: media)
+        capture("rhythm-launchpad")
+        media.tap()
+        let storageHeader = launchpad.descendants(matching: .any)["network.library.section"].firstMatch
+        XCTAssertTrue(storageHeader.waitForExistence(timeout: 6))
+        print("PAGE_RHYTHM media navBottom=\(launchpad.navigationBars.firstMatch.frame.maxY) section=\(storageHeader.frame)")
+        capture("rhythm-storage")
+        launchpad.terminate()
+
+        let devices = launch("devices-root", extra: settings)
+        let resources = devices.staticTexts["资源"].firstMatch
+        let files = devices.buttons["devices.files.open"]
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        let firstResource = try XCTUnwrap(devices.cells.allElementsBoundByIndex.first { cell in
+            cell.frame.minY >= resources.frame.maxY - 1 && cell.frame.height >= 56
+        })
+        measurePageRhythm("devices", app: devices, title: "设备", first: resources, firstCard: firstResource)
+        capture("rhythm-devices")
+        devices.terminate()
+
+        let tasks = launch("tasks-root", extra: settings + ["--offline-ui-p1-tasks"])
+        let watching = tasks.buttons["tasks.segment.watching"]
+        XCTAssertTrue(watching.waitForExistence(timeout: 8))
+        measurePageRhythm("tasks", app: tasks, title: "事项", first: watching, firstCard: tasks.cells.firstMatch)
+        capture("rhythm-tasks")
+        tasks.terminate()
+
+        for accessibility in [false, true] {
+            let dynamicType = accessibility ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"] : []
+            let app = launch("launchpad-root", extra: settings + ["--offline-ui-mine-root"] + dynamicType)
+            let plus = app.buttons["mine.settings.plus"]
+            XCTAssertTrue(plus.waitForExistence(timeout: 8))
+            let account = app.descendants(matching: .any)["mine.section.account"].firstMatch
+            let secondHeader = app.descendants(matching: .any)["mine.section.preferences"].firstMatch
+            let preceding = app.cells.containing(.button, identifier: "mine.settings.icloud").firstMatch
+            let following = app.cells.containing(.button, identifier: "mine.settings.appearance").firstMatch
+            let tag = accessibility ? "axl" : "default"
+            measurePageRhythm("mine-\(tag)", app: app, title: "我的", first: account,
+                              firstCard: app.cells.containing(.button, identifier: "mine.settings.plus").firstMatch)
+            if preceding.exists && secondHeader.exists && following.exists {
+                print("PAGE_RHYTHM mine-\(tag) nextHeading=\(secondHeader.frame) betweenCards=\(following.frame.minY - preceding.frame.maxY) headerToNextCard=\(following.frame.minY - secondHeader.frame.maxY)")
+            }
+            capture("rhythm-mine-\(tag)")
+            app.terminate()
+        }
+    }
+
+    private func measurePageRhythm(_ name: String, app: XCUIApplication, title: String, first: XCUIElement, firstCard: XCUIElement) {
+        XCTAssertTrue(first.exists, name)
+        let bar = app.navigationBars.firstMatch
+        XCTAssertTrue(bar.exists, name)
+        let titleFrame = bar.staticTexts[title].firstMatch
+        let titleBox = titleFrame.exists ? String(describing: titleFrame.frame) : "not exposed"
+        let cardBox = firstCard.exists ? String(describing: firstCard.frame) : "not exposed"
+        XCTAssertEqual(first.frame.minY - bar.frame.maxY, 16, accuracy: 2, name)
+        print("PAGE_RHYTHM \(name) window=\(app.windows.firstMatch.frame) bar=\(bar.frame) title=\(titleBox) first=\(first.frame) firstCard=\(cardBox) navToFirst=\(first.frame.minY - bar.frame.maxY)")
+    }
+
+    func testMinePreferencesGroupsAndDisconnectConfirmation() {
+        continueAfterFailure = false
+        let orientations: [UIDeviceOrientation] = UIDevice.current.userInterfaceIdiom == .pad
+            ? [.portrait, .landscapeLeft] : [.portrait]
+        let groups: [(String, [String])] = [
+            ("mine.section.account", ["mine.settings.plus", "mine.plus.debug_toggle", "mine.settings.icloud"]),
+            ("mine.section.preferences", ["mine.settings.appearance", "mine.settings.player", "mine.settings.privacy"]),
+            ("mine.section.support", ["mine.settings.help", "mine.settings.licenses"]),
+            ("mine.section.nas_connection", ["mine.sign_out.action"])
+        ]
+        for orientation in orientations {
+            XCUIDevice.shared.orientation = orientation
+            for accessibility in [false, true] {
+                let language = ["--offline-ui-mine-root", "--offline-ui-theme", "cleanGrid",
+                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+                let type = accessibility ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"] : []
+                let app = launch("launchpad-root", extra: language + type)
+                defer { app.terminate() }
+                XCTAssertTrue(app.buttons["mine.settings.plus"].waitForExistence(timeout: 8))
+                let list = app.collectionViews.firstMatch
+                let barBottom = app.navigationBars.firstMatch.frame.maxY
+                for (headerID, rowIDs) in groups {
+                    let header = app.descendants(matching: .any)[headerID].firstMatch
+                    for _ in 0..<6 where !header.exists || header.frame.minY > list.frame.maxY {
+                        list.swipeUp(velocity: .slow)
+                    }
+                    XCTAssertTrue(header.exists, headerID)
+                    var lastY = header.frame.minY - list.frame.minY
+                    for identifier in rowIDs {
+                        let row = app.descendants(matching: .any)[identifier].firstMatch
+                        let layoutBeforeScroll = row.exists && row.isHittable
+                        if layoutBeforeScroll {
+                            XCTAssertGreaterThan(row.frame.minY - list.frame.minY, lastY, identifier)
+                        }
+                        for _ in 0..<6 where !row.isHittable {
+                            list.swipeUp(velocity: .slow)
+                        }
+                        XCTAssertTrue(row.isHittable, identifier)
+                        XCTAssertGreaterThanOrEqual(row.frame.maxY, barBottom, identifier)
+                        lastY = row.frame.minY - list.frame.minY
+                    }
+                }
+
+                let disconnect = app.buttons["mine.sign_out.action"]
+                XCTAssertTrue(disconnect.isEnabled)
+                let tag = "\(orientation.rawValue)-\(accessibility ? "axl" : "default")"
+                capture("rhythm-mine-nas-\(tag)")
+                disconnect.tap()
+                let prompt = app.staticTexts["断开 NAS？"].firstMatch
+                XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+                let action = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "断开 NAS", "mine.sign_out.action")).firstMatch
+                XCTAssertTrue(action.isHittable)
+                capture("rhythm-mine-disconnect-\(tag)")
+                let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"])).firstMatch
+                if cancel.isHittable {
+                    cancel.tap()
+                } else {
+                    // The popover can cover the navigation bar. Tap the outer margin below it.
+                    app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.55)).tap()
+                }
+                XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(disconnect.isEnabled)
+            }
+        }
+    }
+
+    func testSettingsTypographyRemainsReachableAcrossWidths() {
+        continueAfterFailure = false
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let orientations: [UIDeviceOrientation] = isPad ? [.portrait, .landscapeLeft] : [.portrait]
+        for orientation in orientations {
+            XCUIDevice.shared.orientation = orientation
+            for accessibility in [false, true] {
+                var arguments = ["--offline-ui-mine-root", "--offline-ui-theme", "cleanGrid",
+                                 "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+                if accessibility {
+                    arguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+                }
+                let app = launch("launchpad-root", extra: arguments)
+                let viewport = app.windows.firstMatch.frame
+                XCTAssertEqual(viewport.width > viewport.height, orientation == .landscapeLeft, "\(viewport)")
+                for identifier in ["mine.settings.plus", "mine.settings.appearance"] {
+                    let row = app.descendants(matching: .any)[identifier].firstMatch
+                    XCTAssertTrue(row.waitForExistence(timeout: 8), identifier)
+                    for _ in 0..<4 where !row.isHittable { app.swipeUp(velocity: .slow) }
+                    XCTAssertTrue(row.isHittable, identifier)
+                    XCTAssertGreaterThanOrEqual(row.frame.height, 44, identifier)
+                    XCTAssertLessThanOrEqual(row.frame.maxX, viewport.maxX + 1, identifier)
+                    print("SETTINGS_TYPE orientation=\(orientation.rawValue) accessibility=\(accessibility) id=\(identifier) frame=\(row.frame)")
+                }
+                capture("Responsive settings \(orientation.rawValue) \(accessibility ? "AXL" : "standard")")
+                app.terminate()
+            }
+        }
+    }
+
+    func testUnifiedTypographyAndCardAlignmentAudit() {
+        continueAfterFailure = false
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let deviceTag = isPad ? "ipad" : "iphone"
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        let baseZh = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+
+        // 1. "设备" benchmark card edges at Standard Dynamic Type
+        let devices = launch("devices-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light"] + baseZh)
+        let filesRow = devices.buttons["devices.files.open"].firstMatch
+        XCTAssertTrue(filesRow.waitForExistence(timeout: 8))
+        let benchMinX = filesRow.frame.minX
+        let benchMaxX = filesRow.frame.maxX
+        capture("unified-\(deviceTag)-00-devices-benchmark")
+        devices.terminate()
+
+        // 2. Clean Flow Light: NAS summary + Storage & Media share exact outer edges (<= 1.0 pt) with Devices benchmark
+        let cleanLight = launch("launchpad-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light", "--offline-ui-p1-layout"] + baseZh)
+        let nasSummary = cleanLight.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+        let storageRow = cleanLight.buttons["launchpad.open.networkLibrary"].firstMatch
+        XCTAssertTrue(nasSummary.waitForExistence(timeout: 8))
+        XCTAssertTrue(storageRow.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(abs(nasSummary.frame.minX - storageRow.frame.minX), 1.0, "NAS minX=\(nasSummary.frame.minX), storage minX=\(storageRow.frame.minX)")
+        XCTAssertLessThanOrEqual(abs(nasSummary.frame.maxX - storageRow.frame.maxX), 1.0, "NAS maxX=\(nasSummary.frame.maxX), storage maxX=\(storageRow.frame.maxX)")
+        XCTAssertLessThanOrEqual(abs(nasSummary.frame.minX - benchMinX), 1.0, "Launchpad minX=\(nasSummary.frame.minX) vs Devices bench minX=\(benchMinX)")
+        XCTAssertLessThanOrEqual(abs(nasSummary.frame.maxX - benchMaxX), 1.0, "Launchpad maxX=\(nasSummary.frame.maxX) vs Devices bench maxX=\(benchMaxX)")
+        capture("unified-\(deviceTag)-01-launchpad-clean-light")
+
+        // Service detail subpage (no duplicate oversized title + aligned icon rows) -> Back
+        let dsmBtn = cleanLight.buttons.matching(NSPredicate(format: "label CONTAINS %@", "DSM")).firstMatch
+        if dsmBtn.waitForExistence(timeout: 5) {
+            dsmBtn.tap()
+            XCTAssertTrue(cleanLight.navigationBars["DSM"].waitForExistence(timeout: 5))
+            capture("unified-\(deviceTag)-02-service-detail")
+            stackedNavigationBack(in: cleanLight).tap()
+            XCTAssertTrue(storageRow.waitForExistence(timeout: 5))
+        }
+
+        // Secondary tools sheet -> close reachable
+        let toolsBtn = cleanLight.buttons["launchpad.secondary_tools.open"].firstMatch
+        for _ in 0..<4 where !toolsBtn.isHittable { cleanLight.swipeUp(velocity: .slow) }
+        if toolsBtn.waitForExistence(timeout: 4) && toolsBtn.isHittable {
+            toolsBtn.tap()
+            let toolsClose = cleanLight.buttons["launchpad.secondary_tools.close"].firstMatch
+            XCTAssertTrue(toolsClose.waitForExistence(timeout: 5))
+            capture("unified-\(deviceTag)-03-tools-sheet")
+            toolsClose.tap()
+            XCTAssertTrue(storageRow.waitForExistence(timeout: 5))
+        }
+        cleanLight.terminate()
+
+        // 3. Clean Flow Dark (standard) & Stacked (commandCenter)
+        let cleanDark = launch("launchpad-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "dark", "--offline-ui-p1-layout"] + baseZh)
+        let darkNas = cleanDark.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+        let darkStorage = cleanDark.buttons["launchpad.open.networkLibrary"].firstMatch
+        XCTAssertTrue(darkNas.waitForExistence(timeout: 8))
+        XCTAssertTrue(darkStorage.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(abs(darkNas.frame.minX - darkStorage.frame.minX), 1.0)
+        XCTAssertLessThanOrEqual(abs(darkNas.frame.maxX - darkStorage.frame.maxX), 1.0)
+        capture("unified-\(deviceTag)-04-launchpad-clean-dark")
+        cleanDark.terminate()
+
+        let stacked = launch("launchpad-root", extra: ["--offline-ui-theme", "commandCenter", "--offline-ui-appearance", "light", "--offline-ui-p1-layout"] + baseZh)
+        XCTAssertTrue(stacked.descendants(matching: .any)["launchpad.nas.summary"].firstMatch.waitForExistence(timeout: 8))
+        capture("unified-\(deviceTag)-05-launchpad-stacked")
+        stacked.terminate()
+
+        // 4. AccessibilityXL (long wrapping, natural card growth, bottom row & close reachability)
+        if isPad { XCUIDevice.shared.orientation = .portrait }
+        let cleanAX = launch("launchpad-root", extra: [
+            "--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light", "--offline-ui-p1-layout",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"
+        ] + baseZh)
+        let axNas = cleanAX.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+        let axStorage = cleanAX.buttons["launchpad.open.networkLibrary"].firstMatch
+        XCTAssertTrue(axNas.waitForExistence(timeout: 8))
+        XCTAssertTrue(axStorage.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(axNas.frame.height, 44)
+        XCTAssertGreaterThan(axStorage.frame.height, 44)
+        capture("unified-\(deviceTag)-06-launchpad-ax10")
+        cleanAX.terminate()
+
+        let tasksAX = launch("tasks-root", extra: [
+            "--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"
+        ] + baseZh)
+        XCTAssertTrue(tasksAX.buttons["tasks.segment.watching"].waitForExistence(timeout: 8))
+        capture("unified-\(deviceTag)-07-tasks-ax10")
+        tasksAX.terminate()
+
+        let mineAX = launch("launchpad-root", extra: [
+            "--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light",
+            "--offline-ui-mine-root",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"
+        ] + baseZh)
+        let playerBtn = mineAX.buttons["mine.settings.player"].firstMatch
+        XCTAssertTrue(playerBtn.waitForExistence(timeout: 8))
+        playerBtn.tap()
+        let audioHelp = mineAX.descendants(matching: .any)["mine.players.audio.help"].firstMatch
+        for _ in 0..<5 where !audioHelp.isHittable { mineAX.swipeUp(velocity: .slow) }
+        XCTAssertTrue(audioHelp.waitForExistence(timeout: 5))
+        capture("unified-\(deviceTag)-08-player-ax10")
+        mineAX.terminate()
+    }
+
+    func testIPadSidebarMigrationAndStatePreservation() {
+        continueAfterFailure = false
+        let baseZh = ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            // Confirm iPhone bottom TabView stays completely untouched.
+            XCUIDevice.shared.orientation = .portrait
+            let phoneApp = launch("launchpad-root", extra: baseZh + ["--offline-ui-tabs", "--offline-ui-p1-layout"])
+            defer { phoneApp.terminate() }
+            XCTAssertTrue(phoneApp.tabBars.firstMatch.waitForExistence(timeout: 8))
+            XCTAssertFalse(phoneApp.descendants(matching: .any)["ipad.sidebar.panel"].exists)
+            capture("unified-iphone-sidebar-untouched")
+            return
+        }
+
+        // 1. iPad Landscape (1180x820): sidebar expanded by default, no top 4 tabs, collapse fills full width.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("launchpad-root", extra: baseZh + ["--offline-ui-tabs", "--offline-ui-long-files", "--offline-ui-p1-layout"])
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 8))
+        if app.windows.firstMatch.frame.width < 900 {
+            XCUIDevice.shared.orientation = .landscapeRight
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        let landscapeReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                let f = app.windows.firstMatch.frame
+                return f.width >= 900 && f.width > f.height
+            },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [landscapeReady], timeout: 10), .completed)
+        XCTAssertEqual(app.tabBars.count, 0, "iPad must not display duplicate top/bottom tabs")
+        let sidebarPanel = app.buttons["ipad.sidebar.item.launchpad"].firstMatch
+        XCTAssertTrue(sidebarPanel.waitForExistence(timeout: 8))
+        for section in ["launchpad", "devices", "tasks", "mine"] {
+            XCTAssertTrue(app.buttons["ipad.sidebar.item.\(section)"].waitForExistence(timeout: 4))
+        }
+        let nasSummary = app.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+        XCTAssertTrue(nasSummary.waitForExistence(timeout: 5))
+        let expandedMinX = nasSummary.frame.minX
+        let expandedWidth = nasSummary.frame.width
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(expandedMinX - windowFrame.minX, 220, "Expanded sidebar occupies left column")
+        capture("ipad-sidebar-01a-launchpad-wide-expanded")
+
+        let collapseBtn = app.buttons["ipad.sidebar.collapse"].firstMatch
+        XCTAssertTrue(collapseBtn.waitForExistence(timeout: 4))
+        collapseBtn.tap()
+        let topSidebarToggle = app.buttons["ipad.sidebar.toggle"].firstMatch
+        XCTAssertTrue(topSidebarToggle.waitForExistence(timeout: 5))
+        XCTAssertFalse(sidebarPanel.exists)
+        XCTAssertLessThan(nasSummary.frame.minX - windowFrame.minX, 80, "Collapsing sidebar gives body full width")
+        XCTAssertGreaterThan(nasSummary.frame.width, expandedWidth + 180, "Collapsing sidebar expands body width")
+        capture("ipad-sidebar-01b-launchpad-wide-collapsed")
+
+        // Re-expand sidebar -> navigate to Devices -> Files -> Backup -> scroll mid-list
+        topSidebarToggle.tap()
+        XCTAssertTrue(sidebarPanel.waitForExistence(timeout: 5))
+        app.buttons["ipad.sidebar.item.devices"].tap()
+        let filesOpen = app.buttons["devices.files.open"].firstMatch
+        XCTAssertTrue(filesOpen.waitForExistence(timeout: 5))
+        filesOpen.tap()
+        let backup = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Backup")).firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 5))
+        backup.tap()
+        let list = app.collectionViews.firstMatch
+        let anchorItem = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Target File 19 Focus Anchor")).firstMatch
+        for _ in 0..<8 where !anchorItem.isHittable { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(anchorItem.waitForExistence(timeout: 5))
+        capture("ipad-sidebar-02a-files-wide-expanded")
+
+        // Collapse on subpage: BOTH Back and Sidebar toggle must exist separately without ambiguity
+        app.buttons["ipad.sidebar.collapse"].tap()
+        XCTAssertTrue(topSidebarToggle.waitForExistence(timeout: 5))
+        let filesBack = stackedNavigationBack(in: app)
+        XCTAssertTrue(filesBack.exists)
+        XCTAssertNotEqual(topSidebarToggle.identifier, filesBack.identifier)
+        XCTAssertFalse(topSidebarToggle.frame.intersects(filesBack.frame))
+        capture("ipad-sidebar-02b-files-wide-collapsed")
+
+        // Expand sidebar, switch to Mine -> Appearance -> capture wide expanded & collapsed
+        topSidebarToggle.tap()
+        XCTAssertTrue(sidebarPanel.waitForExistence(timeout: 5))
+        app.buttons["ipad.sidebar.item.mine"].tap()
+        let appearanceOpen = app.buttons["mine.settings.appearance"].firstMatch
+        XCTAssertTrue(appearanceOpen.waitForExistence(timeout: 5))
+        appearanceOpen.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["mine.appearance.theme.route"].waitForExistence(timeout: 5))
+        capture("ipad-sidebar-03a-appearance-wide-expanded")
+
+        app.buttons["ipad.sidebar.collapse"].tap()
+        XCTAssertTrue(topSidebarToggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(stackedNavigationBack(in: app).exists)
+        capture("ipad-sidebar-03b-appearance-wide-collapsed")
+
+        // Switch back to Devices -> File directory & scrolled anchor MUST still be preserved!
+        topSidebarToggle.tap()
+        XCTAssertTrue(sidebarPanel.waitForExistence(timeout: 5))
+        app.buttons["ipad.sidebar.item.devices"].tap()
+        XCTAssertTrue(anchorItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(anchorItem.isHittable)
+
+        // Collapse sidebar -> rotate Portrait -> rotate back Landscape -> Back pops Backup -> Files -> Devices
+        app.buttons["ipad.sidebar.collapse"].tap()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(anchorItem.waitForExistence(timeout: 5))
+        XCTAssertFalse(sidebarPanel.exists)
+        XCTAssertTrue(topSidebarToggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(stackedNavigationBack(in: app).exists)
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(anchorItem.waitForExistence(timeout: 5))
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(backup.waitForExistence(timeout: 5))
+        stackedNavigationBack(in: app).tap()
+        XCTAssertTrue(filesOpen.waitForExistence(timeout: 5))
+        app.terminate()
+
+        // 2. Real Narrow / Split View (--offline-ui-p1-narrow): sidebar defaults collapsed, floating overlay auto-closes on selection.
+        XCUIDevice.shared.orientation = .portrait
+        let narrow = launch("launchpad-root", extra: baseZh + ["--offline-ui-tabs", "--offline-ui-long-files", "--offline-ui-p1-layout", "--offline-ui-p1-narrow"])
+        defer { narrow.terminate() }
+        XCTAssertEqual(narrow.tabBars.count, 0)
+        XCTAssertFalse(narrow.buttons["ipad.sidebar.collapse"].exists)
+        XCTAssertFalse(narrow.buttons["ipad.sidebar.close"].exists)
+        let narrowToggle = narrow.buttons["ipad.sidebar.toggle"].firstMatch
+        XCTAssertTrue(narrowToggle.waitForExistence(timeout: 8))
+        let narrowNas = narrow.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+        XCTAssertTrue(narrowNas.waitForExistence(timeout: 5))
+        let narrowContentWidth = narrowNas.frame.width
+        XCTAssertGreaterThan(narrowContentWidth, 320, "Collapsed narrow Split View sidebar gives body full narrow column width")
+        XCTAssertLessThanOrEqual(narrowContentWidth, 440)
+        capture("ipad-sidebar-04a-narrow-launchpad")
+
+        narrowToggle.tap()
+        let overlayClose = narrow.buttons["ipad.sidebar.close"].firstMatch
+        XCTAssertTrue(overlayClose.waitForExistence(timeout: 5))
+        XCTAssertTrue(narrow.buttons["ipad.sidebar.item.devices"].waitForExistence(timeout: 4))
+        capture("ipad-sidebar-04b-narrow-overlay-open")
+
+        // Selecting Devices auto-closes overlay; open Files -> Back & sidebar toggle stay separate
+        narrow.buttons["ipad.sidebar.item.devices"].tap()
+        XCTAssertFalse(overlayClose.waitForExistence(timeout: 1.5))
+        let narrowFiles = narrow.buttons["devices.files.open"].firstMatch
+        XCTAssertTrue(narrowFiles.waitForExistence(timeout: 5))
+        narrowFiles.tap()
+        let narrowBackup = narrow.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Backup")).firstMatch
+        XCTAssertTrue(narrowBackup.waitForExistence(timeout: 5))
+        narrowBackup.tap()
+        XCTAssertTrue(narrow.staticTexts["Document 01.txt"].waitForExistence(timeout: 5))
+        XCTAssertTrue(narrowToggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(stackedNavigationBack(in: narrow).exists)
+        capture("ipad-sidebar-05-narrow-files")
+
+        // Open overlay -> switch to Mine -> Appearance -> Back & toggle separate
+        narrowToggle.tap()
+        XCTAssertTrue(overlayClose.waitForExistence(timeout: 5))
+        narrow.buttons["ipad.sidebar.item.mine"].tap()
+        XCTAssertFalse(overlayClose.waitForExistence(timeout: 1.5))
+        let narrowApp = narrow.buttons["mine.settings.appearance"].firstMatch
+        XCTAssertTrue(narrowApp.waitForExistence(timeout: 5))
+        narrowApp.tap()
+        XCTAssertTrue(narrow.descendants(matching: .any)["mine.appearance.theme.route"].waitForExistence(timeout: 5))
+        XCTAssertTrue(narrowToggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(stackedNavigationBack(in: narrow).exists)
+        capture("ipad-sidebar-06-narrow-appearance")
+    }
+
+    func testThreeThemeLaunchpadIsomorphismNavBarsAndRowHeights() {
+        continueAfterFailure = false
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        let baseZh = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+
+        // 1. 3-theme Launchpad isomorphism & frame parity (cleanGrid / commandCenter / glassDeck)
+        var dsmHeights: [CGFloat] = []
+        for theme in ["cleanGrid", "commandCenter", "glassDeck"] {
+            let plusArg = theme == "glassDeck" ? ["--offline-ios-plus-entitlement"] : []
+            let app = launch("launchpad-root", extra: ["--offline-ui-theme", theme, "--offline-ui-appearance", "light", "--offline-ui-p1-layout"] + plusArg + baseZh)
+            let nasSummary = app.descendants(matching: .any)["launchpad.nas.summary"].firstMatch
+            let storage = app.buttons["launchpad.open.networkLibrary"].firstMatch
+            let dsmRow = app.buttons["launchpad.service.DSM"].firstMatch
+            XCTAssertTrue(nasSummary.waitForExistence(timeout: 8), "Theme \(theme) missing NAS summary")
+            XCTAssertTrue(storage.waitForExistence(timeout: 5), "Theme \(theme) missing storage shortcut")
+            XCTAssertTrue(dsmRow.waitForExistence(timeout: 5), "Theme \(theme) missing unified DSM row")
+            XCTAssertFalse(app.buttons["launchpad.stack.sidebar.favorites"].exists, "Theme \(theme) must not use divergent sidebar group layout")
+            XCTAssertFalse(app.buttons["launchpad.stack.attention"].exists, "Theme \(theme) must not use divergent inline attention toggle")
+            XCTAssertLessThanOrEqual(abs(storage.frame.height - dsmRow.frame.height), 1.0, "Theme \(theme): storage \(storage.frame.height) vs dsmRow \(dsmRow.frame.height)")
+            XCTAssertGreaterThanOrEqual(dsmRow.frame.height, 56.0, "Theme \(theme) standard row height must be >= 56pt")
+            dsmHeights.append(dsmRow.frame.height)
+            capture("iso-01-launchpad-\(theme)")
+            app.terminate()
+        }
+        XCTAssertLessThanOrEqual((dsmHeights.max() ?? 0) - (dsmHeights.min() ?? 0), 1.0)
+
+        // 2. Mine & all 4 tabs top bar continuity under Glass Deck
+        let glassTabs = launch("launchpad-root", extra: [
+            "--offline-ui-theme", "glassDeck", "--offline-ui-appearance", "light",
+            "--offline-ios-plus-entitlement", "--offline-ui-tabs", "--offline-ui-p1-layout"
+        ] + baseZh)
+        if isPad {
+            XCTAssertTrue(glassTabs.windows.firstMatch.waitForExistence(timeout: 8))
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        XCTAssertTrue(glassTabs.buttons["launchpad.open.networkLibrary"].waitForExistence(timeout: 8))
+        capture("iso-02a-glass-tab-launchpad")
+        func selectRootTab(_ id: String, _ title: String) {
+            let sidebarItem = glassTabs.buttons["ipad.sidebar.item.\(id)"].firstMatch
+            if isPad {
+                if !sidebarItem.exists {
+                    let toggle = glassTabs.buttons["ipad.sidebar.toggle"].firstMatch
+                    if toggle.waitForExistence(timeout: 3) { toggle.tap() }
+                }
+                XCTAssertTrue(sidebarItem.waitForExistence(timeout: 5))
+                sidebarItem.tap()
+            } else {
+                glassTabs.tabBars.buttons[title].firstMatch.tap()
+            }
+        }
+        selectRootTab("devices", "设备")
+        XCTAssertTrue(glassTabs.buttons["devices.files.open"].waitForExistence(timeout: 5))
+        capture("iso-02b-glass-tab-devices")
+        selectRootTab("tasks", "事项")
+        XCTAssertTrue(glassTabs.buttons["tasks.segment.watching"].waitForExistence(timeout: 5))
+        capture("iso-02c-glass-tab-tasks")
+        selectRootTab("mine", "我的")
+        XCTAssertTrue(glassTabs.buttons["mine.settings.appearance"].waitForExistence(timeout: 5))
+        capture("iso-02d-glass-tab-mine")
+        glassTabs.buttons["mine.settings.appearance"].tap()
+        let glassThemeRoute = glassTabs.descendants(matching: .any)["mine.appearance.theme.route"].firstMatch
+        XCTAssertTrue(glassThemeRoute.waitForExistence(timeout: 5))
+        capture("iso-03a-glass-appearance")
+        glassThemeRoute.tap()
+        XCTAssertTrue(glassTabs.descendants(matching: .any)["mine.theme.card.glassDeck"].waitForExistence(timeout: 5))
+        capture("iso-03b-glass-theme-gallery")
+        glassTabs.terminate()
+
+        // 3. Cross-screen Row Height Parity (<= 1pt tolerance) at Default & AccessibilityXL
+        for (sizeTag, extraSize) in [("std", []), ("ax10", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])] {
+            let lp = launch("launchpad-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light", "--offline-ui-p1-layout"] + baseZh + extraSize)
+            let dsmRow = lp.buttons["launchpad.service.DSM"].firstMatch
+            XCTAssertTrue(dsmRow.waitForExistence(timeout: 8))
+            let lpHeight = dsmRow.frame.height
+            dsmRow.tap()
+            let detailActionRow = lp.buttons["设备控制"].firstMatch
+            XCTAssertTrue(detailActionRow.waitForExistence(timeout: 5))
+            let serviceDetailHeight = detailActionRow.frame.height
+            if sizeTag == "std" {
+                let sdBar = lp.navigationBars.firstMatch
+                let sdFirstCell = lp.cells.firstMatch
+                if sdBar.exists && sdFirstCell.exists {
+                    let sdGap = sdFirstCell.frame.minY - sdBar.frame.maxY
+                    print("TOP_GAP \(isPad ? "iPad" : "iPhone13") serviceDetail=\(sdGap)")
+                    XCTAssertEqual(sdGap, 16, accuracy: 2.0, "ServiceDetail top card must start ~16pt below nav bar")
+                }
+            }
+            lp.terminate()
+
+            let dev = launch("devices-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light"] + baseZh + extraSize)
+            let filesBtn = dev.buttons["devices.files.open"].firstMatch
+            XCTAssertTrue(filesBtn.waitForExistence(timeout: 8))
+            let devHeight = filesBtn.frame.height
+            if sizeTag == "std" {
+                let devBar = dev.navigationBars.firstMatch
+                let devHeader = dev.staticTexts["资源"].firstMatch
+                if devBar.exists && devHeader.exists {
+                    let devGap = devHeader.frame.minY - devBar.frame.maxY
+                    print("TOP_GAP \(isPad ? "iPad" : "iPhone13") devicesHeader=\(devGap) h=\(devHeader.frame.height)")
+                    XCTAssertEqual(devGap, 16.0, accuracy: 2.0, "Devices section 0 header must start ~16pt below nav bar")
+                    XCTAssertLessThanOrEqual(devHeader.frame.height, 34.0, "Devices section 0 header height must stay compact (was 49–68pt)")
+                }
+            }
+            dev.terminate()
+
+            let tasks = launch("tasks-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light", "--offline-ui-p1-tasks"] + baseZh + extraSize)
+            let certBtn = tasks.buttons.matching(NSPredicate(format: "label CONTAINS %@", "证书")).firstMatch
+            XCTAssertTrue(certBtn.waitForExistence(timeout: 8))
+            let watchHeight = certBtn.frame.height
+            let pendingSeg = tasks.buttons["tasks.segment.pending"]
+            pendingSeg.tap()
+            let pendingRow = tasks.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tasks.pending.item.")).firstMatch
+            XCTAssertTrue(pendingRow.waitForExistence(timeout: 5))
+            let twoLineTaskHeight = pendingRow.frame.height
+            tasks.terminate()
+
+            let mine = launch("launchpad-root", extra: ["--offline-ui-theme", "cleanGrid", "--offline-ui-appearance", "light", "--offline-ui-mine-root"] + baseZh + extraSize)
+            let appBtn = mine.buttons["mine.settings.appearance"].firstMatch
+            XCTAssertTrue(appBtn.waitForExistence(timeout: 8))
+            let mineHeight = appBtn.frame.height
+            if sizeTag == "std" {
+                let mineBar = mine.navigationBars.firstMatch
+                let mineHeader = mine.descendants(matching: .any)["mine.section.account"].firstMatch
+                if mineBar.exists && mineHeader.exists {
+                    let mineGap = mineHeader.frame.minY - mineBar.frame.maxY
+                    print("TOP_GAP \(isPad ? "iPad" : "iPhone13") mineHeader=\(mineGap) h=\(mineHeader.frame.height)")
+                    XCTAssertEqual(mineGap, 16.0, accuracy: 2.0, "Mine section 0 header must start ~16pt below nav bar")
+                    XCTAssertLessThanOrEqual(mineHeader.frame.height, 34.0, "Mine section 0 header height must stay compact (was 49–68pt)")
+                }
+            }
+            appBtn.tap()
+            let langRow = mine.descendants(matching: .any)["mine.appearance.language"].firstMatch
+            XCTAssertTrue(langRow.waitForExistence(timeout: 5))
+            let appearanceLangHeight = langRow.frame.height
+            let subpageRow = mine.descendants(matching: .any)["mine.appearance.theme.route"].firstMatch
+            XCTAssertTrue(subpageRow.waitForExistence(timeout: 5))
+            let subpageHeight = subpageRow.frame.height
+            if sizeTag == "std" {
+                let appBar = mine.navigationBars.firstMatch
+                let appFirstCell = mine.cells.firstMatch
+                if appBar.exists && appFirstCell.exists {
+                    let appGap = appFirstCell.frame.minY - appBar.frame.maxY
+                    print("TOP_GAP \(isPad ? "iPad" : "iPhone13") appearance=\(appGap)")
+                    XCTAssertEqual(appGap, 16, accuracy: 2.0, "Appearance top card must start ~16pt below nav bar")
+                }
+                capture("iso-04a-appearance-menu-rows")
+            }
+            stackedNavigationBack(in: mine).tap()
+            let playerBtn = mine.buttons["mine.settings.player"].firstMatch
+            XCTAssertTrue(playerBtn.waitForExistence(timeout: 5))
+            playerBtn.tap()
+            if sizeTag == "std" {
+                let playerBar = mine.navigationBars.firstMatch
+                let playerHeader = mine.staticTexts["视频播放"].firstMatch
+                if playerHeader.waitForExistence(timeout: 4) && playerBar.exists {
+                    let playerGap = playerHeader.frame.minY - playerBar.frame.maxY
+                    print("TOP_GAP \(isPad ? "iPad" : "iPhone13") playerHeader=\(playerGap) h=\(playerHeader.frame.height)")
+                    XCTAssertEqual(playerGap, 16.0, accuracy: 2.0, "Player section 0 header must start ~16pt below nav bar")
+                    XCTAssertLessThanOrEqual(playerHeader.frame.height, 34.0, "Player section 0 header height must stay compact (was 49–68pt)")
+                }
+            }
+            let audioRow = mine.descendants(matching: .any)["mine.players.audio.text_display"].firstMatch
+            for _ in 0..<4 where !audioRow.isHittable { mine.swipeUp(velocity: .slow) }
+            XCTAssertTrue(audioRow.waitForExistence(timeout: 5))
+            let playerMenuHeight = audioRow.frame.height
+            mine.terminate()
+
+            let standardHeights = [lpHeight, serviceDetailHeight, devHeight, watchHeight, mineHeight, appearanceLangHeight, subpageHeight, playerMenuHeight]
+            if sizeTag == "std" {
+                for h in standardHeights {
+                    XCTAssertGreaterThanOrEqual(h, 55.5, "Standard row height \(h) must be >= 56pt floor")
+                }
+                XCTAssertLessThanOrEqual((standardHeights.max() ?? 0) - (standardHeights.min() ?? 0), 1.0,
+                                         "Standard row heights must match within 1pt: \(standardHeights)")
+                XCTAssertGreaterThanOrEqual(twoLineTaskHeight, 67.5, "Two-line task row height \(twoLineTaskHeight) must be >= 68pt floor")
+            } else {
+                for h in standardHeights {
+                    XCTAssertGreaterThan(h, 56.0, "AX10 row must grow above 56pt floor: \(h)")
+                }
+                XCTAssertGreaterThan(twoLineTaskHeight, 68.0, "AX10 two-line row must grow above 68pt floor: \(twoLineTaskHeight)")
+            }
+        }
+    }
+}
+
+private final class NavigationWebsite {
+    let address: String
+    private let listener: NWListener
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        self.listener = listener
+        let queue = DispatchQueue(label: "nastart.tests.navigation.website")
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed: ready.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            Self.serve(connection)
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 3) == .success, let port = listener.port else {
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
+        }
+        address = "http://127.0.0.1:\(port.rawValue)/"
+    }
+
+    func stop() { listener.cancel() }
+
+    private static func serve(_ connection: NWConnection, request: Data = Data()) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { bytes, _, done, error in
+            let request = request + (bytes ?? Data())
+            guard error == nil, request.count <= 8192 else { connection.cancel(); return }
+            guard request.range(of: Data("\r\n\r\n".utf8)) != nil else {
+                if done { connection.cancel() } else { serve(connection, request: request) }
+                return
+            }
+            let path = String(decoding: request, as: UTF8.self).split(separator: " ").dropFirst().first
+            let page = path == "/next" ? "<h1>Navigation second page</h1>"
+                : "<h1>Navigation first page</h1><a href='/next'>Next test page</a>"
+            let body = Data("<!doctype html><meta name='viewport' content='width=device-width'><body>\(page)</body>".utf8)
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+        }
     }
 }

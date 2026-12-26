@@ -278,21 +278,39 @@ extension KSVideoPlayer.Coordinator: KSPlayerLayerDelegate {
     public func player(layer: KSPlayerLayer, state: KSPlayerState) {
         onStateChanged?(layer, state)
         if state == .readyToPlay {
-            playbackRate = layer.player.playbackRate
-            if let subtitleDataSouce = layer.player.subtitleDataSouce {
+            let targetPlaybackRate = layer.player.playbackRate
+            if playbackRate != targetPlaybackRate {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.playbackRate != targetPlaybackRate else { return }
+                    self.playbackRate = targetPlaybackRate
+                }
+            }
+            if layer.player.subtitleDataSouce != nil {
                 // 要延后增加内嵌字幕。因为有些内嵌字幕是放在视频流的。所以会比readyToPlay回调晚。
-                DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 1) { [weak self] in
-                    guard let self else { return }
-                    self.subtitleModel.addSubtitle(dataSouce: subtitleDataSouce)
-                    if self.subtitleModel.selectedSubtitleInfo == nil, layer.options.autoSelectEmbedSubtitle {
-                        self.subtitleModel.selectedSubtitleInfo = subtitleDataSouce.infos.first { $0.isEnabled }
+                DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 1) { [weak self, weak layer] in
+                    guard let self, let layer, self.playerLayer === layer else { return }
+                    if let subtitleDataSouce = layer.player.subtitleDataSouce {
+                        self.subtitleModel.addSubtitle(dataSouce: subtitleDataSouce)
+                        if self.subtitleModel.selectedSubtitleInfo == nil, layer.options.autoSelectEmbedSubtitle {
+                            self.subtitleModel.selectedSubtitleInfo = subtitleDataSouce.infos.first { $0.isEnabled }
+                        }
                     }
                 }
             }
         } else if state == .bufferFinished {
-            isMaskShow = false
+            if isMaskShow {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isMaskShow else { return }
+                    self.isMaskShow = false
+                }
+            }
         } else {
-            isMaskShow = true
+            if !isMaskShow {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isMaskShow else { return }
+                    self.isMaskShow = true
+                }
+            }
             #if canImport(UIKit)
             if state == .preparing, let view = layer.player.view {
                 let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(swipeGestureAction(_:)))

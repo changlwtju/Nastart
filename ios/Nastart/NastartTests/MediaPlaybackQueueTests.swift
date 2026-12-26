@@ -197,6 +197,38 @@ final class MediaPlaybackQueueTests: XCTestCase {
         XCTAssertNil(queue.current)
     }
 
+    @MainActor
+    func testFolderSessionRemovalKeepsActiveItemUntilItsOwnRemoval() async {
+        let items = [request("first.mp4"), request("current.mp4"), request("next.mp4")]
+        let session = FolderPlaybackSession(
+            queue: MediaPlaybackQueue(requests: items, startingIndex: 1),
+            initial: PreparedFolderPlayback(items[1]),
+            prepare: { item, _ in PreparedFolderPlayback(item) }
+        )
+        session.start()
+        defer { session.stop() }
+        session.connect(itemID: items[1].id, clock: { 27 }, restart: { false })
+        XCTAssertTrue(session.canEditQueue)
+
+        session.remove(id: items[0].id)
+        XCTAssertEqual(session.queue.playbackOrder.map(\.id), [items[1].id, items[2].id])
+        XCTAssertEqual(session.active?.request.id, items[1].id)
+        XCTAssertFalse(session.isPreparing)
+
+        let advance = expectation(description: "Removing current selects its successor")
+        session.onVideoSelected = { advance.fulfill() }
+        session.remove(id: items[1].id)
+        await fulfillment(of: [advance], timeout: 3)
+        XCTAssertEqual(session.queue.current?.id, items[2].id)
+        XCTAssertEqual(session.active?.request.id, items[2].id)
+        session.onVideoSelected = nil
+        session.connect(itemID: items[2].id, clock: { 0 }, restart: { false })
+
+        session.remove(id: items[2].id)
+        XCTAssertEqual(session.queue.count, 0)
+        XCTAssertNil(session.active)
+    }
+
     func testSingleFileShuffleCanRepeatAndClearStopsInAnyMode() {
         let item = request("only.mp4")
         for mode in [RepeatMode.off, .all, .one] {

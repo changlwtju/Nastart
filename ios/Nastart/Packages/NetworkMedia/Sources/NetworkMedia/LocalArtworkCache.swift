@@ -163,7 +163,9 @@ actor LocalArtworkCache {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try data.write(to: cached, options: .atomic)
                 trim()
-            } catch { }
+            } catch {
+                trace(identity, role, "cacheWrite", LocalArtworkTrace.outcome(error))
+            }
         }
         return data
     }
